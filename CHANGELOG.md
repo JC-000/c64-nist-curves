@@ -14,6 +14,36 @@ contract).
 
 ### Fixed
 
+- **Consumer-shipped header and example cfg carried stale and false
+  comments (issue #192 review).** `src/nistcurves.inc` and
+  `cfg/nistcurves-example.cfg` are what `make lib` copies to consumers, and
+  their comments had rotted:
+  - **Stale line citations.** `src/reu_config.s:205` (a 145-line file),
+    `.ifndef` guards cited at lines that hold none and in the wrong file,
+    and `data_shared.s:44-50` for buffers that moved to `data_mul_stage.s`.
+  - **A false instruction.** The header told consumers to override
+    `LIB_NISTCURVES_REU_BANKS_USED` by hand when relocating a bank, but the
+    mask has been derived from the bank equates since v0.13.0.
+    `src/lib_manifest.s` said the same.
+  - **A too-narrow rule.** The cfg's "must be writable RAM" rule omitted
+    `LIB_NISTCURVES_SHA384_CODE`, whose `sha_t_idx` round counter lives in
+    the code stream.
+  - **An overclaim about `nistcurves_reu_dma_wait`.** The header now says it
+    is pulled by the comb code in `nistcurves-onchip.a` /
+    `nistcurves-p256-comb-onchip.a`, and only by a consumer reference in the
+    comb-less onchip archives. The sticky `nistcurves_reu_dma_timeout` byte
+    is documented as needing a zero start if `LIB_NISTCURVES_BSS` is not
+    loaded.
+
+  Citations now name files and labels, not line numbers. A new
+  `tools/check_shipped_citations.py`, run by `make check-docs`, fails on any
+  line-number citation in the files under `build/lib`. Red/green:
+  - on master's shipped text it reported 11 citations;
+  - after the fix it reports 0;
+  - a citation re-inserted into the header makes `make check-docs` exit 2.
+
+  Comment-only for the library: both test PRGs are byte-identical.
+
 - **The Ultimate bench tools' default speed sweep crashed mid-run on every
   device.** `ALL_SPEEDS` in `tools/bench_u64_common.py` was the harness
   schema's cross-generation superset, and the harness now validates speeds

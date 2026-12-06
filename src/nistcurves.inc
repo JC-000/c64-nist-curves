@@ -282,11 +282,12 @@ NISTCURVES_INC_INCLUDED = 1
 ; Each archive carries its OWN manifest object, so the values describe the
 ; archive you linked, not the whole library (§6.4).
 ;
-; GUARDED: src/lib_manifest.s wraps every one of these in `.ifndef` (lines
-; 76, 196, 308, 459, 609, 688, 739) so a consumer may override a figure — the
-; documented case is an onchip verify archive, which issues no REU DMA at all
-; and may legitimately be pinned to REU_BANKS_USED = $00. Per §3 each guard
-; therefore carries an `.else` that asserts your value against the archive's.
+; GUARDED: src/lib_manifest.s wraps every one of these in `.ifndef`, so a
+; consumer may restate a figure with `-D` (e.g. to make its own assumptions
+; explicit). Per §3 each guard therefore carries an `.else` that asserts your
+; value against the archive's: a restatement that disagrees fails the link.
+; (REU_BANKS_USED needs no hand pin: the verify-onchip archives already
+; export $00, and the mask follows a relocated bank by itself.)
 
 .ifndef LIB_NISTCURVES_REU_BANKS_USED
 .import LIB_NISTCURVES_REU_BANKS_USED
@@ -366,22 +367,27 @@ LIB_SHARED_PRIMITIVES_CT_MUL_8X8 = $0004   ; §8.3 CT multiply body
 .if _NC_FIELD
 
 ; --- Overridable §3 equates (GUARDED) ---------------------------------------
-; src/reu_config.s guards each of these with `.ifndef` (lines 85, 140, 144,
-; 148, 162), which is precisely the SPEC §3 override path:
+; Each of these is `.ifndef`-guarded at its definition — the four bank /
+; offset equates in src/reu_banks.inc (included by reu_config.s and
+; lib_manifest.s), LIB_NISTCURVES_REU_SETTLE_ITER in src/reu_config.s — which
+; is precisely the SPEC §3 override path:
 ;   make lib CONTRACT_DEFINES='-D LIB_NISTCURVES_REU_BANK_COMB=0x05'
 ; `0x` form, never `$` — through make a `$` value silently becomes 0, or the
 ; shell's PID (SPEC §2).
 ;
-; Relocating the comb bank does NOT recompute `LIB_NISTCURVES_REU_BANKS_USED`
-; (src/lib_manifest.s hard-codes the mask per variant), so override the mask
-; alongside the bank or your §5 collision assert will check the wrong banks.
+; Relocating a bank DOES recompute `LIB_NISTCURVES_REU_BANKS_USED`: since
+; v0.13.0 src/lib_manifest.s derives the mask from the same reu_banks.inc
+; equates the code reads, so the single -D above moves the code and the mask
+; together. Do not override the mask by hand alongside it (through v0.12.0
+; you had to; a mask pinned by hand now goes stale when a bank moves).
 
 .ifndef LIB_NISTCURVES_REU_BANK_MUL
 .import LIB_NISTCURVES_REU_BANK_MUL
 .else
 ; Asserted against the §8.2 prefixed OUTPUT rather than a scope-import,
 ; because one exists and is defined as an alias of this very symbol
-; (src/reu_config.s:205) — i.e. of the value fp256.s/fp384.s actually load
+; (src/reu_config.s assigns LIB_NISTCURVES_SHARED_REU_MUL_BANK from
+; LIB_NISTCURVES_REU_BANK_MUL) — i.e. of the value fp256.s/fp384.s actually load
 ; into the REU bank register. Either spelling of the override moves it.
 .import LIB_NISTCURVES_SHARED_REU_MUL_BANK
 .assert LIB_NISTCURVES_REU_BANK_MUL = LIB_NISTCURVES_SHARED_REU_MUL_BANK, lderror, "LIB_NISTCURVES_REU_BANK_MUL override disagrees with the archive this header ships against"
@@ -418,7 +424,8 @@ NISTCURVES_PIN_OVERRIDE _nc_ovr_settle, LIB_NISTCURVES_REU_SETTLE_ITER, "LIB_NIS
 .endif
 
 ; --- §8.2 prefixed OUTPUT counterparts (BARE) --------------------------------
-; src/reu_config.s:205-207,218-219 assigns all five UNCONDITIONALLY — they are
+; src/reu_config.s (BANK, OFFSET, BANKS_USED) and src/data_mul_stage.s
+; (STAGE_LO, STAGE_HI) assign all five UNCONDITIONALLY — they are
 ; derived from the code-read symbols above, not knobs — so the imports are
 ; bare and a `-D` on one must collide loudly. These are what you compare
 ; against a co-linked sibling §8.2 adopter:
@@ -469,8 +476,9 @@ NISTCURVES_PIN_OVERRIDE _nc_ovr_settle, LIB_NISTCURVES_REU_SETTLE_ITER, "LIB_NIS
 ; SPEC §8.4 — precalc-table enumeration
 ; =============================================================================
 ; Macro-emitted by src/precalc_manifest.s, one triple per table the archive
-; actually contains, with UNCONDITIONAL assignment (src/precalc_table.inc:86-88)
-; — so every import below is bare. The gates mirror that file's row-presence
+; actually contains, with UNCONDITIONAL assignment (the `.ident` lines of the
+; LIB_PRECALC_TABLE macro in src/precalc_table.inc, which is not shipped in
+; build/lib) — so every import below is bare. The gates mirror that file's row-presence
 ; flags exactly.
 ;
 ; The `_SIZE` exports carry no address-size hint (the 131072-byte reu_mul
@@ -583,11 +591,22 @@ NISTCURVES_PIN_OVERRIDE _nc_ovr_settle, LIB_NISTCURVES_REU_SETTLE_ITER, "LIB_NIS
 .endif
 
 ; The §8.2 completion-confirm + post-execute settle every tight REU execute
-; site calls. Ungated and always present in a field archive: the hot path's
-; slow branch calls it, so it is RESIDENT, not COLD.
+; site calls. Ungated: every field archive ships it (data_reu_wait.o). In
+; the DMA-profile archives the hot path's slow branch calls it, so it is
+; RESIDENT, not COLD. The FP_ONCHIP_MUL field code never references it, but
+; the comb code does (the anchor-table stash/fetch DMA), so in
+; nistcurves-onchip.a and nistcurves-p256-comb-onchip.a it is pulled whenever
+; points256_comb.o / points384_comb.o is. Only in the comb-less onchip
+; archives (p256-verify-onchip, p384-verify-onchip, p384-curve-onchip) is it
+; pulled (39 B code + 3 B BSS) solely when the consumer references this
+; symbol or nistcurves_reu_dma_timeout; this header's imports of the two do
+; not count, since ca65 drops an unused import.
 .import nistcurves_reu_dma_wait
 ; Sticky fault byte: set non-zero if a bounded DMA-completion spin ever
-; expired. Zero on a healthy machine; read it after your boot init.
+; expired. Zero on a healthy machine; read it after your boot init. The
+; library only ever sets it, never clears it, so it relies on its load-image
+; zero: if your cfg does not load LIB_NISTCURVES_BSS (a `file = ""` area, or
+; `type = bss`), store #0 to it yourself before the first REU call.
 .import nistcurves_reu_dma_timeout
 
 ; --- §8.3 constant-time 8x8->16 multiply body --------------------------------

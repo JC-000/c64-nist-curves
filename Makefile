@@ -816,6 +816,7 @@ check-archives: lib lib-app-owned lib-p256-verify lib-p384-verify lib-p384-sha38
 check-docs: $(PRG) lib
 	python3 tools/check_doc_snippets.py
 	python3 tools/check_release_notes.py
+	python3 tools/check_shipped_citations.py $(LIB_DIR)
 
 # Device traffic in tools/ must enter at the harness's managed layer and
 # never below it, so the harness stays the single place that can apply
