@@ -951,11 +951,14 @@ its archive alone, with one exception. `make check-archives` pins this.
 `sha384_init`, `sha384_update`, `sha384_final`, `sha384_digest`, the
 zero-page slots `sha2_src` and `sha2_len`, and `sha512_update`. The wrapper
 never calls the last one. It is there so that a `nistcurves-p384-sha384.a` from
-v0.16.0 or older, left on the link line ahead of c64-sha2, fails the link with
+v0.16.0 or older, left between our archive and c64-sha2, fails the link with
 `Duplicate external identifier: 'sha384_digest'` instead of hashing from the
-wrong zero-page slots. The same archive left *after* c64-sha2 is not refused: it
-still supplies `sha_src` / `sha_len`, so a caller that missed the rename links
-without a diagnostic and hashes the wrong memory. Remove it. The object ships in `nistcurves.a`,
+wrong zero-page slots. **That is the only position it is refused in, so remove
+it.** First on the line or after c64-sha2, it still supplies `sha_src` /
+`sha_len`, so a caller that missed the rename links without a diagnostic and
+hashes the wrong memory. Ahead of c64-sha2, it can also supply the old `sha384_*`
+to a program that calls them directly and not through the wrapper. The object
+ships in `nistcurves.a`,
 `nistcurves-onchip.a`, `nistcurves-app-owned.a`, `nistcurves-p384-curve.a` and
 `nistcurves-p384-curve-onchip.a`. Link one c64-sha2 archive after ours:
 

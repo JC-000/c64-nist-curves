@@ -42,12 +42,13 @@
 ; Forced, so a link without c64-sha2 names the slots the caller writes.
 ;
 ; That alone does not make the sha384_* names c64-sha2's: its slots live in a
-; different member. A v0.16.0 nistcurves-p384-sha384.a left on the link line
-; ahead of c64-sha2 resolved sha384_* from the old code, which reads sha_src,
+; different member. A v0.16.0 nistcurves-p384-sha384.a left between our archive
+; and c64-sha2 on the link line resolved sha384_* from the old code, which reads sha_src,
 ; and linked clean. sha512_update is forced for that case. It lives in the same
 ; c64-sha2 member as sha384_* and no release of this library exported it, so
-; that member is always pulled and the old archive fails the link with
-; "Duplicate external identifier: 'sha384_digest'". Nothing here calls it.
+; that member is always pulled and the old archive, in that position, fails the
+; link with "Duplicate external identifier: 'sha384_digest'". In other positions
+; it is not refused (API.md §8.4.1). Nothing here calls sha512_update.
 .forceimport sha2_src: zeropage, sha2_len: zeropage, sha512_update
 
 ; --- ecdsa_verify_with_message_384 scratch ---

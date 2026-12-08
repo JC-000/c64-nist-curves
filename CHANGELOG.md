@@ -12,6 +12,18 @@ contract).
 
 ## [Unreleased]
 
+### Documentation
+
+- **Corrected: when a leftover v0.16.0 `nistcurves-p384-sha384.a` is refused.**
+  v0.17.0 said any position ahead of c64-sha2 fails the link. Only the position
+  between this library's archive and c64-sha2 does, and only in a program that
+  calls `ecdsa_verify_with_message_384`. First on the line, it still supplies
+  `sha_src` / `sha_len` to code that missed the rename; ahead of c64-sha2, it can
+  supply the old `sha384_*` to code that calls them directly. Both link with exit
+  status 0 (measured with the v0.16.0, v0.17.0 and c64-sha2 v0.1.1 archives).
+  `API.md`, the release notes and the 0.17.0 entry below are corrected. No code
+  change.
+
 ## [0.17.0] — 2026-12-08
 
 MINOR, breaking: **`LIB_NISTCURVES_ABI_VERSION` 5 → 6**. SHA-384 moved to
@@ -44,11 +56,11 @@ c64-sha2. No P-256 or P-384 arithmetic changed.
 
   Take `nistcurves-p384-sha384.a` off the link line, and run `make clean` in
   this library after moving your pin: an incremental build leaves the old
-  archive in `build/lib/`. If the old archive stays on the link line **ahead of**
-  c64-sha2 in a program that calls the message wrapper, the link fails with
-  `Duplicate external identifier: 'sha384_digest'`. **After** c64-sha2 it is
-  not refused: code that still sets `sha_src` / `sha_len` then links without a
-  diagnostic and hashes the wrong memory.
+  archive in `build/lib/`. Remove it wherever it is on the line. It is refused
+  (`Duplicate external identifier: 'sha384_digest'`) only between this library's
+  archive and c64-sha2, in a program that calls the message wrapper. In other
+  positions the link can succeed and the program hash the wrong memory; the
+  release notes list the cases.
 
   **`$80`-`$87` is a new zero-page claim** for a program that hashes; v0.16.0
   used `$04`-`$0B`. Keep it free, or move the slots with c64-sha2's own
