@@ -63,13 +63,19 @@ without a diagnostic, and the program may then hash the wrong memory, because
 the two libraries read their input pointer from different zero-page slots.
 
 v0.17.0's own archives no longer clash. An old `nistcurves-p384-sha384.a` left on
-the link line still can, in a program that calls the message wrapper:
+the link line still can, so remove it wherever it is. These cases link without
+an error and hash the wrong memory:
 
-- **Ahead of c64-sha2:** the link fails with
-  `Duplicate external identifier: 'sha384_digest'`.
-- **After c64-sha2:** the link succeeds. If your code still sets `sha_src` /
-  `sha_len`, it hashes the wrong memory. Without the old archive, the same
-  mistake is an `Unresolved external` error.
+- **Your code still sets `sha_src` / `sha_len`,** and the old archive is first on
+  the line or after c64-sha2. Without the old archive, the same mistake is an
+  `Unresolved external` error.
+- **Your code calls `sha384_*` directly,** not through the message wrapper, the
+  old archive is ahead of c64-sha2, and your linker config still maps the
+  `LIB_NISTCURVES_SHA384_*` segments. This happens even if you renamed the slots.
+
+Only one order is refused: the old archive between this library's archive and
+c64-sha2, in a program that calls the message wrapper. That link fails with
+`Duplicate external identifier: 'sha384_digest'`.
 
 ## Size
 
