@@ -8,7 +8,7 @@
 ;   .import LIB_NISTCURVES_VERSION_MAJOR, LIB_NISTCURVES_VERSION_MINOR
 ;   .import LIB_NISTCURVES_VERSION_PATCH, LIB_NISTCURVES_ABI_VERSION
 ;
-;   .assert (LIB_NISTCURVES_VERSION_MAJOR > 0) .or (LIB_NISTCURVES_VERSION_MINOR >= 16), lderror, "c64-nist-curves v0.16 or newer is required"
+;   .assert (LIB_NISTCURVES_VERSION_MAJOR > 0) .or (LIB_NISTCURVES_VERSION_MINOR >= 17), lderror, "c64-nist-curves v0.17 or newer is required"
 ;   .assert LIB_NISTCURVES_ABI_VERSION = 6, lderror, "c64-nist-curves ABI v6 expected; rebuild consumer"
 ;
 ; Why `.assert`/`lderror` and not `.if`/`.error`: `.if` requires an
@@ -67,7 +67,7 @@
 ; what makes these importable alongside a sibling library's manifest.
 ; -----------------------------------------------------------------------------
 LIB_NISTCURVES_VERSION_MAJOR = 0
-LIB_NISTCURVES_VERSION_MINOR = 16
+LIB_NISTCURVES_VERSION_MINOR = 17
 LIB_NISTCURVES_VERSION_PATCH = 0
 ; ABI generation history (each step: what moved it, and why it is not MAJOR):
 ;

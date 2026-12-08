@@ -68,8 +68,9 @@ python3 tools/test_points384.py   # P-384 point ops (add --full for 10x random s
 python3 tools/bench_p256.py       # P-256 benchmarks (oracle correctness gate)
 python3 tools/bench_p384.py       # P-384 benchmarks (oracle correctness gate)
 python3 tools/bench_p256_u64.py   # P-256 on Ultimate 64 Elite. NOTE: --speeds defaults to
-                                  #   ALL 17 turbo speeds = 17 reboot+upload cycles; pass
-                                  #   --speeds 16,48 unless you mean the full sweep
+                                  #   every speed the device reports, one reboot+upload
+                                  #   each (16 on a C64 Ultimate); pass --speeds 16,48
+                                  #   unless you mean the full sweep
 python3 tools/bench_p384_u64.py   # P-384 on Ultimate 64 Elite (same --speeds default as above)
 python3 tools/bench_ecdsa_u64.py  # ECDSA verify + variable-base scalar_mul on U64E
 python3 tools/test_reu_mul_u64.py # SPEC §8.2 REU DMA settle probe on U64 hardware
@@ -148,8 +149,8 @@ Wave 7a-era sweep (2026-04-12, `c377277`); the `ec_point_add_jj` and
 (PR #38). Not re-measured since; the numbers predate v0.7.0's +512 B
 verify gate, which affects only the `ecdsa_verify_*` entry paths.
 Re-run the bench tools (`U64_HOST=<ip>`) to refresh — **pass an explicit
-`--speeds`**, since both default to all 17 turbo speeds, i.e. 17
-reboot-plus-upload cycles each. On Ultimate firmware below
+`--speeds`**, since both default to every speed the device reports, with a
+reboot and an upload for each. On Ultimate firmware below
 [#686](https://github.com/GideonZ/1541ultimate/pull/686) every upload
 leaves an uncollected `/Temp` attachment; see CLAUDE.md § "Device traffic:
 the harness is the only route" before pointing these at such a device.
@@ -463,6 +464,7 @@ The precompute table grows from 16 entries to 256 entries in REU bank 2:
 
 ## Releases
 
+- **v0.17.0** (2026-12-08) — MINOR, **breaking, ABI 5 → 6**, PRG 37504 B. SHA-384 moved to the sibling library [c64-sha2](https://github.com/JC-000/c64-sha2): the `sha384_*` exports and `nistcurves-p384-sha384.a` are gone, and `ecdsa_verify_with_message_384` now needs a c64-sha2 archive in the link and reads `sha2_src`/`sha2_len`. **A consumer asserting `LIB_NISTCURVES_ABI_VERSION = 5` must update it to 6**; one that does no SHA-384 through this library needs nothing else. Also fixes the Ultimate bench tools' speed sweep and per-call times, and the test PRG's BASIC stub. See [`docs/RELEASE_NOTES_v0.17.0.md`](docs/RELEASE_NOTES_v0.17.0.md).
 - **v0.16.0** (2026-10-17) — MINOR, **ABI 4 → 5**, PRG 37743 B (byte-identical to v0.15.0). Removes the bare `sqtab_lo`/`sqtab_hi` exports (SPEC §8.1 forbids them), closing the **last disclosed contract exception**; `src/sqtab_aliases.s` is deleted. No in-fleet consumer imports them, but **a consumer asserting `LIB_NISTCURVES_ABI_VERSION = 4` must update it to 5**. Adds the prefixed `LIB_NISTCURVES_SHARED_SQTAB_BASE` output with a header pin, and ships `nistcurves_sqtab_base.inc` from `make lib*`. The example cfg no longer defines `__SQTAB_START__`/`__SQTAB_LAST__`. New forbidden-export, ABI-surface and sqtab-pin gates. Header edits now rebuild (#178), `-n`/`-q`/`-t` no longer corrupt `build/` (#180), and `make check-inc-deps` is portable to GNU Make 4.x (#184, contributed by windstalker-arch). See [`docs/RELEASE_NOTES_v0.16.0.md`](docs/RELEASE_NOTES_v0.16.0.md).
 - **v0.15.0** (2026-09-11) — MINOR, ABI stays 4. Closes the §6.1 defect that broke the **documented boot sequence** for any consumer linking beside a sibling §8.1 adopter (#155): `jsr sqtab_init` pulled `mul_8x8.o` and with it the displaceable bare `sqtab_lo`/`sqtab_hi`, giving `Duplicate external identifier` with no consumer definition involved. They now live alone in `src/sqtab_aliases.s` — a **relocation, not a removal**, verified from the built archives. **APP_OWNED consumers owe two fewer definitions** (`poly_prod_lo/hi` are no longer unresolved externals). §5 margins widen 255 B on the six sha384-bearing archives as the measurand stops charging consumer-side pre-segment alignment, and **`API.md` §6.6's consumer-assert claim is corrected with it** (#161) — re-read it if you gate a build on those figures. Four ratchet defects fixed, each driven red before being trusted (#158/#159/#161/#163): the `LIB_NO_BARE_EXPORTS` gate checked only what it removed and never what it kept, and the gated legs read only the default arm, leaving **11 of 12 shipped archives unexamined**. Legacy ACME build path removed (preserved on `archive/acme-legacy-build`). See [`docs/RELEASE_NOTES_v0.15.0.md`](docs/RELEASE_NOTES_v0.15.0.md).
 - **v0.14.0** (2026-09-06) — MINOR, **ABI 3 → 4**, PRG 37739 B. The settling tag against the frozen **SPEC v1.2.2**: `reu_fetch_mul_row` takes the row index in `A` per §8.2's documented entry (#153), and the deprecated bare `zp_*` aliases move to their own archived TU `src/zp_aliases.s` (#154, ruled upstream at contract#188 — §2's dedicated-file requirement governs *claimed slots*, and a bare alias is not one). See [`docs/RELEASE_NOTES_v0.14.0.md`](docs/RELEASE_NOTES_v0.14.0.md).

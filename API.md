@@ -614,17 +614,18 @@ release tag.
 ```sh
 git submodule add https://github.com/JC-000/c64-nist-curves \
     lib/c64-nist-curves
-git -C lib/c64-nist-curves checkout v0.7.0
-git commit -m "Import c64-nist-curves v0.7.0 as submodule"
+git -C lib/c64-nist-curves checkout v0.17.0
+git commit -m "Import c64-nist-curves v0.17.0 as submodule"
 ```
 
 Bumping to a later release:
 
 ```sh
 git -C lib/c64-nist-curves fetch --tags
-git -C lib/c64-nist-curves checkout v0.9.1    # or whichever tag
+git -C lib/c64-nist-curves checkout vX.Y.Z    # the release you are moving to
+make -C lib/c64-nist-curves clean
 git add lib/c64-nist-curves
-git commit -m "Bump c64-nist-curves to v0.9.1"
+git commit -m "Bump c64-nist-curves to vX.Y.Z"
 ```
 
 Consumers should pin to a specific tag rather than tracking `master`
@@ -950,9 +951,11 @@ its archive alone, with one exception. `make check-archives` pins this.
 `sha384_init`, `sha384_update`, `sha384_final`, `sha384_digest`, the
 zero-page slots `sha2_src` and `sha2_len`, and `sha512_update`. The wrapper
 never calls the last one. It is there so that a `nistcurves-p384-sha384.a` from
-v0.16.0 or older, left on the link line, fails the link with `Duplicate
-external identifier: 'sha384_digest'` instead of hashing from the wrong
-zero-page slots. The object ships in `nistcurves.a`,
+v0.16.0 or older, left on the link line ahead of c64-sha2, fails the link with
+`Duplicate external identifier: 'sha384_digest'` instead of hashing from the
+wrong zero-page slots. The same archive left *after* c64-sha2 is not refused: it
+still supplies `sha_src` / `sha_len`, so a caller that missed the rename links
+without a diagnostic and hashes the wrong memory. Remove it. The object ships in `nistcurves.a`,
 `nistcurves-onchip.a`, `nistcurves-app-owned.a`, `nistcurves-p384-curve.a` and
 `nistcurves-p384-curve-onchip.a`. Link one c64-sha2 archive after ours:
 
@@ -1184,15 +1187,13 @@ landed in v0.3.0 per c64-lib-contract SPEC §1):
 .import LIB_NISTCURVES_VERSION_MAJOR, LIB_NISTCURVES_VERSION_MINOR
 .import LIB_NISTCURVES_VERSION_PATCH, LIB_NISTCURVES_ABI_VERSION
 
-.assert (LIB_NISTCURVES_VERSION_MAJOR > 0) .or (LIB_NISTCURVES_VERSION_MINOR >= 16), lderror, "c64-nist-curves v0.16 or newer is required"
+.assert (LIB_NISTCURVES_VERSION_MAJOR > 0) .or (LIB_NISTCURVES_VERSION_MINOR >= 17), lderror, "c64-nist-curves v0.17 or newer is required"
 .assert LIB_NISTCURVES_ABI_VERSION = 6, lderror, "c64-nist-curves ABI v6 expected; rebuild consumer"
 ```
 
-The two lines differ for now. ABI 6 (SHA-384 moved to c64-sha2, §5.4) is not in
-a release yet: the v0.16.0 release is ABI 5, and the development tree still
-reports version 0.16.0. Until the release that carries ABI 6, only the ABI line
-tells the two apart. In your own build, set the floor to the release that
-introduced the newest API you rely on.
+v0.17.0 is the first release at ABI 6 (SHA-384 moved to c64-sha2, §5.4), so the
+two lines agree. In your own build, set the floor to the release that introduced
+the newest API you rely on.
 
 This uses `.assert`/`lderror` rather than `.if`/`.error`. `.if` requires
 an assembly-time constant, and an `.import`ed symbol has no value until
@@ -1259,12 +1260,11 @@ The library is currently in the v0.x pre-stable series. Version policy:
   the library is pre-1.0 — **may also remove or rename them**. SPEC §7 makes
   a removal MAJOR-class, and at 0.y.z the MINOR position is the breaking one
   (the semver pre-1.0 reading; SPEC §1 describes the same). That is not hypothetical: v0.9.0 removed 17 exports, v0.10.0
-  removed the three unprefixed §8.2 `LIB_SHARED_REU_MUL_*` equates, and
-  v0.16.0 removed the bare `sqtab_lo` / `sqtab_hi`. A removal is preceded
-  by at least one MINOR release in which the name is documented as
-  deprecated (SPEC §7's one-MINOR deprecation cycle) unless the contract
-  forbids the export outright, is always called out in CHANGELOG.md with
-  the consumer action, and always moves `LIB_NISTCURVES_ABI_VERSION`.
+  removed the three unprefixed §8.2 `LIB_SHARED_REU_MUL_*` equates,
+  v0.16.0 removed the bare `sqtab_lo` / `sqtab_hi`, and v0.17.0 removed
+  SHA-384. Do not count on a release that deprecates a name first: v0.17.0
+  had none. A removal is always called out in CHANGELOG.md with the consumer
+  action, and always moves `LIB_NISTCURVES_ABI_VERSION`.
   A MINOR is safe to adopt unchanged only if the counter did not move.
 - **MAJOR** bumps (v0.x → v1.0) are reserved for the first stability
   commitment. After v1.0.0, removals and renames ride MAJOR bumps only,
