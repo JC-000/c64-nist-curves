@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 P-256 and P-384 elliptic curve arithmetic optimized for the Commodore 64 (6502 CPU at 1 MHz). Optimizations ported from the c64-x25519 project.
 
 Fully adopts the [c64-lib-contract](https://github.com/JC-000/c64-lib-contract)
-— conformant through **SPEC v1.3.0** (nothing owed under 1.3.0; its §7 makes v0.16.0's ABI-moving removal on a pre-1.0 MINOR explicitly conformant), verified clause-by-clause from built
+— conformant through **SPEC v1.3.1** (which only registers c64-sha2's `sha2_` prefix; nothing owed under 1.3.0 either: its §7 makes v0.16.0's ABI-moving removal on a pre-1.0 MINOR explicitly conformant), verified clause-by-clause from built
 objects rather than from source comments (the alignment baseline lives in the
 session memory's lib-contract-alignment-monitor note).
 
@@ -112,8 +112,8 @@ Three later releases matter here:
   **Release checklist, with the version bump:** in API.md §8.6 and the header
   comment of `src/lib_version.s`, raise the version floor in the example
   assert if this release moved the ABI, so that the floor is the first release
-  at that ABI. For the release that carries ABI 6, also replace the §8.6
-  paragraph that says ABI 6 is unreleased. Nothing checks either.
+  at that ABI, and update the §8.6 paragraph below it, which names that
+  release. Nothing checks either.
 
   **Release checklist, after tagging:** right after tagging `vX.Y.Z`, run
   `python3 tools/gen_abi_baseline.py vX.Y.Z` and commit the result. The
@@ -339,7 +339,7 @@ the variant PRGs, labels and `.d` files but keeps the knob stamp on purpose.
 hash of an archive cannot see a code-byte change; compare raw member bytes
 with the Options/Files sections zeroed (they hold the assembly datetime).
 
-Current PRG size: ~36.6 KB (37504 bytes, measured, since SHA-384 moved to c64-sha2; 37743 at v0.15.0 and v0.16.0; 37739 at issue #148's comb post-condition guard; 37483 through v0.12.0 — the guard adds ~64 B of code but the page-aligned LIB_NISTCURVES_TABLES segment rounds that up to +256 B of image. Earlier: 37480 at v0.10.0's issue #98 P384_BSS fix, 37683 through v0.9.1, then −384 B RFC-vector deletion (#91) and +53 B image-shortfall restoration (#102)), loaded at $0801. **Any negative test that perturbs image size trips this guard first** — it has intercepted three such tests aimed at other asserts. Pass `-D LIB_SHARED_SQTAB_BASE=0xA000` for headroom, or you are re-testing the guard you already have. **Slack under the §4 `__MAIN_LAST__ <= LIB_SHARED_SQTAB_BASE` link guard is now 385 bytes** (`$9A7F` vs `$9C00`), up from 146; anything that grows MAIN much further needs the buffers moved first, not a bigger guard.
+Current PRG size: ~36.6 KB (37504 bytes as of v0.17.0, measured, since SHA-384 moved to c64-sha2; 37743 at v0.15.0 and v0.16.0; 37739 at issue #148's comb post-condition guard; 37483 through v0.12.0 — the guard adds ~64 B of code but the page-aligned LIB_NISTCURVES_TABLES segment rounds that up to +256 B of image. Earlier: 37480 at v0.10.0's issue #98 P384_BSS fix, 37683 through v0.9.1, then −384 B RFC-vector deletion (#91) and +53 B image-shortfall restoration (#102)), loaded at $0801. **Any negative test that perturbs image size trips this guard first** — it has intercepted three such tests aimed at other asserts. Pass `-D LIB_SHARED_SQTAB_BASE=0xA000` for headroom, or you are re-testing the guard you already have. **Slack under the §4 `__MAIN_LAST__ <= LIB_SHARED_SQTAB_BASE` link guard is now 385 bytes** (`$9A7F` vs `$9C00`), up from 146; anything that grows MAIN much further needs the buffers moved first, not a bigger guard.
 
 **c64-sha2 (`libs/sha2`, pinned to v0.1.1) is linked into the four test PRGs
 and nothing else.** The `$(SHA2_LIB)` rule builds its fast SHA-512 archive
@@ -633,7 +633,7 @@ archive contract.
 | points384_comb.s | P-384 mirror of `points256_comb.s` (`ec_precompute_384` + `ec_scalar_mul_384` + `sm384w_*` helpers). Excluded from `lib-p384-verify`. |
 | ecdsa256.s | P-256 ECDSA verify (`ecdsa_verify_256`) + BE<->LE helper `fp_reverse32`. Non-constant-time (public-input-only) |
 | ecdsa384.s | P-384 ECDSA verify (`ecdsa_verify_384`) + BE<->LE helper `fp_reverse48`. Non-constant-time (public-input-only). |
-| ecdsa384_msg.s | `ecdsa_verify_with_message_384` — one-shot SHA-384-then-verify wrapper. The only object that needs c64-sha2, and it needs exactly seven names: `sha384_init` / `_update` / `_final` / `_digest`, ZP `sha2_src` / `sha2_len`, and `sha512_update` (API.md §8.4.1). It never calls the last one. **Do not drop that import as unused:** it is what makes a stale `nistcurves-p384-sha384.a` on the link line fail instead of hashing from the wrong slots. Keep it in its own TU: `ecdsa_verify_384` must link with no SHA library. |
+| ecdsa384_msg.s | `ecdsa_verify_with_message_384` — one-shot SHA-384-then-verify wrapper. The only object that needs c64-sha2, and it needs exactly seven names: `sha384_init` / `_update` / `_final` / `_digest`, ZP `sha2_src` / `sha2_len`, and `sha512_update` (API.md §8.4.1). It never calls the last one. **Do not drop that import as unused:** it is what makes a stale `nistcurves-p384-sha384.a` ahead of c64-sha2 on the link line fail instead of hashing from the wrong slots. Keep it in its own TU: `ecdsa_verify_384` must link with no SHA library. |
 | data_reu_wait.s | The SPEC §8.2 DMA completion-confirm **mechanism**: `nistcurves_reu_wait_cnt` (2 B spin/settle counter), sticky `nistcurves_reu_dma_timeout`, and — since issue #155 — the `nistcurves_reu_dma_wait` entry point itself, in `LIB_NISTCURVES_MUL_CODE`. It held the state *alone* between #149 and #155; the routine joined it because leaving it in `mul_8x8.s` made every field-op link pull that member. Split out of data_shared.s by issue #149 and kept out by SPEC 1.2.0 §6.1 member isolation — this is library-private plumbing, the mul buffers next door are an APP_OWNED surface, and sharing one TU meant referencing the settle state pulled the member in and duplicated the consumer's own buffer definitions. That cost c64-https every shipped configuration on v0.12.0 (`ld65: Duplicate external identifier: 'nistcurves_mul_dma_hi'`). **Do not merge them back**; `make check-archives` links an APP_OWNED stand-in against three archives to keep it that way. |
 | data_shared.s | Cross-curve RW state: `nistcurves_mul_cached_a`, `nistcurves_mul_src2_buf`. The page-aligned `nistcurves_mul_dma_lo` / `_hi` DMA targets moved to `data_mul_stage.s` (issue #149) and their bare aliases to `mul_aliases.s` (§6.1) — which are also the §8.2 staging buffers, so a consumer's `LIB_SHARED_REU_MUL_STAGE_LO`/`_HI` relocates them here rather than merely renaming an exported number (§6.5 rename window — `mul_` is registered to c64-x25519 in the §2 registry; bare `mul_*` names remain as same-address aliases, export-gated under `-D LIB_NO_BARE_EXPORTS=1`, removed at next MAJOR). |
 | data_p256.s | P-256 field / point / ECDSA scratch (fp_*, ec_*, ecdsa_*) actually referenced on the verify path — trimmed to 1312 B by issue #54. |

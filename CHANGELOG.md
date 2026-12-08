@@ -12,6 +12,11 @@ contract).
 
 ## [Unreleased]
 
+## [0.17.0] — 2026-12-08
+
+MINOR, breaking: **`LIB_NISTCURVES_ABI_VERSION` 5 → 6**. SHA-384 moved to
+c64-sha2. No P-256 or P-384 arithmetic changed.
+
 ### Changed
 
 - **BREAKING: SHA-384 moved to the sibling library
@@ -39,12 +44,23 @@ contract).
 
   Take `nistcurves-p384-sha384.a` off the link line, and run `make clean` in
   this library after moving your pin: an incremental build leaves the old
-  archive in `build/lib/`. If the old archive stays on the link line of a
-  program that calls the message wrapper, the link fails with `Duplicate
-  external identifier: 'sha384_digest'`.
+  archive in `build/lib/`. If the old archive stays on the link line **ahead of**
+  c64-sha2 in a program that calls the message wrapper, the link fails with
+  `Duplicate external identifier: 'sha384_digest'`. **After** c64-sha2 it is
+  not refused: code that still sets `sha_src` / `sha_len` then links without a
+  diagnostic and hashes the wrong memory.
 
-  c64-sha2's slots are in BASIC's zero page, so a program that returns to
-  BASIC after hashing must restore `$80`-`$87` first (its `API.md` §3).
+  **`$80`-`$87` is a new zero-page claim** for a program that hashes; v0.16.0
+  used `$04`-`$0B`. Keep it free, or move the slots with c64-sha2's own
+  `CONTRACT_ZP_DEFINES` (`sha2_src`, `sha2_len`, `sha2_kptr`, `sha2_wptr`). A
+  `-D sha_src=...` still passed to this library is ignored without a message.
+  The range is in BASIC's area, so a program that returns to BASIC after
+  hashing must restore it first (c64-sha2 `API.md` §3).
+
+  `nistcurves.inc` no longer imports `sha384_*`; import them yourself. A
+  program that linked only `nistcurves-p384-sha384.a` has no nist-curves
+  archive left: drop its `LIB_NISTCURVES_*` asserts and `nistcurves.inc`, and
+  gate on `LIB_SHA2_ABI_VERSION` (1 in c64-sha2 v0.1.1).
 
   The §5 figures shrink with the contents. Zero page: 27 → 19 B for the full
   archives, 23 → 15 B for `p384-curve`. `RESIDENT_BYTES`: 27400 → 18250 and
