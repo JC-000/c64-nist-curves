@@ -946,9 +946,13 @@ pre-split layout (e.g. `tools/integration/build_nistcurves_p256.sh` in
 its archive alone, with one exception. `make check-archives` pins this.
 
 **The exception: `ecdsa_verify_with_message_384` needs c64-sha2.** Its object,
-`ecdsa384_msg.o`, leaves exactly six names for that library to resolve:
-`sha384_init`, `sha384_update`, `sha384_final`, `sha384_digest`, and the
-zero-page slots `sha2_src` and `sha2_len`. It ships in `nistcurves.a`,
+`ecdsa384_msg.o`, leaves exactly seven names for that library to resolve:
+`sha384_init`, `sha384_update`, `sha384_final`, `sha384_digest`, the
+zero-page slots `sha2_src` and `sha2_len`, and `sha512_update`. The wrapper
+never calls the last one. It is there so that a `nistcurves-p384-sha384.a` from
+v0.16.0 or older, left on the link line, fails the link with `Duplicate
+external identifier: 'sha384_digest'` instead of hashing from the wrong
+zero-page slots. The object ships in `nistcurves.a`,
 `nistcurves-onchip.a`, `nistcurves-app-owned.a`, `nistcurves-p384-curve.a` and
 `nistcurves-p384-curve-onchip.a`. Link one c64-sha2 archive after ours:
 
@@ -1184,10 +1188,11 @@ landed in v0.3.0 per c64-lib-contract SPEC §1):
 .assert LIB_NISTCURVES_ABI_VERSION = 6, lderror, "c64-nist-curves ABI v6 expected; rebuild consumer"
 ```
 
-The floor shown is v0.16, the first release at ABI 5 (it removed the bare
-`sqtab_lo`/`sqtab_hi` exports and added `LIB_NISTCURVES_SHARED_SQTAB_BASE`),
-so the two lines agree with each other. In your own build, set the floor to
-the release that introduced the newest API you rely on.
+The two lines differ for now. ABI 6 (SHA-384 moved to c64-sha2, §5.4) is not in
+a release yet: the v0.16.0 release is ABI 5, and the development tree still
+reports version 0.16.0. Until the release that carries ABI 6, only the ABI line
+tells the two apart. In your own build, set the floor to the release that
+introduced the newest API you rely on.
 
 This uses `.assert`/`lderror` rather than `.if`/`.error`. `.if` requires
 an assembly-time constant, and an `.import`ed symbol has no value until

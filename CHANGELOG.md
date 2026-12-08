@@ -37,6 +37,12 @@ contract).
   | `LIB_NISTCURVES_PRECALC_sha384_*` | c64-sha2's own §8.4 rows |
   | `-D LIB_SHA384_ONLY` | none |
 
+  Take `nistcurves-p384-sha384.a` off the link line, and run `make clean` in
+  this library after moving your pin: an incremental build leaves the old
+  archive in `build/lib/`. If the old archive stays on the link line of a
+  program that calls the message wrapper, the link fails with `Duplicate
+  external identifier: 'sha384_digest'`.
+
   c64-sha2's slots are in BASIC's zero page, so a program that returns to
   BASIC after hashing must restore `$80`-`$87` first (its `API.md` §3).
 
@@ -45,16 +51,19 @@ contract).
   17800 → 8500. The other archives' figures are unchanged.
 
 - **The test PRGs link c64-sha2 from a git submodule**, `libs/sha2`, pinned to
-  v0.1.0. Run `git submodule update --init` before `make`; without it the PRG
+  v0.1.1. Run `git submodule update --init` before `make`; without it the PRG
   targets stop with that instruction. `make lib` and every `make lib-*` target
   build without it, as before. The default PRG is 37504 B (was 37743), with
   385 B of slack under the sqtab-window guard (was 146).
 
 - `make check-archives` now checks that no archive exports a SHA name, that
   `ecdsa384_msg.o` is the only member needing c64-sha2 and needs exactly the
-  six documented names, that the message wrapper links from each of its five
-  archives with each c64-sha2 archive that has SHA-384, and that
-  `ecdsa_verify_384` links without one. With the submodule absent, the parts
+  seven documented names, that the message wrapper links from each of its five
+  archives with each c64-sha2 archive that has SHA-384, that a stale
+  `nistcurves-p384-sha384.a` on that link line is refused, and that
+  `ecdsa_verify_384` links without c64-sha2. A dropped archive now needs a
+  `removes-archive:` line in `src/lib_version.s`. `make check-inc-deps` tests
+  the rule that builds c64-sha2. With the submodule absent, the parts
   that need it fail as `NOT EXAMINED`.
 
 ### Removed

@@ -26,7 +26,7 @@ Optimized NIST P-256 and P-384 elliptic curve arithmetic for the Commodore 64.
 
 - [cc65](https://cc65.github.io/) toolchain (ca65 assembler + ld65 linker)
 - The [c64-sha2](https://github.com/JC-000/c64-sha2) submodule at `libs/sha2`,
-  pinned to **v0.1.0**, for the test PRG only (`git submodule update --init`).
+  pinned to **v0.1.1**, for the test PRG only (`git submodule update --init`).
   `make lib` and every `make lib-*` target build without it. A release tarball
   does not contain it: clone c64-sha2 into `libs/sha2` at that tag
 - [VICE](https://vice-emu.sourceforge.io/) emulator (for testing) with REU support

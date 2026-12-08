@@ -103,13 +103,14 @@ LIB_NISTCURVES_VERSION_PATCH = 0
 ; CHANGELOG entry owns that change of plan.
 ; 4 -> 5 removes: sqtab_hi sqtab_lo
 ;
-; 5 -> 6 (c64-sha2 v0.1.0) SHA-384 moved out to the sibling library c64-sha2.
+; 5 -> 6 (c64-sha2 v0.1.1) SHA-384 moved out to the sibling library c64-sha2.
 ; src/sha384.s, src/data_sha.s and the nistcurves-p384-sha384.a archive are
 ; gone, and with them the sha384_* / sha_* exports, the sha_* zero-page slots,
 ; LIB_NISTCURVES_SHA384_UPDATE_MAX and the two sha384 §8.4 rows.
 ; ecdsa_verify_with_message_384 stays, but its consumer now links a c64-sha2
 ; archive and passes the message in sha2_src / sha2_len. Breaking, and carried
 ; on a MINOR because MAJOR is 0 (SPEC §7).
+; 5 -> 6 removes-archive: nistcurves-p384-sha384.a
 ; 5 -> 6 removes: sha384_digest sha384_final sha384_init sha384_update
 ; 5 -> 6 removes: sha_src sha_len sha_w_ptr sha_w_ptr2
 ; 5 -> 6 removes: sha_abcdefgh sha_block_buf sha_block_len sha_scratch sha_state
@@ -121,14 +122,6 @@ LIB_NISTCURVES_VERSION_PATCH = 0
 ; 5 -> 6 removes: LIB_NISTCURVES_PRECALC_sha384_rotr_lut_SIZE LIB_PRECALC_sha384_rotr_lut_SIZE
 ; 5 -> 6 removes: LIB_NISTCURVES_PRECALC_sha384_rotr_lut_REGION LIB_PRECALC_sha384_rotr_lut_REGION
 ; 5 -> 6 removes: LIB_NISTCURVES_PRECALC_sha384_rotr_lut_SHARED LIB_PRECALC_sha384_rotr_lut_SHARED
-; The names below are gone only with the whole nistcurves-p384-sha384.a archive
-; (the check counts per archive); every other archive still exports them.
-; 5 -> 6 removes: LIB_NISTCURVES_VERSION_MAJOR LIB_NISTCURVES_VERSION_MINOR
-; 5 -> 6 removes: LIB_NISTCURVES_VERSION_PATCH LIB_NISTCURVES_ABI_VERSION
-; 5 -> 6 removes: LIB_VERSION_MAJOR LIB_VERSION_MINOR LIB_VERSION_PATCH LIB_ABI_VERSION
-; 5 -> 6 removes: LIB_NISTCURVES_REU_BANKS_USED LIB_NISTCURVES_ZP_USAGE_BYTES
-; 5 -> 6 removes: LIB_NISTCURVES_RESIDENT_BYTES LIB_NISTCURVES_COLD_BYTES
-; 5 -> 6 removes: LIB_NISTCURVES_SHARED_PRIMITIVES LIB_NISTCURVES_SHARED_CONSUMES
 ;
 ; A `; k -> k+1 removes: <names>` line lists EXACTLY the exported names that
 ; step takes away. check-archives (abi_surface_check) fails on a name gone
@@ -136,6 +129,8 @@ LIB_NISTCURVES_VERSION_PATCH = 0
 ; this one lists, and on a listed name that is not actually gone. Without the
 ; list, the first removal of a cycle moved the counter and every later one
 ; rode through on it (contract review of #183: deleting `vic_bg` passed).
+; A dropped archive gets a `; k -> k+1 removes-archive: <x.a>` line instead of
+; its names: only a name that no remaining archive exports goes in `removes:`.
 ;
 ; Bumped in the commit that causes it rather than at the release, so the
 ; source is never in a state where the surface has changed and the counter

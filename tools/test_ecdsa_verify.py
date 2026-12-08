@@ -521,7 +521,7 @@ def run_cavp_tests(transport, labels, curve, hash_alg, path, section, n_max):
 # ecdsa_verify_with_message_384 wrapper tests
 #
 # Generate fresh P-384 keypairs and sign random messages of varying length
-# (1, 17, 100, 500, 1023 bytes -- all under the 1024 B sha384_msg_buf cap).
+# (0, 1, 17, 100, 500, 1023 bytes -- all under the 1024 B sha384_msg_buf cap).
 # The C64 wrapper does the SHA-384 internally, so the test never poke a
 # precomputed digest into the h slot. Each case is then sanity-checked
 # against the existing precomputed-digest path (c64_verify_384) to confirm
@@ -542,7 +542,7 @@ def run_p384_msg_wrapper_tests(transport, labels):
     # Positive cases at boundary message lengths (under 1024 to keep the
     # wrapper's single-update path; multi-update is the streaming variant
     # callers drive directly, not this wrapper).
-    msg_lens = [1, 17, 100, 500, 1023]
+    msg_lens = [0, 1, 17, 100, 500, 1023]
 
     for n in msg_lens:
         msg = secrets.token_bytes(n)
@@ -678,7 +678,7 @@ def run_tests(transport, labels, run_full):
              transport, labels, "p384", hashlib.sha384,
              os.path.join(PROJECT_ROOT, "tools/vectors/nist_p384_sigver.rsp"),
              "P-384,SHA-384", n_cavp)),
-        ("P-384 ecdsa_verify_with_message_384 wrapper (5 positive + 2 negative)",
+        ("P-384 ecdsa_verify_with_message_384 wrapper (6 positive + 2 negative)",
          lambda: run_p384_msg_wrapper_tests(transport, labels)),
     ]
 

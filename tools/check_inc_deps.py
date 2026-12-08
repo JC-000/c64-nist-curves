@@ -100,6 +100,15 @@ Legs
                    (issue #144).
 5d. q-paths     -- `make -q` on all 11 archives and 4 PRGs: 0 with
                    unchanged knobs, 1 with changed knobs.
+5k. sha2-rule   -- the rule that builds c64-sha2 for the PRGs:
+                   sha2-deps: touching any c64-sha2 source, header or its
+                   Makefile re-runs the sub-make and relinks every PRG;
+                   sha2-dry: with a c64-sha2 source newer than the archive,
+                   `-n` / `-q` / `-t` leave every c64-sha2 object untouched and
+                   no file emptied, and with build/sha2 absent `-n` / `-q`
+                   create nothing (`$(MAKE)` in the recipe would run it);
+                   sha2-knobs: our CONTRACT_* values reach our ca65 lines and
+                   none of c64-sha2's, from the command line or environment.
 6. real-run     -- a real `make lib` with changed knobs reassembles and
                    records the new knobs.
 
@@ -890,6 +899,9 @@ def run(work: Path, spell: tuple[str, str]) -> int:
               f"1 with changed knobs; packaging copies (knob-independent, verbatim) "
               f"answer {pkg_q}")
 
+    # ---- leg 5k: the c64-sha2 rule ---------------------------------------
+    sha2_rule_legs(work, bdir)
+
     # ---- leg 6: a REAL build with changed knobs still invalidates --------
     # Legs 5 must not be bought by disabling the stamp: the real run must
     # reassemble every object it needs and record the new knobs.
@@ -907,6 +919,88 @@ def run(work: Path, spell: tuple[str, str]) -> int:
         print(f"[real-run] PASS: changed knobs reassembled {len(rebuilt)} object(s), stamp updated")
 
     return report()
+
+
+def sha2_rule_legs(work: Path, bdir: Path) -> None:
+    """Leg 5k. The inputs are discovered in libs/sha2, not read from the
+    Makefile's SHA2_DEPS: a list taken from the rule under test would agree
+    with it."""
+    n0 = len(failures)
+    prg_goals = ["all", "nocomb-prg", "onchip-prg", "onchip-nocomb-prg"]
+    sdir, sbuild = work / "libs" / "sha2", bdir / "sha2"
+    inputs = sorted([sdir / "Makefile", *sdir.glob("src/*.s"), *sdir.glob("src/*.inc")])
+    r = make(work, *prg_goals)
+    if r.returncode != 0 or not list(sbuild.rglob("*.o")) or len(inputs) < 3:
+        fail("sha2-deps", f"setup: build exit {r.returncode}, "
+             f"{len(list(sbuild.rglob('*.o')))} c64-sha2 object(s), {len(inputs)} "
+             f"input(s): {r.stderr[-300:]}")
+        return
+    for f in inputs:
+        rel = str(f.relative_to(work))
+        out = make(work, "-n", "-W", rel, *prg_goals).stdout
+        links = len(re.findall(r"^ld65\b.*-o \S+\.prg", out, re.M))
+        if "-C libs/sha2" not in out or links != len(prg_goals):
+            fail("sha2-deps", f"touching {rel}: sub-make "
+                 f"{'printed' if '-C libs/sha2' in out else 'NOT run'}, {links} of "
+                 f"{len(prg_goals)} PRGs relinked")
+    if len(failures) == n0:
+        print(f"[sha2-deps] PASS: each of {len(inputs)} c64-sha2 input(s) re-runs the "
+              f"sub-make and relinks {len(prg_goals)} PRGs")
+
+    n0 = len(failures)
+    src = sdir / "src" / "sha512.s"
+    fut = max(p.stat().st_mtime for p in sbuild.rglob("*") if p.is_file()) + 60
+    os.utime(src, (fut, fut))
+    for flag in ("-n", "-q", "-t"):
+        before = snapshot(sbuild)
+        make(work, flag, "all")
+        after = snapshot(sbuild)
+        ch = sorted(k for k in before.keys() | after.keys()
+                    if before.get(k, ())[:1] != after.get(k, ())[:1]
+                    or (before[k] != after[k] and (flag != "-t" or k.endswith(".o"))))
+        if ch:
+            fail("sha2-dry", f"`make {flag} all` with a newer c64-sha2 source changed "
+                 f"{len(ch)} file(s) in build/sha2: {ch[:4]}")
+        if flag == "-t":       # -t marked the archive current: force it stale again
+            os.utime(src, (fut + 3600, fut + 3600))
+    shutil.rmtree(sbuild)
+    for flag in ("-n", "-q"):
+        make(work, flag, "all")
+        if sbuild.exists():
+            made = sum(1 for p in sbuild.rglob("*") if p.is_file())
+            fail("sha2-dry", f"`make {flag} all` with build/sha2 absent built {made} file(s)")
+            shutil.rmtree(sbuild)
+    if len(failures) == n0:
+        print("[sha2-dry] PASS: -n / -q / -t run no part of the c64-sha2 build")
+
+    n0 = len(failures)
+    # c64-sha2 does not know these names, so an unforwarded build is unaffected.
+    cd, zd = "-D LIB_FWD_PROBE=1", "-D LIB_FWD_ZP_PROBE=1"
+    for route in ("command line", "environment"):
+        if sbuild.exists():
+            shutil.rmtree(sbuild)
+        make(work, "clean")
+        if route == "command line":
+            r = make(work, "all", f"CONTRACT_DEFINES={cd}", f"CONTRACT_ZP_DEFINES={zd}")
+        else:
+            r = make(work, "-e", "all", env_extra={"CONTRACT_DEFINES": cd,
+                                                   "CONTRACT_ZP_DEFINES": zd})
+        ca = [ln for ln in r.stdout.splitlines() if re.match(r"\s*\S*ca65\b", ln)]
+        theirs = [ln for ln in ca if "/sha2/" in ln]
+        ours = [ln for ln in ca if "/sha2/" not in ln]
+        leaked = [ln for ln in theirs if "_PROBE" in ln]
+        ctl = (sum("LIB_FWD_PROBE" in ln for ln in ours),
+               sum("LIB_FWD_ZP_PROBE" in ln for ln in ours))
+        if r.returncode != 0 or not theirs or not all(ctl):
+            fail("sha2-knobs", f"{route}: examined nothing: exit {r.returncode}, "
+                 f"{len(theirs)} c64-sha2 ca65 line(s), probes on {ctl} of our lines: "
+                 f"{r.stderr[-300:]}")
+        elif leaked:
+            fail("sha2-knobs", f"{route}: our CONTRACT_* reached {len(leaked)} of "
+                 f"{len(theirs)} c64-sha2 ca65 line(s), e.g. {leaked[0].strip()[:200]}")
+    if len(failures) == n0:
+        print(f"[sha2-knobs] PASS: CONTRACT_* reach our objects and none of "
+              f"{len(theirs)} c64-sha2 object(s) (command line and environment)")
 
 
 def report() -> int:

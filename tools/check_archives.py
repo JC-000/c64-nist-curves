@@ -123,7 +123,7 @@ MAKEFILE = REPO / "Makefile"
 # ecdsa_verify_with_message_384 wrapper), and it needs exactly these names;
 # sha2_surface_check pins both facts per member.
 SHA2_EXTERNALS = {"sha384_init", "sha384_update", "sha384_final",
-                  "sha384_digest", "sha2_src", "sha2_len"}
+                  "sha384_digest", "sha2_src", "sha2_len", "sha512_update"}
 KNOWN_EXTERNAL = {
     # The only documented gap is SHA2_EXTERNALS, in the five archives that ship
     # the message wrapper. Every other historical gap is closed: issue #63 fixed the
@@ -3999,9 +3999,19 @@ def _rel(f):
     return str(f.relative_to(REPO)) if f.is_relative_to(REPO) else str(f)
 
 
+# SHA names a source file may export: test buffers in TUs no archive contains.
+# A row nothing exports any more fails the scan as stale.
+SHA_SOURCE_ALLOWED = {("src/data_test.s", "sha384_msg_buf")}
+
+
 @leg
 def forbidden_export_source_scan(failures, archives):
     """§8.0/§8.1/§8.2: no source line exports a MUST-NOT name, whatever gates it.
+
+    The same goes for SHA names (sha_names), which belong to c64-sha2.
+    sha2_surface_check reads only the default build, so `.ifdef
+    SHARED_SQTAB_INIT` / `.export sha384_update` in src/fp384.s passed it.
+    SHA_SOURCE_ALLOWED lists the test-only exceptions.
 
     forbidden_export_check examines BUILT objects, so it sees exactly the
     configurations it builds: every shipped arm, two derived-knob passes and
@@ -4048,6 +4058,13 @@ def forbidden_export_source_scan(failures, archives):
     files, unresolved = source_scan_population(archives)
     texts = {f: _src_lines(f) for f in files}
     hits, unmodelled, nlines = [], [], 0
+    allowed_seen = set()
+
+    def banned(names, f):
+        sha = sha_names(names)
+        ok = {n for n in sha if (_rel(f), n) in SHA_SOURCE_ALLOWED}
+        allowed_seen.update((_rel(f), n) for n in ok)
+        return forbidden(names) | (sha - ok)
     # Pass 1: one-line .define bodies, population-wide.
     defines = {}
     for f in files:
@@ -4119,7 +4136,7 @@ def forbidden_export_source_scan(failures, archives):
                                       [params.index(nm.group(1))], f"{_rel(f)}:{i}"))
                     continue
                 names.append(nm.group(1))
-            bad = forbidden(names)
+            bad = banned(names, f)
             if bad:
                 hits.append(f"{_rel(f)}:{i} `{ln.strip()}` exports {sorted(bad)}")
     # Expand each template against every invocation of its macro. A needed
@@ -4153,7 +4170,7 @@ def forbidden_export_source_scan(failures, archives):
                     nexpanded += 1
                     if "%" in name:
                         unmodelled.append(f"{where}: format {fmt!r} not expandable")
-                    elif forbidden([name]):
+                    elif banned([name], f):
                         hits.append(f"{_rel(f)}:{i} `{ln.strip()}` exports "
                                     f"['{name}'] via {where}")
     note_examined(nexpanded, "macro-expanded export")
@@ -4173,16 +4190,22 @@ def forbidden_export_source_scan(failures, archives):
         print(f"  FORBID SRC FAIL: unmodelled {u}")
     for h in hits:
         failures.append(f"forbidden exports (source): {h} (SPEC §8.0/§8.1/§8.2 "
-                        "MUST NOT, whatever conditional gates it)")
+                        "MUST NOT, or a SHA name that belongs to c64-sha2; no "
+                        "conditional excuses it)")
         print(f"  FORBID SRC FAIL: {h}")
-    if files and nlines and not hits and not unmodelled and not unresolved:
+    stale = sorted(SHA_SOURCE_ALLOWED - allowed_seen)
+    if stale:
+        failures.append(f"forbidden exports (source): SHA_SOURCE_ALLOWED rows "
+                        f"nothing exports: {stale}")
+        print(f"  FORBID SRC FAIL: stale SHA_SOURCE_ALLOWED rows {stale}")
+    if files and nlines and not (hits or unmodelled or unresolved or stale):
         outside = sorted(_rel(f) for f in files if f.parent != (REPO / "src").resolve()
                          or f.suffix not in (".s", ".inc"))
         print(f"  forbidden exports (source) OK ({nlines} export directives + "
               f"{nexpanded} macro-expanded names, {len(defines)} .define(s) "
               f"expanded, in {len(files)} files: src/*.s + *.inc + .include "
               f"closure{' ' + str(outside) if outside else ''}; every "
-              "conditional arm: none names a §8 forbidden symbol)")
+              "conditional arm: none names a §8 forbidden symbol or a SHA name)")
 
 
 ABI_BASELINE = REPO / "tools" / "abi_baseline.json"
@@ -4252,6 +4275,15 @@ def abi_step_removals(text, k):
     return names
 
 
+def abi_step_archive_removals(text, k):
+    """The archives step k -> k+1 declares dropped: the union of every
+    `; k -> k+1 removes-archive: x.a y.a` line."""
+    names = set()
+    for m in re.finditer(rf"^;\s*{k}\s*->\s*{k + 1}\s+removes-archive:(.*)$", text, re.M):
+        names |= set(re.findall(r"[\w.-]+\.a\b", m.group(1)))
+    return names
+
+
 @leg
 def abi_surface_check(failures, archives):
     """SPEC §1/§7: a name the last RELEASE exported may disappear only if
@@ -4284,7 +4316,15 @@ def abi_surface_check(failures, archives):
         lines for those steps (abi_step_removals). Without it the first
         removal of a cycle moved the counter and any later one rode through:
         contract review of #183 deleted `vic_bg` from src/constants.s and this
-        leg printed "3 name(s) gone [... 'vic_bg']" and passed.
+        leg printed "3 name(s) gone [... 'vic_bg']" and passed;
+      * a baseline archive that is no longer built must be declared by a
+        `; k -> k+1 removes-archive: x.a` line, and a declared archive must be
+        in the baseline and absent from the Makefile. Of its names, only those
+        NO current archive exports count as gone. Counting all of them forced
+        `removes:` to list names every other archive still ships (the version
+        and manifest equates), which waived deleting those names outright: the
+        review of the SHA-384 move deleted the LIB_VERSION_MINOR / _PATCH
+        exports and this leg passed.
     Scope: BOTH configurations the baseline records -- the default build
     ("archives") and the build-wide `LIB_NO_BARE_EXPORTS=1` build
     ("archives_nobare"), which is what c64-https and any multi-library
@@ -4338,6 +4378,7 @@ def abi_surface_check(failures, archives):
         print("  ABI FAIL: built ABI unreadable")
         return
     removed, unread = {}, []          # keys "mode:archive"
+    gone_archives = sorted({a for r in modes.values() for a in r} - set(archives))
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
         nb = td / "nobare"
@@ -4355,9 +4396,8 @@ def abi_surface_check(failures, archives):
             for aname, names in sorted(mrows.items()):
                 apath = libdirs[mode] / aname
                 note_examined(len(names), f"baseline export ({mode})")
-                if aname not in archives or not apath.exists():
-                    removed[f"{mode}:{aname}"] = sorted(names)  # archive went
-                    continue
+                if aname in gone_archives:
+                    continue                    # judged below, against the rest
                 cur = built_archive_exports(apath, td / f"ex_{mode}")
                 if cur is None:
                     unread.append(f"{mode}:{aname}")
@@ -4365,6 +4405,18 @@ def abi_surface_check(failures, archives):
                 gone = sorted(set(names) - cur)
                 if gone:
                     removed[f"{mode}:{aname}"] = gone
+            if gone_archives:
+                live = set()
+                for aname in sorted(archives):
+                    cur = built_archive_exports(libdirs[mode] / aname,
+                                                td / f"ex_{mode}")
+                    if cur is None:
+                        unread.append(f"{mode}:{aname}")
+                    live |= cur or set()
+                for aname in gone_archives:
+                    gone = sorted(set(mrows.get(aname, ())) - live)
+                    if gone:
+                        removed[f"{mode}:{aname}"] = gone
     if unread:
         failures.append(f"abi surface: could not read {unread}")
         print(f"  ABI FAIL: unreadable archives {unread}")
@@ -4373,6 +4425,11 @@ def abi_surface_check(failures, archives):
         failures.append(f"abi surface: ABI went DOWN, {base_abi} ({tag}) -> "
                         f"{cur_abi}; the counter is monotonic")
         print(f"  ABI FAIL: {base_abi} -> {cur_abi} is a decrease")
+    if gone_archives and cur_abi <= base_abi:
+        failures.append(f"abi surface: {tag} shipped {gone_archives}, no longer "
+                        f"built, but LIB_NISTCURVES_ABI_VERSION is {cur_abi}, not "
+                        f"above {tag}'s {base_abi}")
+        print(f"  ABI FAIL: archive(s) {gone_archives} gone without a counter move")
     if gone_names and cur_abi <= base_abi:
         failures.append(
             f"abi surface: {len(gone_names)} name(s) {tag} exported are gone "
@@ -4392,9 +4449,22 @@ def abi_surface_check(failures, archives):
                             f"{ABI_REASON_MIN_WORDS} words>` line in "
                             "src/lib_version.s; a bare arrow is not a reason")
             print(f"  ABI FAIL: unexplained step(s) {missing}")
-        declared = set()
+        declared, decl_arch = set(), set()
         for k in range(base_abi, cur_abi):
             declared |= abi_step_removals(lv, k)
+            decl_arch |= abi_step_archive_removals(lv, k)
+        for a in sorted(set(gone_archives) - decl_arch):
+            failures.append(f"abi surface: {tag} shipped {a}, which is no longer "
+                            f"built, but no step {base_abi} -> {cur_abi} declares it "
+                            "in a `; k -> k+1 removes-archive: ...` line in "
+                            "src/lib_version.s")
+            print(f"  ABI FAIL: undeclared archive removal {a}")
+        for a in sorted(decl_arch - set(gone_archives)):
+            why = ("the Makefile still builds it" if a in archives else
+                   f"{tag} did not ship it")
+            failures.append(f"abi surface: src/lib_version.s declares archive {a} "
+                            f"removed in ABI {base_abi} -> {cur_abi}, but {why}")
+            print(f"  ABI FAIL: false archive removal {a}: {why}")
         undeclared = sorted(set(gone_names) - declared)
         stale = sorted(declared - set(gone_names))
         if undeclared:
@@ -4418,7 +4488,8 @@ def abi_surface_check(failures, archives):
               f"{sum(len(v) for v in rows.values())} default + "
               f"{sum(len(v) for v in modes['nobare'].values())} nobare "
               f"{tag} export rows; "
-              f"{len(gone_names)} name(s) gone {gone_names}; ABI {base_abi} -> "
+              f"{len(gone_names)} name(s) gone {gone_names}; "
+              f"{len(gone_archives)} archive(s) gone {gone_archives}; ABI {base_abi} -> "
               f"{cur_abi}, every step stated and every removal declared in "
               "src/lib_version.s)")
 
@@ -5723,8 +5794,10 @@ def archive_population_check(failures, archives):
 # library c64-sha2, vendored at libs/sha2 for the test PRGs only. No archive
 # bundles it: a consumer linking both would get every name twice. These are
 # the names the wrapper leaves for c64-sha2 to resolve; API.md §8.4.1
-# documents the same six. sha2_src / sha2_len are `.forceimport`ed: the caller
-# writes them, the wrapper does not, and without the force ca65 would drop them.
+# documents the same seven. Three are `.forceimport`ed, since nothing in the
+# wrapper reads them and ca65 would drop them: sha2_src / sha2_len, which the
+# caller writes, and sha512_update, which makes a stale
+# nistcurves-p384-sha384.a on the link line fail (sha2_colink_check).
 SHA2_WRAPPER_MEMBER = "ecdsa384_msg"
 SHA2_WRAPPER_ARCHIVES = {
     "nistcurves.a", "nistcurves-onchip.a", "nistcurves-app-owned.a",
@@ -5821,6 +5894,13 @@ def sha2_colink_check(failures, archives):
     not show one. Then, with NO c64-sha2 on the command line, a consumer of
     ecdsa_verify_384 alone must link from every archive that exports it.
 
+    Last, the link line that still names a v0.16.0 nistcurves-p384-sha384.a
+    (a stub with its sha384_* / sha_src / sha_len exports) between ours and
+    c64-sha2. It must FAIL, with ld65 naming a duplicate sha384_* symbol. If it
+    linked, the wrapper would hash through the old code, which reads sha_src
+    while the caller set sha2_src. The wrapper's forced import of
+    sha512_update is what pulls the real c64-sha2 member and so the duplicate.
+
     c64-sha2 is built by its own Makefile into a throwaway directory. If the
     submodule is absent the with-c64-sha2 half FAILS (never a silent pass); the
     without half still runs."""
@@ -5894,7 +5974,18 @@ def sha2_colink_check(failures, archives):
     ldx #>entry
     jsr ecdsa_verify_with_message_384
 """)
-        linked = 0
+        stub_src, stub = td / "oldsha.s", td / "nistcurves-p384-sha384.a"
+        stub_src.write_text(
+            'sha_src = $04\nsha_len = $06\n.exportzp sha_src, sha_len\n'
+            '.export sha384_init, sha384_update, sha384_final, sha384_digest\n'
+            '.segment "CODE"\nsha384_init:\nsha384_update:\nsha384_final:\n'
+            '    lda sha_src\n    rts\nsha384_digest: .res 48\n')
+        for cmd in (["ca65", "--cpu", "6502", "-o", str(td / "oldsha.o"), str(stub_src)],
+                    ["ar65", "a", str(stub), str(td / "oldsha.o")]):
+            rc, out = sh(cmd)
+            if rc:
+                raise RuntimeError(f"old-archive stub: {cmd[0]} failed: {out}")
+        linked = refused = 0
         for sname in ("sha2-sha512.a", "sha2-sha512-compact.a", "sha2.a"):
             slib = sb / "lib" / sname
             sexp = built_archive_exports(slib, td)
@@ -5917,7 +6008,18 @@ def sha2_colink_check(failures, archives):
                     print(f"  CO-LINK FAIL [{aname} + {sname}, message wrapper]: {err}")
                 else:
                     linked += 1
+                err = link_error(td, wrap, [alib, stub, slib]) or "links clean"
+                if re.search(r"Duplicate external identifier: 'sha384_", err):
+                    refused += 1
+                else:
+                    failures.append(
+                        f"sha2 co-link: {aname} + a stale nistcurves-p384-sha384.a "
+                        f"+ {sname}: want a duplicate sha384_* link error, got: {err}")
+                    print(f"  CO-LINK FAIL [{aname} + stale sha384 archive + {sname}]: "
+                          f"{err}")
     if len(failures) == n0:
+        print(f"  stale nistcurves-p384-sha384.a on the link line: refused in "
+              f"{refused} of {linked} links")
         print(f"  co-link OK ({linked} wrapper links: {len(SHA2_WRAPPER_ARCHIVES)} "
               "archives x fast/compact/full c64-sha2, no duplicate, unresolved "
               "name or warning)")

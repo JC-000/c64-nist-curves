@@ -39,9 +39,16 @@
 .import sha384_digest
 ; The caller's message pointer and length. This file never reads them
 ; (sha384_update does), so a plain .importzp would be dropped from the object.
-; Forced, so the link insists on the library whose slots the caller writes:
-; objects that provide only the sha384_* names cannot stand in for it.
-.forceimport sha2_src: zeropage, sha2_len: zeropage
+; Forced, so a link without c64-sha2 names the slots the caller writes.
+;
+; That alone does not make the sha384_* names c64-sha2's: its slots live in a
+; different member. A v0.16.0 nistcurves-p384-sha384.a left on the link line
+; ahead of c64-sha2 resolved sha384_* from the old code, which reads sha_src,
+; and linked clean. sha512_update is forced for that case. It lives in the same
+; c64-sha2 member as sha384_* and no release of this library exported it, so
+; that member is always pulled and the old archive fails the link with
+; "Duplicate external identifier: 'sha384_digest'". Nothing here calls it.
+.forceimport sha2_src: zeropage, sha2_len: zeropage, sha512_update
 
 ; --- ecdsa_verify_with_message_384 scratch ---
 .import ecdsa384_msg_struct_ptr

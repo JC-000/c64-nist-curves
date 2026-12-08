@@ -98,7 +98,9 @@ Three later releases matter here:
     `src/lib_version.s` (a bare arrow does not count), and any removed name
     that no `; k -> k+1 removes: <names>` line lists (or a listed name that
     is still exported). Without that list the first removal of a cycle
-    moved the counter and every later one rode through on it.
+    moved the counter and every later one rode through on it. A dropped
+    archive is declared by a `; k -> k+1 removes-archive: <x.a>` line; of
+    its names, only those no remaining archive exports belong in `removes:`.
   - What is **not** pinned: a §7 behaviour change with no removal (2 → 3,
     3 → 4 were both of that kind). Nothing fails if such a bump is
     forgotten; that rests on review. Other `CONTRACT_DEFINES` (deferral
@@ -107,7 +109,13 @@ Three later releases matter here:
     `.assert LIB_NISTCURVES_ABI_VERSION = N, lderror` in API.md,
     `src/nistcurves.inc` and `src/lib_version.s` equal the built value.
 
-  **Release checklist:** right after tagging `vX.Y.Z`, run
+  **Release checklist, with the version bump:** in API.md §8.6 and the header
+  comment of `src/lib_version.s`, raise the version floor in the example
+  assert if this release moved the ABI, so that the floor is the first release
+  at that ABI. For the release that carries ABI 6, also replace the §8.6
+  paragraph that says ABI 6 is unreleased. Nothing checks either.
+
+  **Release checklist, after tagging:** right after tagging `vX.Y.Z`, run
   `python3 tools/gen_abi_baseline.py vX.Y.Z` and commit the result. The
   generator builds the tag in a throwaway worktree, not this tree, and
   records the tag name and its commit. **`make check-release-state` enforces
@@ -333,7 +341,7 @@ with the Options/Files sections zeroed (they hold the assembly datetime).
 
 Current PRG size: ~36.6 KB (37504 bytes, measured, since SHA-384 moved to c64-sha2; 37743 at v0.15.0 and v0.16.0; 37739 at issue #148's comb post-condition guard; 37483 through v0.12.0 — the guard adds ~64 B of code but the page-aligned LIB_NISTCURVES_TABLES segment rounds that up to +256 B of image. Earlier: 37480 at v0.10.0's issue #98 P384_BSS fix, 37683 through v0.9.1, then −384 B RFC-vector deletion (#91) and +53 B image-shortfall restoration (#102)), loaded at $0801. **Any negative test that perturbs image size trips this guard first** — it has intercepted three such tests aimed at other asserts. Pass `-D LIB_SHARED_SQTAB_BASE=0xA000` for headroom, or you are re-testing the guard you already have. **Slack under the §4 `__MAIN_LAST__ <= LIB_SHARED_SQTAB_BASE` link guard is now 385 bytes** (`$9A7F` vs `$9C00`), up from 146; anything that grows MAIN much further needs the buffers moved first, not a bigger guard.
 
-**c64-sha2 (`libs/sha2`, pinned to v0.1.0) is linked into the four test PRGs
+**c64-sha2 (`libs/sha2`, pinned to v0.1.1) is linked into the four test PRGs
 and nothing else.** The `$(SHA2_LIB)` rule builds its fast SHA-512 archive
 through its own Makefile into `$(BUILD_DIR)/sha2`, never in the submodule's
 tree. Three rules:
@@ -346,7 +354,9 @@ tree. Three rules:
   containing `$(MAKE)` runs even under `-n` / `-t` / `-q`. Our `CONTRACT_*`
   knobs are not forwarded to it.
 
-When moving the pin, also update the tag in README.md "Requirements".
+`make check-inc-deps` tests that rule (legs `sha2-deps`, `sha2-dry`,
+`sha2-knobs`). When moving the pin, also update the tag in README.md
+"Requirements" and in this section.
 
 `src/*.s` (ca65) is the only source set. The legacy ACME `src/*.asm`
 files and the `make build-acme` target were **deleted** — the toolchain
@@ -623,7 +633,7 @@ archive contract.
 | points384_comb.s | P-384 mirror of `points256_comb.s` (`ec_precompute_384` + `ec_scalar_mul_384` + `sm384w_*` helpers). Excluded from `lib-p384-verify`. |
 | ecdsa256.s | P-256 ECDSA verify (`ecdsa_verify_256`) + BE<->LE helper `fp_reverse32`. Non-constant-time (public-input-only) |
 | ecdsa384.s | P-384 ECDSA verify (`ecdsa_verify_384`) + BE<->LE helper `fp_reverse48`. Non-constant-time (public-input-only). |
-| ecdsa384_msg.s | `ecdsa_verify_with_message_384` — one-shot SHA-384-then-verify wrapper. The only object that needs c64-sha2, and it needs exactly six names: `sha384_init` / `_update` / `_final` / `_digest` and ZP `sha2_src` / `sha2_len` (API.md §8.4.1). Keep it in its own TU: `ecdsa_verify_384` must link with no SHA library. |
+| ecdsa384_msg.s | `ecdsa_verify_with_message_384` — one-shot SHA-384-then-verify wrapper. The only object that needs c64-sha2, and it needs exactly seven names: `sha384_init` / `_update` / `_final` / `_digest`, ZP `sha2_src` / `sha2_len`, and `sha512_update` (API.md §8.4.1). It never calls the last one. **Do not drop that import as unused:** it is what makes a stale `nistcurves-p384-sha384.a` on the link line fail instead of hashing from the wrong slots. Keep it in its own TU: `ecdsa_verify_384` must link with no SHA library. |
 | data_reu_wait.s | The SPEC §8.2 DMA completion-confirm **mechanism**: `nistcurves_reu_wait_cnt` (2 B spin/settle counter), sticky `nistcurves_reu_dma_timeout`, and — since issue #155 — the `nistcurves_reu_dma_wait` entry point itself, in `LIB_NISTCURVES_MUL_CODE`. It held the state *alone* between #149 and #155; the routine joined it because leaving it in `mul_8x8.s` made every field-op link pull that member. Split out of data_shared.s by issue #149 and kept out by SPEC 1.2.0 §6.1 member isolation — this is library-private plumbing, the mul buffers next door are an APP_OWNED surface, and sharing one TU meant referencing the settle state pulled the member in and duplicated the consumer's own buffer definitions. That cost c64-https every shipped configuration on v0.12.0 (`ld65: Duplicate external identifier: 'nistcurves_mul_dma_hi'`). **Do not merge them back**; `make check-archives` links an APP_OWNED stand-in against three archives to keep it that way. |
 | data_shared.s | Cross-curve RW state: `nistcurves_mul_cached_a`, `nistcurves_mul_src2_buf`. The page-aligned `nistcurves_mul_dma_lo` / `_hi` DMA targets moved to `data_mul_stage.s` (issue #149) and their bare aliases to `mul_aliases.s` (§6.1) — which are also the §8.2 staging buffers, so a consumer's `LIB_SHARED_REU_MUL_STAGE_LO`/`_HI` relocates them here rather than merely renaming an exported number (§6.5 rename window — `mul_` is registered to c64-x25519 in the §2 registry; bare `mul_*` names remain as same-address aliases, export-gated under `-D LIB_NO_BARE_EXPORTS=1`, removed at next MAJOR). |
 | data_p256.s | P-256 field / point / ECDSA scratch (fp_*, ec_*, ecdsa_*) actually referenced on the verify path — trimmed to 1312 B by issue #54. |
