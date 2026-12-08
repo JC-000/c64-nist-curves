@@ -395,12 +395,12 @@ This library contains no hash. SHA-384 moved to the sibling library
 zero-page inputs `sha2_src` / `sha2_len`. Its names do not collide with any
 name here.
 
-You need it in two cases:
+You need a SHA-384 in two cases:
 
-- **You call `ecdsa_verify_with_message_384`.** Link one of its archives
+- **You call `ecdsa_verify_with_message_384`.** Link one of c64-sha2's archives
   beside ours (§8.4.1).
 - **You hash a transcript yourself** and pass the digest to
-  `ecdsa_verify_384` in the struct's `h` slot. Any SHA-384 will do.
+  `ecdsa_verify_384` in the struct's `h` slot. Any implementation will do.
 
 If you do neither, you need no SHA library.
 
