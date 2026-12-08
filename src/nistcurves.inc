@@ -37,7 +37,7 @@
 ; -----------------------------------------------------------------------------
 ; 1. TELL THE HEADER WHICH ARCHIVE YOU LINKED
 ; -----------------------------------------------------------------------------
-; This library ships twelve archives. They differ in which objects they
+; This library ships eleven archives. They differ in which objects they
 ; contain, so an unconditional `.import` of the whole surface would be an
 ; UNRESOLVED EXTERNAL against every archive but the full one. Define the
 ; matching switch (`ca65 -D <switch>`) BEFORE including this file — these are
@@ -58,7 +58,6 @@
 ;   nistcurves-p384-verify-onchip.a    LIB_P384_VERIFY_ONLY FP_ONCHIP_MUL
 ;   nistcurves-p384-curve.a            LIB_P384_CURVE_ONLY
 ;   nistcurves-p384-curve-onchip.a     LIB_P384_CURVE_ONLY FP_ONCHIP_MUL
-;   nistcurves-p384-sha384.a           LIB_SHA384_ONLY
 ;
 ; Add `-D LIB_NO_BARE_EXPORTS=1` if you are composing two or more
 ; c64-lib-contract libraries: it suppresses the deprecated unprefixed
@@ -77,9 +76,11 @@
 ;   aggregate claim you need is `LIB_NISTCURVES_ZP_USAGE_BYTES` below.
 ;   Relocate a slot by rebuilding the archive:
 ;     make lib CONTRACT_ZP_DEFINES='-D fp_src1=0x50'
-;   The two exceptions your code does write are `sha_src` / `sha_len`, the
-;   SHA-384 input pointer/length; `.importzp` those yourself if you drive
-;   SHA-384 directly.
+; * SHA-384. It is the sibling library c64-sha2's. Only
+;   `ecdsa_verify_with_message_384` needs it: link sha2-sha512.a,
+;   sha2-sha512-compact.a or sha2.a beside this archive, and `.importzp` that
+;   library's `sha2_src` / `sha2_len` to pass the message. If you never
+;   reference the wrapper, you need no SHA library.
 ; * `sqtab_lo` / `sqtab_hi` (SPEC §8.1). Consumer INPUT derived from
 ;   `LIB_SHARED_SQTAB_BASE`, not an import -- and since v0.16.0 not
 ;   importable at all: §8.1 says they MUST NOT be exported, and no archive
@@ -173,24 +174,15 @@ NISTCURVES_INC_INCLUDED = 1
 ; archive there, it is absent here.
 ; -----------------------------------------------------------------------------
 
-; Field arithmetic at all. Everything except the SHA-384-only archive, which
-; ships sha384.o + data_sha.o and nothing else: no constants.o, no
-; reu_config.o, no mul_8x8.o.
-.ifdef LIB_SHA384_ONLY
-  _NC_FIELD = 0
-.else
-  _NC_FIELD = 1
-.endif
-
 ; P-256 surface (fp_*, ec_*, ecdsa_verify_256).
-.if .defined(LIB_SHA384_ONLY) .or .defined(LIB_P384_VERIFY_ONLY) .or .defined(LIB_P384_CURVE_ONLY)
+.if .defined(LIB_P384_VERIFY_ONLY) .or .defined(LIB_P384_CURVE_ONLY)
   _NC_P256 = 0
 .else
   _NC_P256 = 1
 .endif
 
 ; P-384 surface (fp*_384, ec*_384, ecdsa_verify_384).
-.if .defined(LIB_SHA384_ONLY) .or .defined(LIB_P256_VERIFY_ONLY) .or .defined(LIB_P256_COMB_ONLY)
+.if .defined(LIB_P256_VERIFY_ONLY) .or .defined(LIB_P256_COMB_ONLY)
   _NC_P384 = 0
 .else
   _NC_P384 = 1
@@ -200,7 +192,7 @@ NISTCURVES_INC_INCLUDED = 1
 ; verifiers and link neither comb object; the P-256 comb archive (issue #117)
 ; ships points256_comb.o only. Same split as the two `lim_lee_comb_*` §8.4
 ; rows.
-.if .defined(LIB_SHA384_ONLY) .or .defined(LIB_P256_VERIFY_ONLY) .or .defined(LIB_P384_VERIFY_ONLY) .or .defined(LIB_P384_CURVE_ONLY)
+.if .defined(LIB_P256_VERIFY_ONLY) .or .defined(LIB_P384_VERIFY_ONLY) .or .defined(LIB_P384_CURVE_ONLY)
   _NC_COMB_P256 = 0
   _NC_COMB_P384 = 0
 .elseif .defined(LIB_P256_COMB_ONLY)
@@ -211,15 +203,9 @@ NISTCURVES_INC_INCLUDED = 1
   _NC_COMB_P384 = 1
 .endif
 
-; SHA-384 (sha384.o + data_sha.o). Same gate as the §8.4 sha384_k row.
-.if .defined(LIB_P256_VERIFY_ONLY) .or .defined(LIB_P384_VERIFY_ONLY) .or .defined(LIB_P256_COMB_ONLY)
-  _NC_SHA384 = 0
-.else
-  _NC_SHA384 = 1
-.endif
-
-; The one-shot hash-then-verify wrapper needs BOTH halves in the archive.
-.if _NC_SHA384 .and _NC_P384
+; The one-shot hash-then-verify wrapper (ecdsa384_msg.o): every archive with
+; the P-384 surface except the verify-only pair.
+.if _NC_P384 .and (.not .defined(LIB_P384_VERIFY_ONLY))
   _NC_SHA384_MSG = 1
 .else
   _NC_SHA384_MSG = 0
@@ -227,7 +213,7 @@ NISTCURVES_INC_INCLUDED = 1
 
 ; inv256.o (the Fermat-inverse reference path, 41x slower than the binary
 ; GCD) rides only with the whole-library archives.
-.if .defined(LIB_SHA384_ONLY) .or .defined(LIB_P256_VERIFY_ONLY) .or .defined(LIB_P384_VERIFY_ONLY) .or .defined(LIB_P384_CURVE_ONLY) .or .defined(LIB_P256_COMB_ONLY)
+.if .defined(LIB_P256_VERIFY_ONLY) .or .defined(LIB_P384_VERIFY_ONLY) .or .defined(LIB_P384_CURVE_ONLY) .or .defined(LIB_P256_COMB_ONLY)
   _NC_INVREF = 0
 .else
   _NC_INVREF = 1
@@ -237,7 +223,7 @@ NISTCURVES_INC_INCLUDED = 1
 ; FP_ONCHIP_MUL generates rows on-chip and no onchip archive contains
 ; reu_mul_init.o at all. SHARED_REU_MUL_INIT defers the init body to a
 ; provider, which also removes the object from the archive.
-.if _NC_FIELD .and (.not .defined(FP_ONCHIP_MUL)) .and (.not .defined(SHARED_REU_MUL_INIT))
+.if (.not .defined(FP_ONCHIP_MUL)) .and (.not .defined(SHARED_REU_MUL_INIT))
   _NC_REU_MUL_INIT = 1
 .else
   _NC_REU_MUL_INIT = 0
@@ -253,7 +239,7 @@ NISTCURVES_INC_INCLUDED = 1
 ; Gate your integration on the ABI counter, not on MAJOR — it is a generation
 ; counter for the exported surface and moves independently of the semantic
 ; version (§1/§7):
-;   .assert LIB_NISTCURVES_ABI_VERSION = 5, lderror, "c64-nist-curves exported surface changed; re-check the integration"
+;   .assert LIB_NISTCURVES_ABI_VERSION = 6, lderror, "c64-nist-curves exported surface changed; re-check the integration"
 .import LIB_NISTCURVES_VERSION_MAJOR, LIB_NISTCURVES_VERSION_MINOR
 .import LIB_NISTCURVES_VERSION_PATCH, LIB_NISTCURVES_ABI_VERSION
 
@@ -332,17 +318,6 @@ NISTCURVES_PIN_OVERRIDE _nc_ovr_own, LIB_NISTCURVES_SHARED_PRIMITIVES, "LIB_NIST
 NISTCURVES_PIN_OVERRIDE _nc_ovr_con, LIB_NISTCURVES_SHARED_CONSUMES, "LIB_NISTCURVES_SHARED_CONSUMES override disagrees with the archive this header ships against"
 .endif
 
-; §5 published input bound: the maximum bytes ONE `sha384_update` call may
-; absorb (`sha_len` is 16-bit). The STREAM is unbounded — chain as many
-; updates as you like — and `sha_len = 0` is a legal no-op. Emitted only by
-; the archives that ship sha384.o, so it is gated here the same way.
-.if _NC_SHA384
-; Bare, not guarded: the defining TU assigns it unconditionally because it is
-; a fact about the code (16-bit sha_len), not a placement knob. A `-D` must
-; collide loudly rather than be honoured.
-.import LIB_NISTCURVES_SHA384_UPDATE_MAX
-.endif
-
 ; §8.0 per-primitive bit constants. Plain assemble-time equates, deliberately
 ; NOT link symbols: every §8 adopter carries the same names and values, and
 ; only EXPORTED names can collide at link. `.ifndef`-guarded so a consumer who
@@ -362,9 +337,6 @@ LIB_SHARED_PRIMITIVES_CT_MUL_8X8 = $0004   ; §8.3 CT multiply body
 ; =============================================================================
 ; SPEC §3 — REU layout, and §8.2 prefixed placement outputs
 ; =============================================================================
-; Absent from the SHA-384-only archive: SHA-384 issues no REU DMA whatsoever,
-; so that archive contains no reu_config.o.
-.if _NC_FIELD
 
 ; --- Overridable §3 equates (GUARDED) ---------------------------------------
 ; Each of these is `.ifndef`-guarded at its definition — the four bank /
@@ -469,7 +441,6 @@ NISTCURVES_PIN_OVERRIDE _nc_ovr_settle, LIB_NISTCURVES_REU_SETTLE_ITER, "LIB_NIS
 ; for sqtab. If you do not need to place these buffers, do not pass the knobs:
 ; the library's own page-aligned allocation is the safe default.
 
-.endif ; _NC_FIELD
 
 
 ; =============================================================================
@@ -484,13 +455,11 @@ NISTCURVES_PIN_OVERRIDE _nc_ovr_settle, LIB_NISTCURVES_REU_SETTLE_ITER, "LIB_NIS
 ; The `_SIZE` exports carry no address-size hint (the 131072-byte reu_mul
 ; table does not fit 16 bits); the other two are `: abs`.
 
-.if _NC_FIELD
 .import LIB_NISTCURVES_PRECALC_sqtab_SIZE
 .import LIB_NISTCURVES_PRECALC_sqtab_REGION
 .import LIB_NISTCURVES_PRECALC_sqtab_SHARED
-.endif
 
-.if _NC_FIELD .and (.not .defined(FP_ONCHIP_MUL))
+.ifndef FP_ONCHIP_MUL
 ; 131072 does not fit 16 bits, so precalc_table.inc (canonical, unedited)
 ; exports this SIZE far. A plain absolute import drew ld65 "Address size
 ; mismatch" in every consumer build that referenced it, and `: far` is
@@ -517,15 +486,6 @@ NISTCURVES_PIN_OVERRIDE _nc_ovr_settle, LIB_NISTCURVES_REU_SETTLE_ITER, "LIB_NIS
 .import LIB_NISTCURVES_PRECALC_lim_lee_comb_p384_SHARED
 .endif
 
-.if _NC_SHA384
-.import LIB_NISTCURVES_PRECALC_sha384_k_SIZE
-.import LIB_NISTCURVES_PRECALC_sha384_k_REGION
-.import LIB_NISTCURVES_PRECALC_sha384_k_SHARED
-.import LIB_NISTCURVES_PRECALC_sha384_rotr_lut_SIZE
-.import LIB_NISTCURVES_PRECALC_sha384_rotr_lut_REGION
-.import LIB_NISTCURVES_PRECALC_sha384_rotr_lut_SHARED
-.endif
-
 
 ; =============================================================================
 ; SPEC §8.1 / §8.2 / §8.3 — shared primitives
@@ -535,7 +495,6 @@ NISTCURVES_PIN_OVERRIDE _nc_ovr_settle, LIB_NISTCURVES_REU_SETTLE_ITER, "LIB_NIS
 ; (never a stub — that would put two same-named canonical bodies into a
 ; composed link), so a deferring archive resolves through YOUR provider and
 ; the import below must not be repeated here.
-.if _NC_FIELD
 
 ; --- §8.1 quarter-square multiply table -------------------------------------
 .ifndef SHARED_SQTAB_INIT
@@ -642,7 +601,6 @@ NISTCURVES_PIN_OVERRIDE _nc_ovr_settle, LIB_NISTCURVES_REU_SETTLE_ITER, "LIB_NIS
 ; (found by check-archives' header leg once it referenced every name, #170).
 .importzp FP256_SIZE, FP384_SIZE
 
-.endif ; _NC_FIELD
 
 
 ; =============================================================================
@@ -739,25 +697,14 @@ NISTCURVES_PIN_OVERRIDE _nc_ovr_settle, LIB_NISTCURVES_REU_SETTLE_ITER, "LIB_NIS
 
 
 ; =============================================================================
-; SHA-384 surface (FIPS 180-4 §6.4)
+; P-384 hash-then-verify wrapper (the hash comes from c64-sha2)
 ; =============================================================================
-; Self-contained: no REU DMA, no shared field/multiply scratch, no sqtab. Safe
-; to call without any curve init. NOT re-entrant — one stream at a time.
-;
-; Drive it as init / update (n times) / final. `sha384_update` consumes
-; `sha_len` bytes from `sha_src` (both ZERO PAGE — `.importzp` them yourself,
-; they are not imported here); at most LIB_NISTCURVES_SHA384_UPDATE_MAX per
-; call. `sha384_final` writes 48 big-endian bytes to `sha384_digest`; the
-; state must be reset with `sha384_init` before any further use.
-.if _NC_SHA384
-.import sha384_init, sha384_update, sha384_final
-.import sha384_digest
-.endif
-
 .if _NC_SHA384_MSG
 ; One-shot hash-then-verify. Same A/X pointer ABI and 240-byte BE struct as
 ; ecdsa_verify_384; the `h` slot is overwritten with the computed digest, so
-; you may leave it zero. Set sha_src / sha_len first. C=0 valid, C=1 invalid.
+; you may leave it zero. Set c64-sha2's ZERO PAGE
+; slots sha2_src / sha2_len first (`.importzp` them yourself, they are not
+; imported here). C=0 valid, C=1 invalid.
 ; STREAMING CAVEAT: it issues exactly ONE sha384_update. For a TLS-style
 ; transcript spanning several buffers, drive init/update.../final yourself and
 ; then jsr ecdsa_verify_384 with the digest already spliced into the h slot.

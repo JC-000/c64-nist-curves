@@ -12,6 +12,66 @@ contract).
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING: SHA-384 moved to the sibling library
+  [c64-sha2](https://github.com/JC-000/c64-sha2). `LIB_NISTCURVES_ABI_VERSION`
+  5 → 6.** This library no longer contains a hash. `src/sha384.s`,
+  `src/data_sha.s`, the `nistcurves-p384-sha384.a` archive (`make
+  lib-p384-sha384`) and the `LIB_SHA384_ONLY` switch are gone, so eleven
+  archives ship instead of twelve. `ecdsa_verify_with_message_384` stays, in
+  the same five archives, and now needs a c64-sha2 archive in the link. A
+  consumer that does not reference it needs no SHA library and only has to
+  update its ABI assert.
+
+  **Migration.**
+
+  | Was | Now |
+  |---|---|
+  | `nistcurves-p384-sha384.a` | c64-sha2's `sha2-sha512.a` (fast) or `sha2-sha512-compact.a` (small) |
+  | `nistcurves.a`, `nistcurves-onchip.a`, `nistcurves-app-owned.a`, `nistcurves-p384-curve[-onchip].a`, using the message wrapper or `sha384_*` | the same archive, plus one of `sha2-sha512.a`, `sha2-sha512-compact.a`, `sha2.a` |
+  | `sha_src`, `sha_len` (ZP `$04`, `$06`) | `sha2_src`, `sha2_len` (ZP `$80`, `$82`, c64-sha2's slots) |
+  | `sha384_init`, `sha384_update`, `sha384_final`, `sha384_digest` | same names, exported by c64-sha2 |
+  | `LIB_NISTCURVES_SHA384_UPDATE_MAX` | `LIB_SHA2_UPDATE_MAX` |
+  | segments `LIB_NISTCURVES_SHA384_{CODE,RODATA,TABLES,BSS}` | `LIB_SHA2_SHA512_{CODE,RODATA,TABLES,BSS}` |
+  | `LIB_NISTCURVES_PRECALC_sha384_*` | c64-sha2's own §8.4 rows |
+  | `-D LIB_SHA384_ONLY` | none |
+
+  Take `nistcurves-p384-sha384.a` off the link line, and run `make clean` in
+  this library after moving your pin: an incremental build leaves the old
+  archive in `build/lib/`. If the old archive stays on the link line of a
+  program that calls the message wrapper, the link fails with `Duplicate
+  external identifier: 'sha384_digest'`.
+
+  c64-sha2's slots are in BASIC's zero page, so a program that returns to
+  BASIC after hashing must restore `$80`-`$87` first (its `API.md` §3).
+
+  The §5 figures shrink with the contents. Zero page: 27 → 19 B for the full
+  archives, 23 → 15 B for `p384-curve`. `RESIDENT_BYTES`: 27400 → 18250 and
+  17800 → 8500. The other archives' figures are unchanged.
+
+- **The test PRGs link c64-sha2 from a git submodule**, `libs/sha2`, pinned to
+  v0.1.1. Run `git submodule update --init` before `make`; without it the PRG
+  targets stop with that instruction. `make lib` and every `make lib-*` target
+  build without it, as before. The default PRG is 37504 B (was 37743), with
+  385 B of slack under the sqtab-window guard (was 146).
+
+- `make check-archives` now checks that no archive exports a SHA name, that
+  `ecdsa384_msg.o` is the only member needing c64-sha2 and needs exactly the
+  seven documented names, that the message wrapper links from each of its five
+  archives with each c64-sha2 archive that has SHA-384, that a stale
+  `nistcurves-p384-sha384.a` on that link line is refused, and that
+  `ecdsa_verify_384` links without c64-sha2. A dropped archive now needs a
+  `removes-archive:` line in `src/lib_version.s`. `make check-inc-deps` tests
+  the rule that builds c64-sha2. With the submodule absent, the parts
+  that need it fail as `NOT EXAMINED`.
+
+### Removed
+
+- `tools/test_sha384.py` and `tools/bench_sha384.py`; c64-sha2 tests and
+  benchmarks its own code. The SHA-384 chaining rows of
+  `tools/test_prims_adversarial.py` stay and run against the linked library.
+
 ### Fixed
 
 - **Consumer-shipped header and example cfg carried stale and false

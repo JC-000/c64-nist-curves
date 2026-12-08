@@ -42,7 +42,7 @@ ecdsa_result_msg_384:   .byte 0
 
 ; --- SHA-384 test scratch buffer (poked by the harness with the message
 ;     before invoking ecdsa_verify_with_msg_384_tramp). Owned by main.s's
-;     test driver; not used by sha384.s itself.
+;     test driver; not used by c64-sha2 itself.
 .export sha384_msg_buf
 sha384_msg_buf:   .res 1024, 0
 

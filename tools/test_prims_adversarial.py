@@ -568,6 +568,8 @@ def point_section(S, D, curve, rng, full):
 
 
 def sha_section(S, transport, labels, rng, full):
+    """SHA-384 chaining, against the c64-sha2 archive this PRG links: the pinned
+    submodule, placed by our src/c64.cfg."""
     sec = "sha384/14"
     msg_buf = labels["sha384_msg_buf"]
 
@@ -577,8 +579,8 @@ def sha_section(S, transport, labels, rng, full):
     def update(chunk):
         if len(chunk):
             write_bytes(transport, msg_buf, chunk)
-        set_ptr(transport, labels["sha_src"], msg_buf)
-        write_bytes(transport, labels["sha_len"],
+        set_ptr(transport, labels["sha2_src"], msg_buf)
+        write_bytes(transport, labels["sha2_len"],
                     bytes([len(chunk) & 0xFF, len(chunk) >> 8]))
         jsr(transport, labels["sha384_update"], timeout=200.0)
 
@@ -756,7 +758,7 @@ def main():
     build_prg()
     required = ["fp_src1", "fp_src2", "fp_dst", "fp_misc", "ec_scalar_ptr",
                 "sha384_init", "sha384_update", "sha384_final",
-                "sha384_digest", "sha384_msg_buf", "sha_src", "sha_len"]
+                "sha384_digest", "sha384_msg_buf", "sha2_src", "sha2_len"]
     for cv in curves:
         required += [v for k, v in C[cv].items()
                      if isinstance(v, str) and k not in ("G",)]

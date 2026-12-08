@@ -152,7 +152,7 @@ fp_rev_buf_384: .res 48, 0
 
 ; --- ecdsa_verify_with_message_384 scratch (P-384 hash-then-verify wrapper).
 ;     Saves the caller's struct base pointer across sha384_init/update/final,
-;     since A/X are clobbered by every SHA call. Owned by ecdsa384.s and
+;     since A/X are clobbered by every SHA call. Owned by ecdsa384_msg.s and
 ;     non-re-entrant (matches the rest of the library's calling contract).
 .export ecdsa384_msg_struct_ptr
 ecdsa384_msg_struct_ptr: .res 2, 0

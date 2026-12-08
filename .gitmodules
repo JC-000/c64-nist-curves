@@ -1,0 +1,3 @@
+[submodule "libs/sha2"]
+	path = libs/sha2
+	url = https://github.com/JC-000/c64-sha2.git

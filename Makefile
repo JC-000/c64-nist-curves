@@ -83,15 +83,14 @@ CFG = $(SRC_DIR)/c64.cfg
 # Source modules (order matters for linking — matches original !source chain).
 # data.s was split per-curve / per-feature for issue #40 / SPEC §6 so the
 # minimal-archive build targets below can exclude buffers their use case
-# doesn't touch (Lim-Lee anchors, the other curve's state, SHA buffers,
-# test-driver scratch).
+# doesn't touch (Lim-Lee anchors, the other curve's state, test-driver
+# scratch). SHA-384 is not here: the PRGs link it from c64-sha2 (below).
 MODULES = main constants zp_config zp_aliases lib_version reu_config lib_manifest \
           precalc_manifest mul_8x8 reu_mul_init \
           fp256 mod256 curve256 points256_core points256_comb inv256 ecdsa256 \
           fp384 mod384 curve384 points384_core points384_comb ecdsa384 ecdsa384_msg \
-          sha384 \
           data_shared data_reu_wait data_mul_stage mul_aliases data_p256 data_p256_invref data_p256_limlee \
-          data_p384 data_p384_limlee data_sha data_test
+          data_p384 data_p384_limlee data_test
 
 CA65_SRCS = $(addprefix $(SRC_DIR)/,$(addsuffix .s,$(MODULES)))
 OBJECTS   = $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(MODULES)))
@@ -148,7 +147,7 @@ NON_BUILD_GOALS := clean dist check-harness-routing check-release-notes \
 NON_BUILD_ONLY := $(if $(MAKECMDGOALS),$(if $(filter-out $(NON_BUILD_GOALS),$(MAKECMDGOALS)),,yes))
 
 .PHONY: all clean bench-u64 dist knobs-changed \
-        lib lib-p256-verify lib-p384-verify lib-p384-sha384 lib-p384-curve \
+        lib lib-p256-verify lib-p384-verify lib-p384-curve \
         lib-app-owned lib-onchip lib-p256-verify-onchip lib-p384-verify-onchip \
         lib-p384-curve-onchip lib-p256-comb lib-p256-comb-onchip \
         check-archives check-docs
@@ -174,13 +173,52 @@ ifeq ($(NON_BUILD_ONLY),)
 -include $(wildcard $(BUILD_DIR)/*.d)
 endif
 
+# --- c64-sha2 (SHA-384 for the test PRGs) ------------------------------------
+# ecdsa_verify_with_message_384 hashes through the sibling library c64-sha2,
+# a git submodule at libs/sha2. Only the four standalone PRGs link it. The
+# lib* archives never bundle it (a consumer linking both would get every name
+# twice) and build without the submodule.
+#
+# Its own Makefile builds it, into our BUILD_DIR so the submodule's tree stays
+# clean, and outside $(LIB_DIR) because it is not one of our archives. Our
+# CONTRACT_* knobs are NOT forwarded: they name this library's slots and
+# switches, so the sha2 archive is knob-independent and stays out of the
+# knobs-changed list at the end of this file. MAKEFLAGS is cleared for the
+# same reason (command-line CONTRACT_* values travel in it).
+#
+# SHA2_MAKE, not $(MAKE), in the recipe: a recipe line containing $(MAKE) runs
+# even under -n / -t / -q (see CHECK_MAKE), and -t would hand the sub-make a
+# touch that leaves 0-byte objects behind (the issue #180 class).
+SHA2_DIR   = libs/sha2
+SHA2_BUILD = $(BUILD_DIR)/sha2
+SHA2_LIB   = $(SHA2_BUILD)/lib/sha2-sha512.a
+SHA2_DEPS  = $(wildcard $(SHA2_DIR)/Makefile $(SHA2_DIR)/src/*.s $(SHA2_DIR)/src/*.inc)
+SHA2_MAKE := $(MAKE)
+
+# `touch`: the sub-make leaves the archive alone when none of ITS inputs
+# changed, and an untouched archive would relink the PRGs on every run.
+$(SHA2_LIB): $(SHA2_DEPS) Makefile
+	MAKEFLAGS= MFLAGS= $(SHA2_MAKE) -C $(SHA2_DIR) BUILD_DIR='$(abspath $(SHA2_BUILD))' CONTRACT_DEFINES= CONTRACT_ZP_DEFINES= lib-sha512
+	touch $@
+
+# Phony, so a PRG build without the submodule always stops here, even when an
+# archive from an earlier checkout is still in BUILD_DIR.
+.PHONY: sha2-missing
+sha2-missing:
+	@echo "error: $(SHA2_DIR) is not checked out. The test PRGs link SHA-384 from c64-sha2; run: git submodule update --init" >&2
+	@echo "       (make lib and every lib-* target build without it)" >&2
+	@exit 1
+ifeq ($(wildcard $(SHA2_DIR)/Makefile),)
+$(SHA2_LIB): sha2-missing
+endif
+
 # --- ca65 + ld65 multi-object build (default) ---
 # -g on ca65 embeds source-line debug info in each .o; --dbgfile on ld65
 # aggregates that into a single VICE/c64-debugger-loadable debug file.
 # The .prg is byte-identical with or without -g; debug data lives in .o
 # metadata only and the .dbg is a separate output.
-$(PRG): $(OBJECTS) $(CFG) | $(BUILD_DIR)
-	$(LD65) -o $(PRG) -C $(CFG) -Ln $(LABELS_RAW) --dbgfile $(DBG) $(OBJECTS)
+$(PRG): $(SHA2_LIB) $(OBJECTS) $(CFG) | $(BUILD_DIR)
+	$(LD65) -o $(PRG) -C $(CFG) -Ln $(LABELS_RAW) --dbgfile $(DBG) $(OBJECTS) $(SHA2_LIB)
 	sed 's/^al \([0-9a-fA-F]\{2\}\)\([0-9a-fA-F]\{4\}\) /al C:\2 /' $(LABELS_RAW) > $(LABELS)
 
 # Pattern rule: assemble each .s to .o
@@ -210,8 +248,8 @@ NOCOMB_OBJECTS = $(subst $(BUILD_DIR)/ecdsa256.o,$(BUILD_DIR)/ecdsa256_nocomb.o,
 .PHONY: nocomb-prg
 nocomb-prg: $(PRG_NOCOMB)
 
-$(PRG_NOCOMB): $(NOCOMB_OBJECTS) $(CFG) | $(BUILD_DIR)
-	$(LD65) -o $@ -C $(CFG) -Ln $(BUILD_DIR)/labels_nocomb_raw.txt $(NOCOMB_OBJECTS)
+$(PRG_NOCOMB): $(SHA2_LIB) $(NOCOMB_OBJECTS) $(CFG) | $(BUILD_DIR)
+	$(LD65) -o $@ -C $(CFG) -Ln $(BUILD_DIR)/labels_nocomb_raw.txt $(NOCOMB_OBJECTS) $(SHA2_LIB)
 	sed 's/^al \([0-9a-fA-F]\{2\}\)\([0-9a-fA-F]\{4\}\) /al C:\2 /' $(BUILD_DIR)/labels_nocomb_raw.txt > $(BUILD_DIR)/labels_nocomb.txt
 
 # On-chip-mul turbo-profile variant (issue #69): -D FP_ONCHIP_MUL replaces
@@ -254,12 +292,12 @@ ONCHIP_NOCOMB_OBJECTS = $(subst $(BUILD_DIR)/ecdsa256.o,$(BUILD_DIR)/ecdsa256_no
 .PHONY: onchip-nocomb-prg
 onchip-nocomb-prg: $(PRG_ONCHIP_NOCOMB)
 
-$(PRG_ONCHIP_NOCOMB): $(ONCHIP_NOCOMB_OBJECTS) $(CFG) | $(BUILD_DIR)
-	$(LD65) -o $@ -C $(CFG) -Ln $(BUILD_DIR)/labels_onchip_nocomb_raw.txt $(ONCHIP_NOCOMB_OBJECTS)
+$(PRG_ONCHIP_NOCOMB): $(SHA2_LIB) $(ONCHIP_NOCOMB_OBJECTS) $(CFG) | $(BUILD_DIR)
+	$(LD65) -o $@ -C $(CFG) -Ln $(BUILD_DIR)/labels_onchip_nocomb_raw.txt $(ONCHIP_NOCOMB_OBJECTS) $(SHA2_LIB)
 	sed 's/^al \([0-9a-fA-F]\{2\}\)\([0-9a-fA-F]\{4\}\) /al C:\2 /' $(BUILD_DIR)/labels_onchip_nocomb_raw.txt > $(BUILD_DIR)/labels_onchip_nocomb.txt
 
-$(PRG_ONCHIP): $(ONCHIP_OBJECTS) $(CFG) | $(BUILD_DIR)
-	$(LD65) -o $@ -C $(CFG) -Ln $(BUILD_DIR)/labels_onchip_raw.txt $(ONCHIP_OBJECTS)
+$(PRG_ONCHIP): $(SHA2_LIB) $(ONCHIP_OBJECTS) $(CFG) | $(BUILD_DIR)
+	$(LD65) -o $@ -C $(CFG) -Ln $(BUILD_DIR)/labels_onchip_raw.txt $(ONCHIP_OBJECTS) $(SHA2_LIB)
 	sed 's/^al \([0-9a-fA-F]\{2\}\)\([0-9a-fA-F]\{4\}\) /al C:\2 /' $(BUILD_DIR)/labels_onchip_raw.txt > $(BUILD_DIR)/labels_onchip.txt
 
 # --- U64E ECDSA / scalar_mul_var bench (requires live Ultimate 64 hardware) ---
@@ -281,7 +319,7 @@ bench-u64: $(PRG)
 #                                 consumers.
 #   nistcurves-p256-verify.a   -- P-256 ECDSA verify only. Excludes the
 #                                 Lim-Lee fixed-base comb (points256_comb,
-#                                 data_p256_limlee), all P-384, all SHA-384,
+#                                 data_p256_limlee), all P-384,
 #                                 inv256.o + data_p256_invref.o (Fermat-based
 #                                 modular inverse reference and its scratch --
 #                                 production uses the binary-GCD path in
@@ -299,18 +337,17 @@ bench-u64: $(PRG)
 #                                 Ships ecdsa384_nocomb.o (issue #61):
 #                                 ecdsa_verify_384 links standalone; u1*G via
 #                                 variable-base ladder. See API.md §8.4.1.
-#   nistcurves-p384-sha384.a   -- SHA-384 streaming hash only. Self-contained
-#                                 (no REU, no multiply tables); minimal
-#                                 dependency set.
-#   nistcurves-p384-curve.a    -- P-384 ECDSA verify + SHA-384 +
-#                                 ecdsa_verify_with_message_384 one-shot
-#                                 wrapper. Suitable for the TLS 1.3
-#                                 secp384r1+SHA-384 cipher-suite path.
-#                                 Ships ecdsa384_nocomb.o (issue #61): both
-#                                 ecdsa_verify_384 and the one-shot
-#                                 ecdsa_verify_with_message_384 link
-#                                 standalone; u1*G via variable-base ladder.
-#                                 See API.md §8.4.1.
+#   nistcurves-p384-curve.a    -- p384-verify plus the one-shot
+#                                 ecdsa_verify_with_message_384 wrapper, for
+#                                 the TLS 1.3 secp384r1+SHA-384 path. A
+#                                 consumer of the wrapper also links a
+#                                 c64-sha2 archive with SHA-384 (API.md
+#                                 §8.4.1); ecdsa_verify_384 alone needs none.
+#                                 Ships ecdsa384_nocomb.o (issue #61): u1*G
+#                                 via variable-base ladder.
+#
+# No archive contains a hash. SHA-384 comes from the sibling library c64-sha2,
+# and the wrapper's references to it are the one documented gap.
 #
 # Object-set composition is computed below as Make variables so the inventory
 # stays self-describing. `make check-archives` ratchets this contract (the
@@ -327,29 +364,10 @@ LIB_CORE_OBJS = $(BUILD_DIR)/lib_version.o $(BUILD_DIR)/lib_manifest.o \
                 $(BUILD_DIR)/zp_config.o \
                 $(BUILD_DIR)/zp_aliases.o
 
-# SHA-only variant of the manifest pair (issue #88). The lib-p384-sha384
-# archive carries no field / point / multiply code, so the default-profile
-# manifest misdescribed it in four ways at once: REU banks $07 (uses none),
-# §8 masks $0007/$0007 (ships none of the three primitives), four precalc
-# rows for tables it lacks, and RESIDENT/COLD 27000/1800 against a real
-# 9001/0. The mask claims were the breaking ones -- a consumer co-linking
-# this archive with a sibling tripped both the §8.0 disjointness assert and
-# the v0.5.0 coverage assert on a perfectly valid link.
-$(BUILD_DIR)/lib_manifest_sha384.o: $(SRC_DIR)/lib_manifest.s | $(BUILD_DIR)
-	$(ASSEMBLE) -D LIB_SHA384_ONLY -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
-$(BUILD_DIR)/precalc_manifest_sha384.o: $(SRC_DIR)/precalc_manifest.s | $(BUILD_DIR)
-	$(ASSEMBLE) -D LIB_SHA384_ONLY -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
-# zp_config too: sha384.o .importzp's exactly 4 slots (8 B), so the SHA
-# archive exports those and not the other 17. Zero page is the scarcest
-# resource on the machine -- claiming 31 against a real need of 8 can
-# make a consumer's collision check reject an integration that fits.
 # Default-arm zp_config needs its own rule so CONTRACT_ZP_DEFINES reaches it; the generic
 # %.o pattern rule below would build it without them (c64-lib-contract #76 A.1).
 $(BUILD_DIR)/zp_config.o: $(SRC_DIR)/zp_config.s | $(BUILD_DIR)
 	$(ASSEMBLE) -I $(SRC_DIR) $(CONTRACT_DEFINES) $(CONTRACT_ZP_DEFINES) -o $@ $<
-
-$(BUILD_DIR)/zp_config_sha384.o: $(SRC_DIR)/zp_config.s | $(BUILD_DIR)
-	$(ASSEMBLE) -D LIB_SHA384_ONLY -I $(SRC_DIR) $(CONTRACT_DEFINES) $(CONTRACT_ZP_DEFINES) -o $@ $<
 
 # --- §6.1 bare-alias TU (issue #154) -----------------------------------------
 # src/zp_aliases.s carries the deprecated bare zp_tmp1/zp_tmp2/zp_ptr1/zp_ptr2
@@ -373,8 +391,6 @@ $(BUILD_DIR)/zp_config_sha384.o: $(SRC_DIR)/zp_config.s | $(BUILD_DIR)
 # The default-arm object is built by the generic %.o pattern rule (which
 # already passes CONTRACT_DEFINES and not CONTRACT_ZP_DEFINES) -- exactly
 # right here, so it needs no rule of its own.
-$(BUILD_DIR)/zp_aliases_sha384.o: $(SRC_DIR)/zp_aliases.s | $(BUILD_DIR)
-	$(ASSEMBLE) -D LIB_SHA384_ONLY -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
 $(BUILD_DIR)/zp_aliases_p256verify.o: $(SRC_DIR)/zp_aliases.s | $(BUILD_DIR)
 	$(ASSEMBLE) -D LIB_P256_VERIFY_ONLY -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
 $(BUILD_DIR)/zp_aliases_p384verify.o: $(SRC_DIR)/zp_aliases.s | $(BUILD_DIR)
@@ -384,20 +400,12 @@ $(BUILD_DIR)/zp_aliases_p384curve.o: $(SRC_DIR)/zp_aliases.s | $(BUILD_DIR)
 $(BUILD_DIR)/zp_aliases_p256comb.o: $(SRC_DIR)/zp_aliases.s | $(BUILD_DIR)
 	$(ASSEMBLE) -D LIB_P256_COMB_ONLY -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
 
-LIB_CORE_SHA384_OBJS = $(BUILD_DIR)/lib_version.o \
-                $(BUILD_DIR)/lib_manifest_sha384.o \
-                $(BUILD_DIR)/precalc_manifest_sha384.o \
-                $(BUILD_DIR)/zp_config_sha384.o \
-                $(BUILD_DIR)/zp_aliases_sha384.o
-
 # Per-variant manifest triples (issue #90). The three minimal curve
 # archives previously inherited the whole-library ZP_USAGE_BYTES /
 # REU_BANKS_USED / RESIDENT_BYTES / COLD_BYTES and precalc row set from
-# lib_manifest.o / precalc_manifest.o / zp_config.o -- the same "one
-# manifest object describes the whole library" defect issue #88 fixed for
-# LIB_SHA384_ONLY, and over-claiming in the same fail-closed direction
-# (ZP 32 vs a real 15/23, banks $07 vs $03, four precalc rows for tables
-# the archive lacks).
+# lib_manifest.o / precalc_manifest.o / zp_config.o, over-claiming in the
+# fail-closed direction (ZP 32 vs a real 15/23 at the time, banks $07 vs $03,
+# four precalc rows for tables the archive lacks).
 #
 # zp_config needs ONE object per variant, shared between that variant's
 # onchip and non-onchip archives, because ZP truth does not depend on
@@ -523,9 +531,6 @@ LIB_P384_VERIFY_BASE_OBJS = $(BUILD_DIR)/fp384.o $(BUILD_DIR)/mod384.o \
                       $(BUILD_DIR)/data_p384.o
 LIB_P384_VERIFY_OBJS = $(LIB_P384_VERIFY_BASE_OBJS) $(BUILD_DIR)/ecdsa384_nocomb.o
 
-# SHA-384 object set: self-contained.
-LIB_SHA384_OBJS      = $(BUILD_DIR)/sha384.o $(BUILD_DIR)/data_sha.o
-
 # Lim-Lee fixed-base comb objects (the full archives and, for P-256, the
 # issue #117 comb archives).
 LIB_P256_COMB_OBJS = $(BUILD_DIR)/points256_comb.o \
@@ -534,8 +539,7 @@ LIB_P384_COMB_OBJS = $(BUILD_DIR)/points384_comb.o \
                     $(BUILD_DIR)/data_p384_limlee.o
 
 # --- P-256 comb archives (issue #117) -----------------------------------------
-# The comb-accelerated P-256 verify set without the P-384 and SHA-384
-# members: the fastest verify configuration the library offers (Lim-Lee
+# The comb-accelerated P-256 verify set without the P-384 members: the fastest verify configuration the library offers (Lim-Lee
 # fixed-base u1*G via the comb-calling ecdsa256.o), previously reachable
 # only by building the full archive and deleting members by hand -- which
 # SPEC §6.1 makes non-conformant (an edited member set is outside every
@@ -559,7 +563,6 @@ LIB_FULL_OBJS = $(LIB_CORE_OBJS) $(LIB_MUL_OBJS) \
                 $(LIB_P256_COMB_OBJS) \
                 $(LIB_P384_VERIFY_BASE_OBJS) $(BUILD_DIR)/ecdsa384.o \
                 $(LIB_P384_COMB_OBJS) \
-                $(LIB_SHA384_OBJS) \
                 $(BUILD_DIR)/inv256.o $(BUILD_DIR)/data_p256_invref.o \
                 $(BUILD_DIR)/ecdsa384_msg.o
 
@@ -610,7 +613,6 @@ LIB_APP_OWNED_OBJS = $(LIB_CORE_APP_OWNED_OBJS) $(LIB_MUL_APP_OWNED_OBJS) \
                 $(LIB_P256_COMB_OBJS) \
                 $(LIB_P384_VERIFY_BASE_OBJS) $(BUILD_DIR)/ecdsa384.o \
                 $(LIB_P384_COMB_OBJS) \
-                $(LIB_SHA384_OBJS) \
                 $(BUILD_DIR)/inv256.o $(BUILD_DIR)/data_p256_invref.o \
                 $(BUILD_DIR)/ecdsa384_msg.o
 
@@ -658,7 +660,6 @@ LIB_FULL_ONCHIP_OBJS = $(LIB_CORE_ONCHIP_OBJS) $(LIB_MUL_ONCHIP_OBJS) \
                 $(BUILD_DIR)/curve384.o $(BUILD_DIR)/points384_core.o \
                 $(BUILD_DIR)/data_p384.o $(BUILD_DIR)/ecdsa384.o \
                 $(LIB_P384_COMB_OBJS) \
-                $(LIB_SHA384_OBJS) \
                 $(BUILD_DIR)/inv256.o $(BUILD_DIR)/data_p256_invref.o \
                 $(BUILD_DIR)/ecdsa384_msg.o
 
@@ -715,7 +716,6 @@ lib-p256-comb:   $(LIB_DIR)/nistcurves-p256-comb.a $(LIB_PACKAGING)
 lib-p256-comb-onchip: $(LIB_DIR)/nistcurves-p256-comb-onchip.a $(LIB_PACKAGING)
 lib-p256-verify: $(LIB_DIR)/nistcurves-p256-verify.a $(LIB_PACKAGING)
 lib-p384-verify: $(LIB_DIR)/nistcurves-p384-verify.a $(LIB_PACKAGING)
-lib-p384-sha384: $(LIB_DIR)/nistcurves-p384-sha384.a $(LIB_PACKAGING)
 lib-p384-curve:  $(LIB_DIR)/nistcurves-p384-curve.a $(LIB_PACKAGING)
 lib-app-owned:           $(LIB_DIR)/nistcurves-app-owned.a $(LIB_PACKAGING)
 lib-onchip:              $(LIB_DIR)/nistcurves-onchip.a $(LIB_PACKAGING)
@@ -764,17 +764,9 @@ $(LIB_DIR)/nistcurves-p384-verify.a: $(LIB_CORE_P384VERIFY_OBJS) $(LIB_MUL_OBJS)
 	rm -f $@
 	ar65 a $@ $(LIB_CORE_P384VERIFY_OBJS) $(LIB_MUL_OBJS) $(LIB_P384_VERIFY_OBJS)
 
-# SHA-384 is self-contained: no REU, no multiply tables. Drop the entire
-# LIB_MUL_OBJS set to keep the archive minimal, and use the SHA-only
-# manifest objects (issue #88) so the archive stops advertising resources
-# it does not carry.
-$(LIB_DIR)/nistcurves-p384-sha384.a: $(LIB_CORE_SHA384_OBJS) $(LIB_SHA384_OBJS) | $(LIB_DIR)
+$(LIB_DIR)/nistcurves-p384-curve.a: $(LIB_CORE_P384CURVE_OBJS) $(LIB_MUL_OBJS) $(LIB_P384_VERIFY_OBJS) $(BUILD_DIR)/ecdsa384_msg.o | $(LIB_DIR)
 	rm -f $@
-	ar65 a $@ $(LIB_CORE_SHA384_OBJS) $(LIB_SHA384_OBJS)
-
-$(LIB_DIR)/nistcurves-p384-curve.a: $(LIB_CORE_P384CURVE_OBJS) $(LIB_MUL_OBJS) $(LIB_P384_VERIFY_OBJS) $(LIB_SHA384_OBJS) $(BUILD_DIR)/ecdsa384_msg.o | $(LIB_DIR)
-	rm -f $@
-	ar65 a $@ $(LIB_CORE_P384CURVE_OBJS) $(LIB_MUL_OBJS) $(LIB_P384_VERIFY_OBJS) $(LIB_SHA384_OBJS) $(BUILD_DIR)/ecdsa384_msg.o
+	ar65 a $@ $(LIB_CORE_P384CURVE_OBJS) $(LIB_MUL_OBJS) $(LIB_P384_VERIFY_OBJS) $(BUILD_DIR)/ecdsa384_msg.o
 
 $(LIB_DIR)/nistcurves-onchip.a: $(LIB_FULL_ONCHIP_OBJS) | $(LIB_DIR)
 	rm -f $@
@@ -788,9 +780,9 @@ $(LIB_DIR)/nistcurves-p384-verify-onchip.a: $(LIB_CORE_P384VERIFY_ONCHIP_OBJS) $
 	rm -f $@
 	ar65 a $@ $(LIB_CORE_P384VERIFY_ONCHIP_OBJS) $(LIB_MUL_ONCHIP_OBJS) $(LIB_P384_VERIFY_ONCHIP_OBJS)
 
-$(LIB_DIR)/nistcurves-p384-curve-onchip.a: $(LIB_CORE_P384CURVE_ONCHIP_OBJS) $(LIB_MUL_ONCHIP_OBJS) $(LIB_P384_VERIFY_ONCHIP_OBJS) $(LIB_SHA384_OBJS) $(BUILD_DIR)/ecdsa384_msg.o | $(LIB_DIR)
+$(LIB_DIR)/nistcurves-p384-curve-onchip.a: $(LIB_CORE_P384CURVE_ONCHIP_OBJS) $(LIB_MUL_ONCHIP_OBJS) $(LIB_P384_VERIFY_ONCHIP_OBJS) $(BUILD_DIR)/ecdsa384_msg.o | $(LIB_DIR)
 	rm -f $@
-	ar65 a $@ $(LIB_CORE_P384CURVE_ONCHIP_OBJS) $(LIB_MUL_ONCHIP_OBJS) $(LIB_P384_VERIFY_ONCHIP_OBJS) $(LIB_SHA384_OBJS) $(BUILD_DIR)/ecdsa384_msg.o
+	ar65 a $@ $(LIB_CORE_P384CURVE_ONCHIP_OBJS) $(LIB_MUL_ONCHIP_OBJS) $(LIB_P384_VERIFY_ONCHIP_OBJS) $(BUILD_DIR)/ecdsa384_msg.o
 
 # --- Archive linkability contract ratchet (issue #60) ------------------------
 # Builds all five archives, then runs tools/check_archives.py, which pins the
@@ -802,7 +794,7 @@ $(LIB_DIR)/nistcurves-p384-curve-onchip.a: $(LIB_CORE_P384CURVE_ONCHIP_OBJS) $(L
 # recipe line containing $(MAKE) runs even under -n/-t/-q, so
 # `make -n check-inc-deps` would run the whole check.
 CHECK_MAKE := $(MAKE)
-check-archives: lib lib-app-owned lib-p256-verify lib-p384-verify lib-p384-sha384 lib-p384-curve lib-onchip lib-p256-verify-onchip lib-p384-verify-onchip lib-p384-curve-onchip lib-p256-comb lib-p256-comb-onchip
+check-archives: lib lib-app-owned lib-p256-verify lib-p384-verify lib-p384-curve lib-onchip lib-p256-verify-onchip lib-p384-verify-onchip lib-p384-curve-onchip lib-p256-comb lib-p256-comb-onchip
 	python3 tools/check_archives.py --make '$(CHECK_MAKE)'
 
 # Assemble the copy-pasteable snippets in the LIVE docs (API.md, README.md,
@@ -812,8 +804,9 @@ check-archives: lib lib-app-owned lib-p256-verify lib-p384-verify lib-p384-sha38
 # APP_OWNED external -- each having survived many readings. Only executing a
 # snippet catches it. Opt-in like check-archives; deliberately NOT a
 # prerequisite of `all`, so a doc edit can never change the PRG build.
-# Needs build/*.o for import resolution, hence the $(PRG) prerequisite.
-check-docs: $(PRG) lib
+# Needs build/*.o for import resolution, hence $(OBJECTS). Not $(PRG): linking
+# it would need the c64-sha2 submodule, which the doc check does not use.
+check-docs: $(OBJECTS) lib
 	python3 tools/check_doc_snippets.py
 	python3 tools/check_release_notes.py
 	python3 tools/check_shipped_citations.py $(LIB_DIR)
@@ -882,7 +875,7 @@ $(BUILD_DIR):
 # all` saw a "knob change" and reassembled every TU.
 clean:
 	rm -f $(BUILD_DIR)/*.o $(BUILD_DIR)/*.d $(BUILD_DIR)/*.prg $(BUILD_DIR)/labels*.txt $(BUILD_DIR)/*.dbg
-	rm -rf $(LIB_DIR)
+	rm -rf $(LIB_DIR) $(SHA2_BUILD)
 
 # --- Reproducible release tarball --------------------------------------------
 #
@@ -913,7 +906,7 @@ KNOB_OBJECTS  := $(sort $(filter $(BUILD_DIR)/%.o,$(foreach v,$(filter %_OBJS %_
 LIB_ARCHIVES  := $(addprefix $(LIB_DIR)/,nistcurves.a nistcurves-app-owned.a \
                  nistcurves-p256-comb.a nistcurves-p256-comb-onchip.a \
                  nistcurves-p256-verify.a nistcurves-p384-verify.a \
-                 nistcurves-p384-sha384.a nistcurves-p384-curve.a \
+                 nistcurves-p384-curve.a \
                  nistcurves-onchip.a nistcurves-p256-verify-onchip.a \
                  nistcurves-p384-verify-onchip.a nistcurves-p384-curve-onchip.a)
 ifdef KNOB_FORCE

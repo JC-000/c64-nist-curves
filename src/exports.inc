@@ -8,11 +8,11 @@
 ; -----------------------------------------------------------------------------
 ; zp_config.s — Zero-page equates (shared via .exportzp / .importzp)
 ; EXPORTS (all are ZP equates; default profile -- the export set narrows
-; per -D LIB_SHA384_ONLY / LIB_P256_VERIFY_ONLY / LIB_P384_VERIFY_ONLY /
-; LIB_P384_CURVE_ONLY, see zp_config.s and issue #90):
+; per -D LIB_P256_VERIFY_ONLY / LIB_P384_VERIFY_ONLY / LIB_P384_CURVE_ONLY /
+; LIB_P256_COMB_ONLY, see zp_config.s and issue #90):
 ;   zp_tmp1, zp_tmp2, zp_ptr1, zp_ptr2,
 ;   fp_src1, fp_src2, fp_dst, fp_misc, fp_carry, fp_mul_i, fp_mul_j,
-;   ec_scalar_ptr, sha_src, sha_len, sha_w_ptr, sha_w_ptr2
+;   ec_scalar_ptr
 ; IMPORTS: (none)
 ; -----------------------------------------------------------------------------
 
@@ -184,26 +184,33 @@
 
 ; -----------------------------------------------------------------------------
 ; ecdsa384.s — Packaged ECDSA verify for P-384 (FIPS 186-4)
-; EXPORTS: ecdsa_verify_384, ecdsa_verify_with_message_384,
-;          ecdsa_verify_with_msg_384_tramp, fp_reverse48
+; EXPORTS: ecdsa_verify_384, fp_reverse48
 ; IMPORTS:
-;   ZP: fp_src1, fp_src2, fp_dst, fp_misc, zp_ptr2, ec_scalar_ptr,
-;       sha_src, sha_len
+;   ZP: fp_src1, fp_src2, fp_dst, fp_misc, zp_ptr2, ec_scalar_ptr
 ;   fp384:  fp_copy_384, fp_zero_384, fp_cmp_384, fp_sub_384, fp_is_zero_384
 ;   mod384: fp_mod_mul_n_384, fp_mod_inv_384,
 ;           ec_set_modp_384, ec_set_modn_384, ec_n384
 ;   points384: ec_scalar_mul_384, ec_scalar_mul_var_384,
 ;              ec_point_add_384, ec_jacobian_to_affine_384
-;   sha384: sha384_init, sha384_update, sha384_final,
-;           sha384_digest, sha384_msg_buf
 ;   data:   fp384_r0, ec384_p1, ec384_p2, ec384_p3,
 ;           ec384_affine_x, ec384_affine_y,
 ;           ec_base384_x, ec_base384_y,
 ;           ecdsa384_r, ecdsa384_s, ecdsa384_h, ecdsa384_qx, ecdsa384_qy,
 ;           ecdsa384_w, ecdsa384_u1, ecdsa384_u2,
 ;           ecdsa384_u1_be, ecdsa384_u2_be,
-;           ecdsa384_u1g_jac, fp_rev_buf_384,
-;           ecdsa384_msg_struct_ptr, ecdsa_inputs_384, ecdsa_result_msg_384
+;           ecdsa384_u1g_jac, fp_rev_buf_384
+; -----------------------------------------------------------------------------
+
+; -----------------------------------------------------------------------------
+; ecdsa384_msg.s — one-shot SHA-384-then-verify wrapper
+; EXPORTS: ecdsa_verify_with_message_384
+; IMPORTS:
+;   ZP: fp_dst
+;   ecdsa384: ecdsa_verify_384
+;   data: ecdsa384_msg_struct_ptr
+;   c64-sha2 (NOT in this library; link one of its archives):
+;     sha384_init, sha384_update, sha384_final, sha384_digest,
+;     ZP sha2_src, sha2_len
 ; -----------------------------------------------------------------------------
 
 ; -----------------------------------------------------------------------------
@@ -260,17 +267,6 @@
 ;   constants: reu_c64_lo, reu_c64_hi, reu_reu_lo, reu_reu_hi,
 ;              reu_reu_bank, reu_len_lo, reu_len_hi,
 ;              reu_addr_ctrl, reu_command
-; -----------------------------------------------------------------------------
-
-; -----------------------------------------------------------------------------
-; sha384.s — Streaming SHA-384 (FIPS 180-4) hash
-; EXPORTS: sha384_init, sha384_update, sha384_final,
-;          sha384_digest, sha384_msg_buf
-; IMPORTS:
-;   ZP: sha_src, sha_len
-;   data: sha_state, sha_w, sha_abcdefgh, sha_t,
-;         sha_block_buf, sha_block_len, sha_total_len,
-;         sha384_digest, sha384_msg_buf
 ; -----------------------------------------------------------------------------
 
 ; -----------------------------------------------------------------------------

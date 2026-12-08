@@ -118,20 +118,26 @@ MAKEFILE = REPO / "Makefile"
 # --- Documented contract: deliberate unresolved externals per archive --------
 # Each entry is a gap stated in API.md §8.4.1 / the Makefile banner. Changing
 # reality without changing this table (and the docs) trips the ratchet.
+# SHA-384 comes from the sibling library c64-sha2, which no archive here
+# bundles. Exactly one member needs it, ecdsa384_msg.o (the one-shot
+# ecdsa_verify_with_message_384 wrapper), and it needs exactly these names;
+# sha2_surface_check pins both facts per member.
+SHA2_EXTERNALS = {"sha384_init", "sha384_update", "sha384_final",
+                  "sha384_digest", "sha2_src", "sha2_len", "sha512_update"}
 KNOWN_EXTERNAL = {
-    # No archive has documented gaps anymore. Issue #63 fixed the
+    # The only documented gap is SHA2_EXTERNALS, in the five archives that ship
+    # the message wrapper. Every other historical gap is closed: issue #63 fixed the
     # test-trampoline leak (trampoline moved to the never-archived main.s);
     # issue #61 closed the comb gaps: the verify archives ship the
     # -D ECDSA_NO_COMB ecdsa*_nocomb.o variants whose u1*G routes through
     # the variable-base ladder seeded at G, so the packaged verifiers link
     # standalone without points256_comb.o / points384_comb.o.
-    "nistcurves.a": set(),
+    "nistcurves.a": set(SHA2_EXTERNALS),
     "nistcurves-p256-verify.a": set(),
     "nistcurves-p384-verify.a": set(),
-    "nistcurves-p384-sha384.a": set(),
-    "nistcurves-p384-curve.a": set(),
+    "nistcurves-p384-curve.a": set(SHA2_EXTERNALS),
     # FP_ONCHIP_MUL turbo-profile archives (issue #69): same contract as
-    # their DMA-table counterparts -- link-complete, no documented gaps.
+    # their DMA-table counterparts -- no gaps of their own.
     # The onchip mul_8x8 object exports the shared og_common row generator;
     # each curve object carries its own entry stub, so no cross-curve
     # buffer import exists to allowlist.
@@ -159,11 +165,11 @@ KNOWN_EXTERNAL = {
     # The curves now carry their own fp_diag_lo/_hi (data_p256.s) and
     # fp384_diag_lo/_hi (data_p384.s), so this archive resolves closed and an
     # APP_OWNED consumer owes two fewer definitions than before.
-    "nistcurves-app-owned.a": set(),
-    "nistcurves-onchip.a": set(),
+    "nistcurves-app-owned.a": set(SHA2_EXTERNALS),
+    "nistcurves-onchip.a": set(SHA2_EXTERNALS),
     "nistcurves-p256-verify-onchip.a": set(),
     "nistcurves-p384-verify-onchip.a": set(),
-    "nistcurves-p384-curve-onchip.a": set(),
+    "nistcurves-p384-curve-onchip.a": set(SHA2_EXTERNALS),
     # P-256 comb archives (issue #117): the comb-calling ecdsa256.o plus
     # points256_comb.o / data_p256_limlee.o, link-complete in both profiles.
     "nistcurves-p256-comb.a": set(),
@@ -174,8 +180,8 @@ KNOWN_EXTERNAL = {
 # The reu_mul provider (reu_mul_init / reu_mul_tables_init, src/reu_mul_init.s)
 # must be PRESENT in every default-profile REU-consuming archive (API.md §3
 # makes the boot call mandatory, and lib_manifest.o's §8.0 ownership claim
-# $0002 must be backed by a shipped body) and ABSENT from the sha384 archive
-# (no REU at all) and the FP_ONCHIP_MUL archives (the profile never builds or
+# $0002 must be backed by a shipped body) and ABSENT from the
+# FP_ONCHIP_MUL archives (the profile never builds or
 # reads the REU multiply table; verify-onchip archives are advertised as
 # containing zero REU DMA code, API.md §8.4.2). Both directions ratchet.
 REU_MUL_PROVIDER_SYMS = {"reu_mul_init", "reu_mul_tables_init"}
@@ -193,7 +199,7 @@ CT_MUL_PROVIDER_SYMS = {"ct_mul_8x8", "smc_sum_a_imm", "smc_diff_a_imm",
 # --- SPEC §1/§5/§8.4 manifest-surface pins (issue #86) -----------------------
 # Every archive carries lib_version.o + lib_manifest.o + precalc_manifest.o
 # (Makefile LIB_CORE_OBJS / LIB_CORE_ONCHIP_OBJS), so the consumer-facing
-# manifest surface is uniform across all nine and ratchets here.
+# manifest surface is uniform across all of them and ratchets here.
 #
 # Library-PREFIXED forms are canonical since contract v0.7.0 (lib-contract
 # #43): the bare LIB_VERSION_* / LIB_PRECALC_* families are byte-identical
@@ -240,16 +246,15 @@ def _precalc_syms(*names):
 PRECALC_REU_MUL_SYMS = _precalc_syms("reu_mul")
 
 # The remaining rows, split so each archive can pin exactly the tables it
-# carries (issue #90). Before that, sqtab / lim_lee_comb_* were gated only on
-# LIB_SHA384_ONLY and sha384_k was emitted unconditionally, so the six
-# minimal-variant archives each enumerated 2-3 tables they do not contain.
+# carries (issue #90). Before that the minimal-variant archives each
+# enumerated 2-3 tables they do not contain. The SHA-384 rows are c64-sha2's;
+# sha2_surface_check pins their absence from every archive here.
 PRECALC_SQTAB_SYMS = _precalc_syms("sqtab")
 # Split per curve (issue #117): the P-256 comb archives carry the p256 row
 # and must NOT advertise the 24 KB p384 table they lack.
 PRECALC_COMB_P256_SYMS = _precalc_syms("lim_lee_comb_p256")
 PRECALC_COMB_P384_SYMS = _precalc_syms("lim_lee_comb_p384")
 PRECALC_COMB_SYMS = PRECALC_COMB_P256_SYMS | PRECALC_COMB_P384_SYMS
-PRECALC_SHA384_K_SYMS = _precalc_syms("sha384_k")
 
 # --- §8.2 placement equates must stay unexported (issue #82) -----------------
 # LIB_SHARED_REU_MUL_BANK / _OFFSET / _BANKS_USED are consumer-supplied
@@ -266,8 +271,8 @@ PRECALC_SHA384_K_SYMS = _precalc_syms("sha384_k")
 # library-prefixed outputs whose values are the values its code reads, so a
 # consumer can assert co-linked libraries agree on placement. Pinned present in
 # every archive that consumes §8.2 -- i.e. every default-profile archive with
-# field arithmetic. Absent from the onchip archives (no REU multiply table) and
-# the sha384 archive (no REU at all), which is checked below.
+# field arithmetic. Absent from the onchip archives (no REU multiply table),
+# which is checked below.
 REU_OUTPUT_SYMS = {
     "LIB_NISTCURVES_SHARED_REU_MUL_BANK",
     "LIB_NISTCURVES_SHARED_REU_MUL_OFFSET",
@@ -304,19 +309,11 @@ TESTVEC_SYMS = {
     "ecdsa_test_2gx_384", "ecdsa_test_2gy_384",
 }
 
-# The lib-p384-sha384 archive contains no field, point, or multiply code,
-# so sha384_k is the only precalc table it actually has (issue #88). It
-# previously shipped the default-profile manifest pair and enumerated all
-# five, describing four tables it does not carry — and, because the §8.0
-# cross-adopter audit greps exactly these symbols, advertising itself as an
-# sqtab provider to any sibling library that genuinely ships one.
-PRECALC_NON_SHA_SYMS = PRECALC_SQTAB_SYMS | PRECALC_REU_MUL_SYMS | PRECALC_COMB_SYMS
-
 # --- Zero-page claim pins (issues #88 / #90) ---------------------------------
 # Each archive exports only the slots its own objects .importzp; everything
 # else must NOT ship in it. Zero page is the scarcest resource on a 6502 -- on
 # a C64 with BASIC and KERNAL live the genuinely free bytes number in the low
-# tens -- so exporting the whole-library set against a real need of 8-15 can
+# tens -- so exporting the whole-library set against a real need of 15 can
 # make a consumer's collision check reject an integration that would have fit.
 # Both directions ratchet: the slots an archive's objects import must be
 # present (it cannot link without them) and the rest absent.
@@ -336,10 +333,8 @@ ZP_COMB_P256_SYMS = {"zp_ptr1", "nistcurves_zp_ptr1"}
 ZP_COMB_P384_ONLY_SYMS = {"zp_tmp1", "zp_tmp2",
                           "nistcurves_zp_tmp1", "nistcurves_zp_tmp2"}
 ZP_COMB_SYMS = ZP_COMB_P256_SYMS | ZP_COMB_P384_ONLY_SYMS
-ZP_SHA384_SYMS = {"sha_src", "sha_len", "sha_w_ptr", "sha_w_ptr2"}
-# Default profile: 16 slots, 27 B.
-ZP_DEFAULT_SYMS = ZP_VERIFY_SYMS | ZP_COMB_SYMS | ZP_SHA384_SYMS
-ZP_NON_SHA_SYMS = ZP_VERIFY_SYMS | ZP_COMB_SYMS
+# Default profile: 12 slots, 19 B.
+ZP_DEFAULT_SYMS = ZP_VERIFY_SYMS | ZP_COMB_SYMS
 # proc_port, fp_loop, and poly_i/poly_j/poly_carry/poly_tmp are deliberately
 # absent from every set above: issue #90 established that no archived object
 # references any of them and removed their definitions from zp_config.s
@@ -347,7 +342,7 @@ ZP_NON_SHA_SYMS = ZP_VERIFY_SYMS | ZP_COMB_SYMS
 
 # --- §5 manifest VALUE pins (issues #88 / #90) -------------------------------
 # Each archive's §5 equates must describe THAT archive, not the library as a
-# whole. Every load-bearing value is pinned for all nine:
+# whole. Every load-bearing value is pinned:
 #
 #   ZP_USAGE_BYTES     over-claiming can push a consumer's collision check into
 #                      rejecting an integration that would have fit; under-
@@ -372,26 +367,18 @@ ZP_NON_SHA_SYMS = ZP_VERIFY_SYMS | ZP_COMB_SYMS
 # reu_mul_init body), RESIDENT by variant only (the four default/onchip pairs
 # measure within 0.3-1.3%, inside SPEC §5's ±5% band).
 MANIFEST_VALUES = {
-    "nistcurves-p384-sha384.a": {
-        "LIB_NISTCURVES_REU_BANKS_USED": 0x00,
-        "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0000,
-        "LIB_NISTCURVES_SHARED_CONSUMES": 0x0000,
-        "LIB_NISTCURVES_ZP_USAGE_BYTES": 8,
-        "LIB_NISTCURVES_RESIDENT_BYTES": 9400,
-        "LIB_NISTCURVES_COLD_BYTES": 0,
-    },
     "nistcurves.a": {
-        "LIB_NISTCURVES_ZP_USAGE_BYTES": 27,
+        "LIB_NISTCURVES_ZP_USAGE_BYTES": 19,
         "LIB_NISTCURVES_REU_BANKS_USED": 0x07,
-        "LIB_NISTCURVES_RESIDENT_BYTES": 27400,
+        "LIB_NISTCURVES_RESIDENT_BYTES": 18250,
         "LIB_NISTCURVES_COLD_BYTES": 1840,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0007,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0007,
     },
     "nistcurves-onchip.a": {
-        "LIB_NISTCURVES_ZP_USAGE_BYTES": 27,
+        "LIB_NISTCURVES_ZP_USAGE_BYTES": 19,
         "LIB_NISTCURVES_REU_BANKS_USED": 0x04,
-        "LIB_NISTCURVES_RESIDENT_BYTES": 27400,
+        "LIB_NISTCURVES_RESIDENT_BYTES": 18250,
         "LIB_NISTCURVES_COLD_BYTES": 1650,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0005,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0005,
@@ -429,23 +416,23 @@ MANIFEST_VALUES = {
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0005,
     },
     "nistcurves-p384-curve.a": {
-        "LIB_NISTCURVES_ZP_USAGE_BYTES": 23,
+        "LIB_NISTCURVES_ZP_USAGE_BYTES": 15,
         "LIB_NISTCURVES_REU_BANKS_USED": 0x03,
-        "LIB_NISTCURVES_RESIDENT_BYTES": 17800,
+        "LIB_NISTCURVES_RESIDENT_BYTES": 8500,
         "LIB_NISTCURVES_COLD_BYTES": 430,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0007,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0007,
     },
     "nistcurves-p384-curve-onchip.a": {
-        "LIB_NISTCURVES_ZP_USAGE_BYTES": 23,
+        "LIB_NISTCURVES_ZP_USAGE_BYTES": 15,
         "LIB_NISTCURVES_REU_BANKS_USED": 0x00,
-        "LIB_NISTCURVES_RESIDENT_BYTES": 17800,
+        "LIB_NISTCURVES_RESIDENT_BYTES": 8500,
         "LIB_NISTCURVES_COLD_BYTES": 250,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0005,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0005,
     },
     "nistcurves-app-owned.a": {
-        "LIB_NISTCURVES_ZP_USAGE_BYTES": 27,
+        "LIB_NISTCURVES_ZP_USAGE_BYTES": 19,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0000,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0007,
     },
@@ -474,12 +461,11 @@ MANIFEST_VALUES = {
 
 # Per-archive precalc row sets, straight from what each archive contains:
 # the comb rows only where points*_comb.o ships (the two full archives), the
-# sha384_k row only where sha384.o ships, the reu_mul row only in the DMA
-# profile. Pinning both directions is what regression-tests the issue #90 bug
+# reu_mul row only in the DMA profile. Pinning both directions is what regression-tests the issue #90 bug
 # class -- a future edit that re-broadens a gate would otherwise stay green.
-PRECALC_FULL = PRECALC_SQTAB_SYMS | PRECALC_COMB_SYMS | PRECALC_SHA384_K_SYMS
+PRECALC_FULL = PRECALC_SQTAB_SYMS | PRECALC_COMB_SYMS
 PRECALC_VERIFY = PRECALC_SQTAB_SYMS
-PRECALC_CURVE = PRECALC_SQTAB_SYMS | PRECALC_SHA384_K_SYMS
+PRECALC_CURVE = PRECALC_SQTAB_SYMS
 
 MUST_EXPORT = {
     "nistcurves.a": (REU_MUL_PROVIDER_SYMS | MANIFEST_SYMS
@@ -492,13 +478,12 @@ MUST_EXPORT = {
                                  | ZP_VERIFY_SYMS | REU_OUTPUT_SYMS),
     "nistcurves-p384-curve.a": (REU_MUL_PROVIDER_SYMS | MANIFEST_SYMS
                                 | PRECALC_CURVE | PRECALC_REU_MUL_SYMS
-                                | ZP_VERIFY_SYMS | ZP_SHA384_SYMS | REU_OUTPUT_SYMS),
-    "nistcurves-p384-sha384.a": MANIFEST_SYMS | PRECALC_SHA384_K_SYMS | ZP_SHA384_SYMS,
+                                | ZP_VERIFY_SYMS | REU_OUTPUT_SYMS),
     "nistcurves-onchip.a": MANIFEST_SYMS | PRECALC_FULL | ZP_DEFAULT_SYMS,
     "nistcurves-p256-verify-onchip.a": MANIFEST_SYMS | PRECALC_VERIFY | ZP_VERIFY_SYMS,
     "nistcurves-p384-verify-onchip.a": MANIFEST_SYMS | PRECALC_VERIFY | ZP_VERIFY_SYMS,
     "nistcurves-p384-curve-onchip.a": (MANIFEST_SYMS | PRECALC_CURVE
-                                       | ZP_VERIFY_SYMS | ZP_SHA384_SYMS),
+                                       | ZP_VERIFY_SYMS),
     "nistcurves-app-owned.a": MANIFEST_SYMS | REU_OUTPUT_SYMS,
     "nistcurves-p256-comb.a": (REU_MUL_PROVIDER_SYMS | MANIFEST_SYMS
                                | PRECALC_SQTAB_SYMS | PRECALC_REU_MUL_SYMS
@@ -511,47 +496,44 @@ MUST_EXPORT = {
 }
 MUST_NOT_EXPORT = {
     "nistcurves.a": set() | TESTVEC_SYMS | REU_PLACEMENT_SYMS,
-    "nistcurves-p256-verify.a": (PRECALC_COMB_SYMS | PRECALC_SHA384_K_SYMS
-                                 | ZP_COMB_SYMS | ZP_SHA384_SYMS | TESTVEC_SYMS | REU_PLACEMENT_SYMS),
-    "nistcurves-p384-verify.a": (PRECALC_COMB_SYMS | PRECALC_SHA384_K_SYMS
-                                 | ZP_COMB_SYMS | ZP_SHA384_SYMS | TESTVEC_SYMS | REU_PLACEMENT_SYMS),
+    "nistcurves-p256-verify.a": (PRECALC_COMB_SYMS
+                                 | ZP_COMB_SYMS | TESTVEC_SYMS | REU_PLACEMENT_SYMS),
+    "nistcurves-p384-verify.a": (PRECALC_COMB_SYMS
+                                 | ZP_COMB_SYMS | TESTVEC_SYMS | REU_PLACEMENT_SYMS),
     "nistcurves-p384-curve.a": PRECALC_COMB_SYMS | ZP_COMB_SYMS | TESTVEC_SYMS | REU_PLACEMENT_SYMS,
-    "nistcurves-p384-sha384.a": REU_MUL_PROVIDER_SYMS | PRECALC_NON_SHA_SYMS | ZP_NON_SHA_SYMS | TESTVEC_SYMS | REU_PLACEMENT_SYMS,
     "nistcurves-onchip.a": REU_MUL_PROVIDER_SYMS | PRECALC_REU_MUL_SYMS | TESTVEC_SYMS | REU_PLACEMENT_SYMS,
     "nistcurves-p256-verify-onchip.a": (REU_MUL_PROVIDER_SYMS | PRECALC_REU_MUL_SYMS
-                                        | PRECALC_COMB_SYMS | PRECALC_SHA384_K_SYMS
-                                        | ZP_COMB_SYMS | ZP_SHA384_SYMS | TESTVEC_SYMS | REU_PLACEMENT_SYMS),
+                                        | PRECALC_COMB_SYMS
+                                        | ZP_COMB_SYMS | TESTVEC_SYMS | REU_PLACEMENT_SYMS),
     "nistcurves-p384-verify-onchip.a": (REU_MUL_PROVIDER_SYMS | PRECALC_REU_MUL_SYMS
-                                        | PRECALC_COMB_SYMS | PRECALC_SHA384_K_SYMS
-                                        | ZP_COMB_SYMS | ZP_SHA384_SYMS | TESTVEC_SYMS | REU_PLACEMENT_SYMS),
+                                        | PRECALC_COMB_SYMS
+                                        | ZP_COMB_SYMS | TESTVEC_SYMS | REU_PLACEMENT_SYMS),
     "nistcurves-p384-curve-onchip.a": (REU_MUL_PROVIDER_SYMS | PRECALC_REU_MUL_SYMS
                                        | PRECALC_COMB_SYMS | ZP_COMB_SYMS | TESTVEC_SYMS | REU_PLACEMENT_SYMS),
     "nistcurves-app-owned.a": REU_MUL_PROVIDER_SYMS | REU_PLACEMENT_SYMS | TESTVEC_SYMS,
-    "nistcurves-p256-comb.a": (PRECALC_COMB_P384_SYMS | PRECALC_SHA384_K_SYMS
-                               | ZP_COMB_P384_ONLY_SYMS | ZP_SHA384_SYMS
+    "nistcurves-p256-comb.a": (PRECALC_COMB_P384_SYMS
+                               | ZP_COMB_P384_ONLY_SYMS
                                | TESTVEC_SYMS | REU_PLACEMENT_SYMS),
     "nistcurves-p256-comb-onchip.a": (REU_MUL_PROVIDER_SYMS | PRECALC_REU_MUL_SYMS
-                                      | PRECALC_COMB_P384_SYMS | PRECALC_SHA384_K_SYMS
-                                      | ZP_COMB_P384_ONLY_SYMS | ZP_SHA384_SYMS
+                                      | PRECALC_COMB_P384_SYMS
+                                      | ZP_COMB_P384_ONLY_SYMS
                                       | TESTVEC_SYMS | REU_PLACEMENT_SYMS),
 }
 
 # §8.3 provider-surface pins (issue #123): every §8.3-OWNING archive exports
 # the five-symbol surface; the deferring app-owned archive must export none of
-# it (a re-export collides with the app's provider at link). The sha384
-# archive carries no field layer and is exempt from both directions.
+# it (a re-export collides with the app's provider at link).
 for _a in MUST_EXPORT:
-    if _a not in ("nistcurves-p384-sha384.a", "nistcurves-app-owned.a"):
+    if _a != "nistcurves-app-owned.a":
         MUST_EXPORT[_a] = MUST_EXPORT[_a] | CT_MUL_PROVIDER_SYMS
 MUST_NOT_EXPORT["nistcurves-app-owned.a"] = (
     MUST_NOT_EXPORT["nistcurves-app-owned.a"] | CT_MUL_PROVIDER_SYMS)
 
 # §8.1 sqtab-base output: both directions, same split as the §8.3 surface --
-# the sha384 archive has no mul_8x8 member, and the app-owned arm's mul_8x8
-# reads no table (every reader is deferred), so publishing a base there would
-# be a number no code in the archive reads.
+# the app-owned arm's mul_8x8 reads no table (every reader is deferred), so
+# publishing a base there would be a number no code in the archive reads.
 for _a in MUST_EXPORT:
-    if _a in ("nistcurves-p384-sha384.a", "nistcurves-app-owned.a"):
+    if _a == "nistcurves-app-owned.a":
         MUST_NOT_EXPORT[_a] = MUST_NOT_EXPORT[_a] | SQTAB_OUTPUT_SYMS
     else:
         MUST_EXPORT[_a] = MUST_EXPORT[_a] | SQTAB_OUTPUT_SYMS
@@ -570,8 +552,6 @@ SMOKE = {
     "nistcurves.a": [
         ("packaged ecdsa_verify_256", ["ecdsa_verify_256"], True),
         ("packaged ecdsa_verify_384", ["ecdsa_verify_384"], True),
-        ("sha384 streaming", ["sha384_init", "sha384_update", "sha384_final"], True),
-        ("packaged ecdsa_verify_with_message_384", ["ecdsa_verify_with_message_384"], True),
         ("boot init sequence incl. SPEC 8.2 provider (issue #81)",
          ["sqtab_init", "reu_mul_init", "reu_mul_tables_init"], True),
     ],
@@ -590,26 +570,17 @@ SMOKE = {
         ("boot init sequence incl. SPEC 8.2 provider (issue #81)",
          ["sqtab_init", "reu_mul_init", "reu_mul_tables_init"], True),
     ],
-    "nistcurves-p384-sha384.a": [
-        ("sha384 streaming", ["sha384_init", "sha384_update", "sha384_final"], True),
-    ],
     "nistcurves-p384-curve.a": [
-        ("sha384 streaming", ["sha384_init", "sha384_update", "sha384_final"], True),
         ("variable-base building blocks",
          ["ec_scalar_mul_var_384", "ec_jacobian_to_affine_384",
           "fp_mod_inv_384", "fp_mod_mul_384"], True),
         ("packaged ecdsa_verify_384 (nocomb variant)", ["ecdsa_verify_384"], True),
-        ("packaged ecdsa_verify_with_message_384 (nocomb variant)",
-         ["ecdsa_verify_with_message_384"], True),
         ("boot init sequence incl. SPEC 8.2 provider (issue #81)",
          ["sqtab_init", "reu_mul_init", "reu_mul_tables_init"], True),
     ],
     "nistcurves-onchip.a": [
         ("packaged ecdsa_verify_256", ["ecdsa_verify_256"], True),
         ("packaged ecdsa_verify_384", ["ecdsa_verify_384"], True),
-        ("sha384 streaming", ["sha384_init", "sha384_update", "sha384_final"], True),
-        ("packaged ecdsa_verify_with_message_384",
-         ["ecdsa_verify_with_message_384"], True),
     ],
     "nistcurves-p256-verify-onchip.a": [
         ("variable-base building blocks",
@@ -623,13 +594,10 @@ SMOKE = {
         ("packaged ecdsa_verify_384 (nocomb variant)", ["ecdsa_verify_384"], True),
     ],
     "nistcurves-p384-curve-onchip.a": [
-        ("sha384 streaming", ["sha384_init", "sha384_update", "sha384_final"], True),
         ("variable-base building blocks",
          ["ec_scalar_mul_var_384", "ec_jacobian_to_affine_384",
           "fp_mod_inv_384", "fp_mod_mul_384"], True),
         ("packaged ecdsa_verify_384 (nocomb variant)", ["ecdsa_verify_384"], True),
-        ("packaged ecdsa_verify_with_message_384 (nocomb variant)",
-         ["ecdsa_verify_with_message_384"], True),
     ],
     # P-256 comb archives (issue #117): the comb-fast packaged verifier and
     # the fixed-base machinery it needs must both link -- this is the whole
@@ -650,16 +618,13 @@ SMOKE = {
         ("variable-base building blocks",
          ["ec_scalar_mul_var", "ec_jacobian_to_affine", "fp_mod_inv", "fp_mod_mul"], True),
     ],
-    # SPEC §6.3 APP_OWNED: the field/point/ECDSA/SHA surface links from the
+    # SPEC §6.3 APP_OWNED: the field/point/ECDSA surface links from the
     # archive alone; every §8.x primitive is the consumer's (rows below).
     # This archive had NO rows until issue #167, and SMOKE.get() yielded
     # nothing for it without complaint.
     "nistcurves-app-owned.a": [
         ("packaged ecdsa_verify_256", ["ecdsa_verify_256"], True),
         ("packaged ecdsa_verify_384", ["ecdsa_verify_384"], True),
-        ("sha384 streaming", ["sha384_init", "sha384_update", "sha384_final"], True),
-        ("packaged ecdsa_verify_with_message_384",
-         ["ecdsa_verify_with_message_384"], True),
         ("fixed-base comb machinery", ["ec_scalar_mul", "ec_precompute_256"], True),
     ],
 }
@@ -681,7 +646,6 @@ _ONCHIP_ARCHIVES = ["nistcurves-onchip.a", "nistcurves-p256-verify-onchip.a",
 _REU_MUL_SURFACE = ["reu_mul_init", "reu_mul_tables_init", "reu_fetch_mul_row"]
 _FIELD_INIT_SURFACE = ["sqtab_init", "mul_tables_init", "ct_mul_8x8"]
 CONSUMER_GAPS = {a: set(_REU_MUL_SURFACE) for a in _ONCHIP_ARCHIVES}
-CONSUMER_GAPS["nistcurves-p384-sha384.a"] = set(_REU_MUL_SURFACE + _FIELD_INIT_SURFACE)
 CONSUMER_GAPS["nistcurves-app-owned.a"] = set(_REU_MUL_SURFACE + _FIELD_INIT_SURFACE)
 for _a in _ONCHIP_ARCHIVES:
     SMOKE[_a] = SMOKE[_a] + [
@@ -691,14 +655,19 @@ for _a in _ONCHIP_ARCHIVES:
         # mul_8x8.s drops the fetch export under FP_ONCHIP_MUL too.
         ("§8.2 provider + fetch deliberately unlinkable", _REU_MUL_SURFACE, False),
     ]
-SMOKE["nistcurves-p384-sha384.a"] = SMOKE["nistcurves-p384-sha384.a"] + [
-    ("no field layer: §8.1-§8.3 entries unlinkable",
-     _REU_MUL_SURFACE + _FIELD_INIT_SURFACE, False),
-]
 SMOKE["nistcurves-app-owned.a"] = SMOKE["nistcurves-app-owned.a"] + [
     ("every §8.x primitive deferred to the consumer (§6.3)",
      _REU_MUL_SURFACE + _FIELD_INIT_SURFACE, False),
 ]
+
+# The message wrapper is unlinkable from any archive ALONE, on exactly the
+# c64-sha2 names; sha2_colink_check links it with that library beside it.
+for _a, _ext in KNOWN_EXTERNAL.items():
+    if _ext:
+        CONSUMER_GAPS[_a] = CONSUMER_GAPS.get(_a, set()) | _ext
+        SMOKE[_a] = SMOKE[_a] + [
+            ("ecdsa_verify_with_message_384 needs c64-sha2",
+             ["ecdsa_verify_with_message_384"], False)]
 
 # Minimal ld65 config: ZP + one catch-all region, every LIB_NISTCURVES_*
 # segment optional so any archive subset places cleanly.
@@ -714,12 +683,9 @@ SEGMENTS {
     LIB_NISTCURVES_MUL_CODE:        load = MAIN, type = rw,  optional = yes;
     LIB_NISTCURVES_P256_CODE:       load = MAIN, type = rw,  optional = yes;
     LIB_NISTCURVES_P384_CODE:       load = MAIN, type = rw,  optional = yes;
-    LIB_NISTCURVES_SHA384_CODE:     load = MAIN, type = rw,  optional = yes;
     LIB_NISTCURVES_MAIN_RODATA:     load = MAIN, type = ro,  optional = yes;
     LIB_NISTCURVES_P256_RODATA:     load = MAIN, type = ro,  optional = yes;
     LIB_NISTCURVES_P384_RODATA:     load = MAIN, type = ro,  optional = yes;
-    LIB_NISTCURVES_SHA384_RODATA:   load = MAIN, type = ro,  optional = yes;
-    LIB_NISTCURVES_SHA384_TABLES:   load = MAIN, type = ro,  align = $100, optional = yes;
     LIB_NISTCURVES_TABLES:          load = MAIN, type = rw,  align = $100, optional = yes;
     LIB_NISTCURVES_BSS:             load = MAIN, type = rw,  optional = yes;
     LIB_NISTCURVES_P256_BSS:        load = MAIN, type = rw,  optional = yes;
@@ -728,7 +694,6 @@ SEGMENTS {
     LIB_NISTCURVES_P384_BSS:        load = MAIN, type = bss, optional = yes;
     LIB_NISTCURVES_P384_DATA_BSS:   load = MAIN, type = rw,  optional = yes;
     LIB_NISTCURVES_P384_LIMLEE_BSS: load = MAIN, type = rw,  optional = yes;
-    LIB_NISTCURVES_SHA384_BSS:      load = MAIN, type = rw,  optional = yes;
     LIB_NISTCURVES_TEST_BSS:        load = MAIN, type = rw,  optional = yes;
 }
 """
@@ -783,18 +748,15 @@ COUNT_MISMATCH = _CountMismatch()
 # that a segment added later lands in neither set and trips the unclassified
 # failure above -- the accounting stays a decision, not an accident.
 #
-# Counted: executable code and read-only data, including the SHA-384 rotate
-# LUTs, which are page-aligned RODATA read on every compression.
+# Counted: executable code and read-only data.
 # Not counted: RW state. §5 scopes both equates to code+rodata, and the manifest
 # derivations exclude BSS on the same basis -- LIB_NISTCURVES_TABLES holds the
 # two 256-byte REU DMA landing pages, which are RW buffers, not rodata.
 FOOTPRINT_SEGMENTS = {
     "LIB_NISTCURVES_MAIN_CODE", "LIB_NISTCURVES_MUL_CODE",
     "LIB_NISTCURVES_P256_CODE", "LIB_NISTCURVES_P384_CODE",
-    "LIB_NISTCURVES_SHA384_CODE",
     "LIB_NISTCURVES_MAIN_RODATA", "LIB_NISTCURVES_P256_RODATA",
-    "LIB_NISTCURVES_P384_RODATA", "LIB_NISTCURVES_SHA384_RODATA",
-    "LIB_NISTCURVES_SHA384_TABLES",
+    "LIB_NISTCURVES_P384_RODATA",
 }
 FOOTPRINT_EXCLUDED = {
     "LIB_NISTCURVES_TABLES",            # RW: the REU DMA landing pages
@@ -802,7 +764,7 @@ FOOTPRINT_EXCLUDED = {
     "LIB_NISTCURVES_P256_INVREF_BSS", "LIB_NISTCURVES_P256_LIMLEE_BSS",
     "LIB_NISTCURVES_P384_BSS", "LIB_NISTCURVES_P384_LIMLEE_BSS",
     "LIB_NISTCURVES_P384_DATA_BSS",
-    "LIB_NISTCURVES_SHA384_BSS", "LIB_NISTCURVES_TEST_BSS",
+    "LIB_NISTCURVES_TEST_BSS",
     # ca65 emits these as zero-length placeholders in every object.
     "CODE", "RODATA", "DATA", "BSS", "ZEROPAGE", "NULL", "LOADADDR",
 }
@@ -824,7 +786,7 @@ _SEG_RE = re.compile(
 # The set is still needed: footprint_basis_check() uses it to locate the
 # page-aligned segments whose real inter-segment gap it measures as a bounded
 # change detector, against INTER_SEGMENT_FILL_BOUND below.
-FOOTPRINT_ALIGNED = {"LIB_NISTCURVES_SHA384_TABLES", "LIB_NISTCURVES_TABLES"}
+FOOTPRINT_ALIGNED = {"LIB_NISTCURVES_TABLES"}
 # Not a budget line. The most fill a single page-aligned segment boundary can
 # carry; footprint_basis_check() asserts the measured inter-segment fill stays
 # under this so a structural change to the placement shows up as a failure.
@@ -990,7 +952,7 @@ def parse_makefile_object_rules():
     with an explicit rule.
 
     DERIVED, not restated. The per-variant define sets already live in the
-    Makefile -- they are what actually produces `precalc_manifest_sha384.o` --
+    Makefile -- they are what actually produces `precalc_manifest_p384curve.o` --
     and a second hand-maintained copy here would be a roster that can drift
     from the build it claims to describe. This tree has been burned by exactly
     that twice: BARE_GATED listed none of the bare LIB_PRECALC_* names it was
@@ -1052,7 +1014,7 @@ def shipped_object_arms(archives):
 def _arm_label(obj, defines, archives_using):
     """One-line identification of an arm: the object, the switches that build
     it, and the archives that ship it. A failure naming only the TU cannot be
-    acted on -- eleven of the twelve archives use a variant arm."""
+    acted on -- every archive but one uses a variant arm."""
     d = " ".join(f"-D {x}" for x in defines) or "(default arm, no -D)"
     return f"{obj}.o [{d}] in {', '.join(archives_using)}"
 
@@ -1242,7 +1204,6 @@ ZP_CANONICAL_WIDTHS = {
     "fp_src1": 2, "fp_src2": 2, "fp_dst": 2, "fp_misc": 2,
     "fp_carry": 1, "fp_mul_i": 1, "fp_mul_j": 1,
     "ec_scalar_ptr": 2,
-    "sha_src": 2, "sha_len": 2, "sha_w_ptr": 2, "sha_w_ptr2": 2,
 }
 # Intended §2 bare->canonical alias pairs (the §6.5 gated window). Any OTHER
 # name sharing an address with a canonical slot is a defect: an unintended
@@ -1258,7 +1219,6 @@ ZP_ARM_OBJECTS = {   # zp_config variant object -> archives sharing that arm
     "zp_config_p384verify": ["nistcurves-p384-verify.a", "nistcurves-p384-verify-onchip.a"],
     "zp_config_p384curve": ["nistcurves-p384-curve.a", "nistcurves-p384-curve-onchip.a"],
     "zp_config_p256comb": ["nistcurves-p256-comb.a", "nistcurves-p256-comb-onchip.a"],
-    "zp_config_sha384": ["nistcurves-p384-sha384.a"],
 }
 # ca65 switches selecting each arm, hoisted out of zp_alias_audit so the
 # zp_config and zp_aliases builds of an arm are guaranteed to use the same set.
@@ -1268,7 +1228,6 @@ ZP_ARM_DEFINES = {
     "zp_config_p384verify": ["-D", "LIB_P384_VERIFY_ONLY"],
     "zp_config_p384curve": ["-D", "LIB_P384_CURVE_ONLY"],
     "zp_config_p256comb": ["-D", "LIB_P256_COMB_ONLY"],
-    "zp_config_sha384": ["-D", "LIB_SHA384_ONLY"],
 }
 # Issue #154: the alias TU that ships beside each zp_config arm, and the EXACT
 # bare set that arm must export. Both halves are asserted -- the negative one
@@ -1280,10 +1239,8 @@ ZP_ARM_DEFINES = {
 # "the alias moved" from "the alias vanished", and a vanished alias is a
 # removed export -- a §6.5 event we must not commit by accident.
 #
-# The SHA arm's expected set is EMPTY on purpose (that archive exports only
-# sha_*, none of which ever had a bare spelling). An empty expectation cannot
-# sentinel itself, so zp_alias_audit additionally requires the union across
-# all arms to be non-empty and every alias object to be od65-readable.
+# zp_alias_audit additionally requires the union across all arms to be
+# non-empty and every alias object to be od65-readable.
 ZP_ALIAS_ARMS = {
     "zp_config":            ("zp_aliases",            {"zp_tmp1", "zp_tmp2",
                                                        "zp_ptr1", "zp_ptr2"}),
@@ -1291,7 +1248,6 @@ ZP_ALIAS_ARMS = {
     "zp_config_p384verify": ("zp_aliases_p384verify", {"zp_ptr2"}),
     "zp_config_p384curve":  ("zp_aliases_p384curve",  {"zp_ptr2"}),
     "zp_config_p256comb":   ("zp_aliases_p256comb",   {"zp_ptr1", "zp_ptr2"}),
-    "zp_config_sha384":     ("zp_aliases_sha384",     set()),
 }
 
 
@@ -1404,10 +1360,9 @@ def zp_alias_audit(failures):
     (5) a LIB_NO_BARE_EXPORTS build of BOTH files must export no bare name,
         with the canonical union unchanged.
 
-    (3) is an absence assertion and (4)'s SHA arm is an empty expectation, so
-    both are sentinelled: (3) only runs once the zp_config dump is confirmed
+    (3) is an absence assertion, so it is sentinelled, and so is (4): (3) only runs once the zp_config dump is confirmed
     populated and carrying canonical slots, (4) fails if od65 cannot read the
-    alias object, and the union of alias exports across all six arms must be
+    alias object, and the union of alias exports across all arms must be
     non-empty before the leg reports OK. Without that, "no bare names here"
     and "nothing here at all" are the same observation."""
     import tempfile
@@ -1589,12 +1544,11 @@ def zp_alias_audit(failures):
                   f"equate match: {', '.join(archives)}")
     # Global sentinel: at least one arm must actually have exported a bare
     # alias. If the split ever leaves every alias object empty, each arm's
-    # per-arm comparison could still pass (the SHA arm expects nothing, and a
-    # global regression would be caught only here).
+    # per-arm comparison could still pass if its expectation were emptied too.
     if not alias_seen:
         failures.append("zp-audit: no arm exported ANY bare alias -- the whole "
                         "alias surface is missing, not merely relocated")
-        print("  AUDIT FAIL: not one bare alias found across six arms")
+        print("  AUDIT FAIL: not one bare alias found across any arm")
     else:
         print(f"  alias surface present: {sorted(alias_seen)}")
 
@@ -1617,10 +1571,7 @@ def zp_alias_link_identity(failures):
       * alias resolving elsewhere       -> address mismatch;
       * archive not linkable at all     -> non-zero ld65.
 
-    The SHA archive is checked in the OPPOSITE direction: it must NOT resolve
-    a bare alias. An empty expectation asserted by 'we found nothing' would be
-    satisfied by a broken probe, so it is asserted by 'the link fails with
-    exactly this unresolved external' instead."""
+    Every arm must expect at least one alias, so no row links an empty probe."""
     import tempfile
     print("\n=== §6.1 bare-alias link identity (issue #154) ===")
     for arm, archives in ZP_ARM_OBJECTS.items():
@@ -1633,8 +1584,12 @@ def zp_alias_link_identity(failures):
                 failures.append(f"zp-alias link: {name} not built")
                 print(f"  LINK FAIL: {name} missing -- run `make lib*` first")
                 continue
-            probe = want_bare or {"zp_ptr2"}   # SHA arm: expect a hard failure
-            pairs = sorted((b, ZP_INTENDED_ALIASES[b]) for b in probe)
+            if not want_bare:
+                failures.append(f"zp-alias link {name}: {arm} expects no alias, "
+                                "so the probe would link nothing")
+                print(f"  LINK FAIL {name}: empty alias expectation for {arm}")
+                continue
+            pairs = sorted((b, ZP_INTENDED_ALIASES[b]) for b in want_bare)
             src = "".join(f".importzp {b}\n.importzp {c}\n" for b, c in pairs)
             src += '.segment "CODE"\nentry:\n'
             src += "".join(f"\tlda {b}\n\tlda {c}\n" for b, c in pairs)
@@ -1653,18 +1608,6 @@ def zp_alias_link_identity(failures):
                               "-o", str(td / "o.prg"), str(td / "p.o"), str(archive)])
                 note_examined(len(pairs), "alias link")
                 unresolved = set(re.findall(r"Unresolved external '([^']+)'", out))
-                if not want_bare:
-                    # SHA arm: the bare name must be absent from this archive.
-                    if rc == 0 or "zp_ptr2" not in unresolved:
-                        failures.append(
-                            f"zp-alias link {name}: bare zp_ptr2 resolved, but "
-                            f"{arm} exports no alias -- an unexpected member "
-                            "is exporting it")
-                        print(f"  LINK FAIL {name}: bare zp_ptr2 unexpectedly resolved")
-                    else:
-                        print(f"  {name:34s} correctly exports NO bare alias "
-                              "(link fails with Unresolved external 'zp_ptr2')")
-                    continue
                 if rc:
                     failures.append(f"zp-alias link {name}: link failed "
                                     f"(unresolved {sorted(unresolved)})")
@@ -1736,9 +1679,10 @@ def gated_surface_check(failures, archives):
 
     SWEPT OVER ARMS, NOT TUs (issue #159). Through v0.14.0 this leg assembled
     each GATE_TU once, with `-I src` and no variant define -- the DEFAULT arm.
-    But `precalc_manifest.s` is built eleven ways, `zp_aliases.s` six, and
-    ELEVEN OF THE TWELVE shipped archives link a variant arm, so the gate's
-    behaviour in the arm a real consumer links was unread. Driven red by
+    But `precalc_manifest.s` and `zp_aliases.s` are built once per variant, and
+    every shipped archive but the full one links a variant arm, so the gate's
+    behaviour in the arm a real consumer links was unread. Driven red (in the
+    SHA-384-only arm this library had until SHA-384 moved to c64-sha2) by
     planting, in src/precalc_manifest.s,
 
         .ifdef LIB_SHA384_ONLY
@@ -1748,8 +1692,8 @@ def gated_surface_check(failures, archives):
         .endif
         .endif
 
-    which puts a deprecated bare name into precalc_manifest_sha384.o and hence
-    into lib-p384-sha384, with `make check-archives` exiting 0.
+    which put a deprecated bare name into that one archive, with
+    `make check-archives` exiting 0.
 
     The arm roster is DERIVED from the Makefile's own per-object recipes (see
     parse_makefile_object_rules) and intersected with the parsed ar65 member
@@ -1757,11 +1701,10 @@ def gated_surface_check(failures, archives):
     here. Restating it would reproduce the defect one level up: a hand-written
     roster is green about the arms it happens to name.
 
-    Per-arm, the ungated-ownership sentinel is RELAXED to a per-TU one. Some
-    arms legitimately own no bare name at all -- `zp_aliases_sha384.o` is the
-    documented example (that archive exports only sha_*, none of which ever
-    had a bare spelling) -- so requiring every arm to own one would fail a
-    correct build. What is still asserted, and is what the sentinel was for,
+    Per-arm, the ungated-ownership sentinel is RELAXED to a per-TU one. An arm
+    may legitimately own no bare name at all (the former SHA-384-only alias
+    object did not), so requiring every arm to own one would fail a correct
+    build. What is still asserted, and is what the sentinel was for,
     is that every roster TU owns at least one bare name in at least one arm,
     that every arm's two dumps were read, and that the ">=" half (survivors
     and their values) holds in every arm including the empty-owning ones.
@@ -1806,8 +1749,7 @@ def gated_surface_check(failures, archives):
             # arm that had been emptied, renamed, or had simply failed to
             # build in a way ca65 exited 0 on. Ownership itself is asserted
             # per TU below rather than per arm: an arm may legitimately own
-            # none (zp_aliases_sha384), and failing that would redden a
-            # correct build.
+            # none, and failing that would redden a correct build.
             uobj = Path(td) / (obj + "_ungated.o")
             rc, out = sh(["ca65", "--cpu", "6502", *dargs,
                           "-I", "src", "-o", str(uobj), f"src/{tu}.s"])
@@ -2042,8 +1984,7 @@ def app_owned_reachability_check(failures):
 #
 # Each symbol is driven at its REAL archive value (must link) and at that
 # value XOR 1 (must not). XOR rather than +1 so the wrong value stays in range
-# for the 16-bit maximum (LIB_NISTCURVES_SHA384_UPDATE_MAX = 65535) as well as
-# for the zero-valued offsets.
+# for the zero-valued offsets and a 16-bit maximum alike.
 HEADER_GUARDED_SYMS = [
     # §3 REU placement -- src/reu_config.s guards all five with .ifndef.
     "LIB_NISTCURVES_REU_BANK_MUL",
@@ -2079,7 +2020,6 @@ HEADER_ARCHIVE_SWITCHES = {
     "nistcurves-p384-curve-onchip.a": ["LIB_P384_CURVE_ONLY", "FP_ONCHIP_MUL"],
     "nistcurves-p256-comb.a": ["LIB_P256_COMB_ONLY"],
     "nistcurves-p256-comb-onchip.a": ["LIB_P256_COMB_ONLY", "FP_ONCHIP_MUL"],
-    "nistcurves-p384-sha384.a": ["LIB_SHA384_ONLY"],
 }
 
 HEADER_BARE_SYMS = [
@@ -2087,8 +2027,6 @@ HEADER_BARE_SYMS = [
     "LIB_NISTCURVES_SHARED_REU_MUL_BANK",        # src/reu_config.s
     "LIB_NISTCURVES_SHARED_SQTAB_BASE",          # src/mul_8x8.s (v0.16.0)
     "LIB_NISTCURVES_PRECALC_sqtab_SIZE",         # src/precalc_table.inc:86
-    "LIB_NISTCURVES_SHA384_UPDATE_MAX",          # src/lib_manifest.s (a fact,
-                                                 # not a knob -- see there)
 ]
 
 # A consumer TU: includes the shipped header, emits the 2-byte PRG load
@@ -2295,8 +2233,16 @@ def _header_link(td, incdir, cfg, archive, defines):
     if dropped:
         return arc, aout, None, "", (f"ca65 dropped declared imports {dropped} "
                                      "-- the link would not resolve them")
+    # The message wrapper's c64-sha2 names come from a stand-in, and only for
+    # the archives that ship the wrapper. The header itself must not declare
+    # one of them, or the stand-in would vouch for it.
+    foreign = sorted(declared & SHA2_EXTERNALS)
+    if foreign:
+        return arc, aout, None, "", (f"header declares c64-sha2 names {foreign}")
+    extra = ([str(sha2_standin(td))]
+             if Path(archive).name in SHA2_WRAPPER_ARCHIVES else [])
     lrc, lout = sh(["ld65", "-C", str(cfg), "-o", str(td / "hdr_consumer.prg"),
-                    str(obj), str(archive)])
+                    str(obj), *extra, str(archive)])
     return arc, aout, lrc, lout, None
 
 
@@ -2459,7 +2405,7 @@ def packaging_check(failures, archives):
 
     # (3) SPEC §4 load-bearing attributes must travel with the example cfg,
     # not just with src/c64.cfg -- the example is the file consumers copy.
-    for seg, attr in (("LIB_NISTCURVES_SHA384_TABLES", r"align\s*=\s*\$100"),
+    for seg, attr in (("LIB_SHA2_SHA512_TABLES", r"align\s*=\s*\$100"),
                       ("LIB_NISTCURVES_TABLES", r"align\s*=\s*\$100"),
                       ("LIB_NISTCURVES_TABLES", r"type\s*=\s*rw"),
                       ("LIB_NISTCURVES_MUL_CODE", r"type\s*=\s*rw"),
@@ -2696,7 +2642,7 @@ def gated_link_check(failures, archives):
     composing several libraries MUST build in is
     `make lib-<variant> CONTRACT_DEFINES='-D LIB_NO_BARE_EXPORTS=1'` followed
     by a link, and through v0.14.0 no leg ever performed one: the §3 header
-    leg resolves nistcurves.inc against the twelve archives UNGATED only.
+    leg resolves nistcurves.inc against the archives UNGATED only.
 
     SCOPE, stated exactly, because the obvious overclaim is wrong. This leg
     proves the LIBRARY is self-consistent under the gate -- it does not prove
@@ -2816,8 +2762,8 @@ def gated_link_check(failures, archives):
     # NAMES ARE NOT ENOUGH, and the earlier version of this comment claiming
     # "different -D, different export set" was false. Enumerated against
     # wrong-switch candidates, 16 (object, wrong-set) pairs are name-identical:
-    # all twelve lib_manifest arms collapse to two export-NAME signatures,
-    # while lib_manifest_sha384 misparsed as the default arm differs in six §5
+    # the lib_manifest arms collapse to a couple of export-NAME signatures,
+    # while a variant misparsed as the default arm differs in its §5
     # VALUES and each *_onchip arm losing FP_ONCHIP_MUL differs in four. That
     # TU exists precisely to emit different numbers per variant, so values are
     # the discriminator. precalc_manifest_p256verify == p384verify and
@@ -2990,9 +2936,13 @@ def gated_link_check(failures, archives):
                 if arc != 0:
                     results[gated] = (bare, arc, aout, None, "", set())
                     continue
+                # The wrapper's c64-sha2 names come from a stand-in, so a
+                # wrapper archive's link is expected to close like the rest.
+                extra = ([str(sha2_standin(td))]
+                         if aname in SHA2_WRAPPER_ARCHIVES else [])
                 lrc, lout = sh(["ld65", "-C", str(src_cfg), "-o",
                                 str(td / f"{'g' if gated else 'u'}.prg"),
-                                str(ho), *[str(o) for o in objs]])
+                                str(ho), *extra, *[str(o) for o in objs]])
                 unres = set(re.findall(r"Unresolved external '([^']+)'", lout))
                 results[gated] = (bare, arc, aout, lrc, lout, unres)
             if broke:
@@ -3032,18 +2982,19 @@ def gated_link_check(failures, archives):
             # gated link is what would keep a genuinely documented external
             # from reading as a gate defect.
             #
-            # NOTE: every KNOWN_EXTERNAL entry is `set()` today, and every
-            # archive's gated link here resolves closed -- app-owned
+            # NOTE: the only KNOWN_EXTERNAL names today are SHA2_EXTERNALS, which
+            # the stand-in above resolves, so every archive's gated link here
+            # resolves closed -- app-owned
             # included, because in the DMA profile the `.import
             # poly_prod_lo/hi` is unreferenced and ca65 drops it. So the
             # `beyond` branch below never fires on a correct tree; `new_unres`
             # is what carries this leg day to day. Its negative test (issue
             # #167): append `.import beyond_probe_167` + `jsr beyond_probe_167`
-            # to src/sha384.s -- unresolved with AND without the gate, so
+            # to src/ecdsa384_msg.s -- unresolved with AND without the gate, so
             # new_unres/stale stay empty -- and this leg reports
             #   GATED LINK FAIL [nistcurves.a]: unresolved beyond allowlist:
             #   ['beyond_probe_167']
-            # for each of the six archives shipping sha384.o.
+            # for each of the five archives shipping ecdsa384_msg.o.
             new_unres = sorted(gunres - uunres)
             if new_unres:
                 failures.append(
@@ -3061,7 +3012,7 @@ def gated_link_check(failures, archives):
                 print(f"  GATED LINK FAIL [{aname}]: gate resolves {stale} that the "
                       "ungated build does not")
                 continue
-            beyond = sorted(gunres - KNOWN_EXTERNAL.get(aname, set()))
+            beyond = sorted(gunres - (KNOWN_EXTERNAL.get(aname, set()) - SHA2_EXTERNALS))
             if beyond:
                 failures.append(
                     f"gated link [{aname}]: gated link unresolved beyond the "
@@ -3077,8 +3028,8 @@ def gated_link_check(failures, archives):
                 continue
             done.append((aname, len(ubare)))
             note_examined(1, "gated archive link")
-    # Issue #167: the success line used to print whenever all twelve gated
-    # links completed, even directly beneath twelve "archive missing" /
+    # Issue #167: the success line used to print whenever all the gated
+    # links completed, even directly beneath a row of "archive missing" /
     # member-reconciliation failures from this same leg.
     if len(failures) == n_before and len(done) == len(HEADER_ARCHIVE_SWITCHES):
         total = sum(n for _, n in done)
@@ -3109,7 +3060,7 @@ def gate_tus_derivation_check(failures):
     flagged rather than sitting in the roster proving nothing.
 
     ARMS AS WELL AS SOURCES (issue #159). Ownership is arm-dependent: a TU can
-    export a displaceable name only under `-D LIB_SHA384_ONLY` and none in the
+    export a displaceable name only under a variant switch and none in the
     default arm, and a default-arm-only derivation would then miss it and let
     the gated-surface leg skip it. So the population is every src/*.s in the
     default arm PLUS every (source, -D set) pair the Makefile actually ships,
@@ -3260,23 +3211,16 @@ def footprint_basis_check(failures):
         $100, or the segment moved region). It is a printed number to diff
         across commits, not a guard.
 
-        Do NOT "strengthen" it by asserting the two segments are page-aligned
-        in the map -- that assertion cannot fail, and issue #161 tried it and
-        removed it again. Both are already asserted at LINK time by the
-        library's own source, so the reference link dies before the map is
-        parsed: src/sha384.s (`lo_2_tbl`/`hi_2_tbl`… `must be page-aligned
-        (abs,x rotate LUT)`) covers LIB_NISTCURVES_SHA384_TABLES, and
-        src/data_mul_stage.s:117 (`reu_mul stage_lo must be page-aligned (SPEC
-        §8.2)`) covers LIB_NISTCURVES_TABLES. Deleting `align = $100` from
-        src/c64.cfg was measured: this leg reports
-        `BASIS FAIL: link error` / `ld65: Error: src/sha384.s(1063): lo_2_tbl
-        must be page-aligned (abs,x rotate LUT)`, i.e. the failure is real but
-        arrives through the link step, one leg earlier.
+        Do NOT "strengthen" it by asserting the segment is page-aligned in the
+        map -- that assertion cannot fail, and issue #161 tried it and removed
+        it again. src/data_mul_stage.s asserts it at LINK time (`reu_mul
+        stage_lo must be page-aligned (SPEC §8.2)`), so with the `align = $100`
+        gone from src/c64.cfg the reference link dies before the map is parsed.
 
     We are clean today: no src file contains a source-level `.align`, and each
     aligned segment takes contributions from one object, so od65 sums equal
-    placed sizes exactly. Measured over all 20 segments of a full link, delta
-    +0 on every one.
+    placed sizes exactly: delta +0 on every segment of a full link. c64-sha2 is
+    not part of this link; its names come from a stand-in that emits no bytes.
 
     That is a property, not a guarantee. The precise condition, measured during
     issue #161's review because the looser statement that used to sit here was
@@ -3317,7 +3261,7 @@ def footprint_basis_check(failures):
             objs.append(str(obj))
         mp = td / "l.map"
         rc, out = sh(["ld65", "-o", str(td / "o.prg"), "-C", "src/c64.cfg",
-                      "-m", str(mp), *objs])
+                      "-m", str(mp), *objs, str(sha2_standin(td))])
         if rc or not mp.exists():
             failures.append("footprint basis: reference link failed")
             print(f"  BASIS FAIL: link error\n{out[:300]}")
@@ -3342,7 +3286,7 @@ def footprint_basis_check(failures):
 
     # Second half: a bounded change detector on the inter-segment gaps. Those
     # gaps are NOT charged (issue #161) -- they are the consumer's to compute --
-    # but their staying under one page per aligned footprint segment is the
+    # but their staying under one page per aligned segment is the
     # observable form of "the only fill outside a segment is a single
     # page-alignment boundary". If that stops holding, the placement changed
     # shape and this leg's reasoning no longer describes the artifact, so it
@@ -3356,19 +3300,16 @@ def footprint_basis_check(failures):
             note_examined(1, "placed segment")
     real_fill = 0
     for seg in FOOTPRINT_ALIGNED & set(starts):
-        if seg not in FOOTPRINT_SEGMENTS:
-            continue
         st = starts[seg][0]
         prev_end = max((e for n, (b, e) in starts.items()
                         if e < st and n != seg), default=None)
         if prev_end is not None:
             real_fill += st - prev_end - 1
-    bound = INTER_SEGMENT_FILL_BOUND * len(
-        [x for x in FOOTPRINT_ALIGNED if x in FOOTPRINT_SEGMENTS and x in starts])
+    bound = INTER_SEGMENT_FILL_BOUND * len(FOOTPRINT_ALIGNED & set(starts))
     if real_fill > bound:
         failures.append(
             f"footprint basis: inter-segment fill measures {real_fill} B, over "
-            f"the {bound} B bound (one page per aligned footprint segment) -- "
+            f"the {bound} B bound (one page per aligned segment) -- "
             f"the placement is no longer one alignment boundary per segment, so "
             f"re-derive what the §5 measurand covers before trusting it")
         print(f"  BASIS FAIL: inter-segment fill {real_fill} > bound {bound}")
@@ -3423,7 +3364,7 @@ FORBIDDEN_EXPORTS_RE = re.compile(r"^LIB_SHARED_(REU_MUL_|PRIMITIVES_)")
 # have a row here or in KNOB_UNPERTURBABLE (an unclassified knob FAILS), and a
 # row whose knob is no longer derived also fails (stale table).
 #
-# Two passes, each a full Makefile build of all twelve archives:
+# Two passes, each a full Makefile build of every archive:
 #   HI -- every perturbable knob moved, upward where it is ordered;
 #   LO -- moved again to a second value, downward where the default allows,
 #         so an inequality gate (`.if X > d` or `.if X < d`) cannot sit on
@@ -3606,7 +3547,6 @@ CONSUMER_SWITCHES = {
 VARIANT_SWITCHES = {
     "ECDSA_NO_COMB", "FP_ONCHIP_MUL", "LIB_P256_COMB_ONLY",
     "LIB_P256_VERIFY_ONLY", "LIB_P384_CURVE_ONLY", "LIB_P384_VERIFY_ONLY",
-    "LIB_SHA384_ONLY",
 }
 # Switches that may only be set together: lib_manifest.s errors out on
 # SHARED_REU_MUL_INIT without SHARED_REU_MUL_FETCH (§8.2 both-or-neither), so
@@ -4059,9 +3999,19 @@ def _rel(f):
     return str(f.relative_to(REPO)) if f.is_relative_to(REPO) else str(f)
 
 
+# SHA names a source file may export: test buffers in TUs no archive contains.
+# A row nothing exports any more fails the scan as stale.
+SHA_SOURCE_ALLOWED = {("src/data_test.s", "sha384_msg_buf")}
+
+
 @leg
 def forbidden_export_source_scan(failures, archives):
     """§8.0/§8.1/§8.2: no source line exports a MUST-NOT name, whatever gates it.
+
+    The same goes for SHA names (sha_names), which belong to c64-sha2.
+    sha2_surface_check reads only the default build, so `.ifdef
+    SHARED_SQTAB_INIT` / `.export sha384_update` in src/fp384.s passed it.
+    SHA_SOURCE_ALLOWED lists the test-only exceptions.
 
     forbidden_export_check examines BUILT objects, so it sees exactly the
     configurations it builds: every shipped arm, two derived-knob passes and
@@ -4108,6 +4058,13 @@ def forbidden_export_source_scan(failures, archives):
     files, unresolved = source_scan_population(archives)
     texts = {f: _src_lines(f) for f in files}
     hits, unmodelled, nlines = [], [], 0
+    allowed_seen = set()
+
+    def banned(names, f):
+        sha = sha_names(names)
+        ok = {n for n in sha if (_rel(f), n) in SHA_SOURCE_ALLOWED}
+        allowed_seen.update((_rel(f), n) for n in ok)
+        return forbidden(names) | (sha - ok)
     # Pass 1: one-line .define bodies, population-wide.
     defines = {}
     for f in files:
@@ -4179,7 +4136,7 @@ def forbidden_export_source_scan(failures, archives):
                                       [params.index(nm.group(1))], f"{_rel(f)}:{i}"))
                     continue
                 names.append(nm.group(1))
-            bad = forbidden(names)
+            bad = banned(names, f)
             if bad:
                 hits.append(f"{_rel(f)}:{i} `{ln.strip()}` exports {sorted(bad)}")
     # Expand each template against every invocation of its macro. A needed
@@ -4213,7 +4170,7 @@ def forbidden_export_source_scan(failures, archives):
                     nexpanded += 1
                     if "%" in name:
                         unmodelled.append(f"{where}: format {fmt!r} not expandable")
-                    elif forbidden([name]):
+                    elif banned([name], f):
                         hits.append(f"{_rel(f)}:{i} `{ln.strip()}` exports "
                                     f"['{name}'] via {where}")
     note_examined(nexpanded, "macro-expanded export")
@@ -4233,16 +4190,22 @@ def forbidden_export_source_scan(failures, archives):
         print(f"  FORBID SRC FAIL: unmodelled {u}")
     for h in hits:
         failures.append(f"forbidden exports (source): {h} (SPEC §8.0/§8.1/§8.2 "
-                        "MUST NOT, whatever conditional gates it)")
+                        "MUST NOT, or a SHA name that belongs to c64-sha2; no "
+                        "conditional excuses it)")
         print(f"  FORBID SRC FAIL: {h}")
-    if files and nlines and not hits and not unmodelled and not unresolved:
+    stale = sorted(SHA_SOURCE_ALLOWED - allowed_seen)
+    if stale:
+        failures.append(f"forbidden exports (source): SHA_SOURCE_ALLOWED rows "
+                        f"nothing exports: {stale}")
+        print(f"  FORBID SRC FAIL: stale SHA_SOURCE_ALLOWED rows {stale}")
+    if files and nlines and not (hits or unmodelled or unresolved or stale):
         outside = sorted(_rel(f) for f in files if f.parent != (REPO / "src").resolve()
                          or f.suffix not in (".s", ".inc"))
         print(f"  forbidden exports (source) OK ({nlines} export directives + "
               f"{nexpanded} macro-expanded names, {len(defines)} .define(s) "
               f"expanded, in {len(files)} files: src/*.s + *.inc + .include "
               f"closure{' ' + str(outside) if outside else ''}; every "
-              "conditional arm: none names a §8 forbidden symbol)")
+              "conditional arm: none names a §8 forbidden symbol or a SHA name)")
 
 
 ABI_BASELINE = REPO / "tools" / "abi_baseline.json"
@@ -4312,6 +4275,15 @@ def abi_step_removals(text, k):
     return names
 
 
+def abi_step_archive_removals(text, k):
+    """The archives step k -> k+1 declares dropped: the union of every
+    `; k -> k+1 removes-archive: x.a y.a` line."""
+    names = set()
+    for m in re.finditer(rf"^;\s*{k}\s*->\s*{k + 1}\s+removes-archive:(.*)$", text, re.M):
+        names |= set(re.findall(r"[\w.-]+\.a\b", m.group(1)))
+    return names
+
+
 @leg
 def abi_surface_check(failures, archives):
     """SPEC §1/§7: a name the last RELEASE exported may disappear only if
@@ -4344,7 +4316,15 @@ def abi_surface_check(failures, archives):
         lines for those steps (abi_step_removals). Without it the first
         removal of a cycle moved the counter and any later one rode through:
         contract review of #183 deleted `vic_bg` from src/constants.s and this
-        leg printed "3 name(s) gone [... 'vic_bg']" and passed.
+        leg printed "3 name(s) gone [... 'vic_bg']" and passed;
+      * a baseline archive that is no longer built must be declared by a
+        `; k -> k+1 removes-archive: x.a` line, and a declared archive must be
+        in the baseline and absent from the Makefile. Of its names, only those
+        NO current archive exports count as gone. Counting all of them forced
+        `removes:` to list names every other archive still ships (the version
+        and manifest equates), which waived deleting those names outright: the
+        review of the SHA-384 move deleted the LIB_VERSION_MINOR / _PATCH
+        exports and this leg passed.
     Scope: BOTH configurations the baseline records -- the default build
     ("archives") and the build-wide `LIB_NO_BARE_EXPORTS=1` build
     ("archives_nobare"), which is what c64-https and any multi-library
@@ -4398,6 +4378,7 @@ def abi_surface_check(failures, archives):
         print("  ABI FAIL: built ABI unreadable")
         return
     removed, unread = {}, []          # keys "mode:archive"
+    gone_archives = sorted({a for r in modes.values() for a in r} - set(archives))
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
         nb = td / "nobare"
@@ -4415,9 +4396,8 @@ def abi_surface_check(failures, archives):
             for aname, names in sorted(mrows.items()):
                 apath = libdirs[mode] / aname
                 note_examined(len(names), f"baseline export ({mode})")
-                if aname not in archives or not apath.exists():
-                    removed[f"{mode}:{aname}"] = sorted(names)  # archive went
-                    continue
+                if aname in gone_archives:
+                    continue                    # judged below, against the rest
                 cur = built_archive_exports(apath, td / f"ex_{mode}")
                 if cur is None:
                     unread.append(f"{mode}:{aname}")
@@ -4425,6 +4405,18 @@ def abi_surface_check(failures, archives):
                 gone = sorted(set(names) - cur)
                 if gone:
                     removed[f"{mode}:{aname}"] = gone
+            if gone_archives:
+                live = set()
+                for aname in sorted(archives):
+                    cur = built_archive_exports(libdirs[mode] / aname,
+                                                td / f"ex_{mode}")
+                    if cur is None:
+                        unread.append(f"{mode}:{aname}")
+                    live |= cur or set()
+                for aname in gone_archives:
+                    gone = sorted(set(mrows.get(aname, ())) - live)
+                    if gone:
+                        removed[f"{mode}:{aname}"] = gone
     if unread:
         failures.append(f"abi surface: could not read {unread}")
         print(f"  ABI FAIL: unreadable archives {unread}")
@@ -4433,6 +4425,11 @@ def abi_surface_check(failures, archives):
         failures.append(f"abi surface: ABI went DOWN, {base_abi} ({tag}) -> "
                         f"{cur_abi}; the counter is monotonic")
         print(f"  ABI FAIL: {base_abi} -> {cur_abi} is a decrease")
+    if gone_archives and cur_abi <= base_abi:
+        failures.append(f"abi surface: {tag} shipped {gone_archives}, no longer "
+                        f"built, but LIB_NISTCURVES_ABI_VERSION is {cur_abi}, not "
+                        f"above {tag}'s {base_abi}")
+        print(f"  ABI FAIL: archive(s) {gone_archives} gone without a counter move")
     if gone_names and cur_abi <= base_abi:
         failures.append(
             f"abi surface: {len(gone_names)} name(s) {tag} exported are gone "
@@ -4452,9 +4449,22 @@ def abi_surface_check(failures, archives):
                             f"{ABI_REASON_MIN_WORDS} words>` line in "
                             "src/lib_version.s; a bare arrow is not a reason")
             print(f"  ABI FAIL: unexplained step(s) {missing}")
-        declared = set()
+        declared, decl_arch = set(), set()
         for k in range(base_abi, cur_abi):
             declared |= abi_step_removals(lv, k)
+            decl_arch |= abi_step_archive_removals(lv, k)
+        for a in sorted(set(gone_archives) - decl_arch):
+            failures.append(f"abi surface: {tag} shipped {a}, which is no longer "
+                            f"built, but no step {base_abi} -> {cur_abi} declares it "
+                            "in a `; k -> k+1 removes-archive: ...` line in "
+                            "src/lib_version.s")
+            print(f"  ABI FAIL: undeclared archive removal {a}")
+        for a in sorted(decl_arch - set(gone_archives)):
+            why = ("the Makefile still builds it" if a in archives else
+                   f"{tag} did not ship it")
+            failures.append(f"abi surface: src/lib_version.s declares archive {a} "
+                            f"removed in ABI {base_abi} -> {cur_abi}, but {why}")
+            print(f"  ABI FAIL: false archive removal {a}: {why}")
         undeclared = sorted(set(gone_names) - declared)
         stale = sorted(declared - set(gone_names))
         if undeclared:
@@ -4478,7 +4488,8 @@ def abi_surface_check(failures, archives):
               f"{sum(len(v) for v in rows.values())} default + "
               f"{sum(len(v) for v in modes['nobare'].values())} nobare "
               f"{tag} export rows; "
-              f"{len(gone_names)} name(s) gone {gone_names}; ABI {base_abi} -> "
+              f"{len(gone_names)} name(s) gone {gone_names}; "
+              f"{len(gone_archives)} archive(s) gone {gone_archives}; ABI {base_abi} -> "
               f"{cur_abi}, every step stated and every removal declared in "
               "src/lib_version.s)")
 
@@ -5317,6 +5328,11 @@ def _knob_staleness_legs(failures, kb):
         ([*mk], "revert to default"),
     ]
     art_hashes = []
+    if not (SHA2_DIR / "Makefile").is_file():
+        # The PRG links c64-sha2. The object-level legs below still run.
+        failures.append(f"knob-staleness(artifact): NOT EXAMINED: {SHA2_MISSING}")
+        print(f"  ARTIFACT FAIL: NOT EXAMINED: {SHA2_MISSING}")
+        art_legs = []
     for cmd, label in art_legs:
         rc, _ = sh(cmd)
         h = prg_sha()
@@ -5441,14 +5457,14 @@ def _zp_override_leg(failures, kb):
     # Makefile's per-recipe flag wiring and out the other side of a link, so
     # this leg is what proves the wiring rather than the source intent.
     # Drive EVERY arm, not just the default pair. The first version of this leg
-    # built only build/zp_config.o and build/zp_aliases.o, so ten of the twelve
+    # built only build/zp_config.o and build/zp_aliases.o, so most of the
     # recipes were never given an override -- and two real mis-wirings stayed
     # green: adding CONTRACT_ZP_DEFINES to a zp_aliases_* recipe (which makes
     # the documented override fail to assemble, since that TU .importzp's the
     # slot) and removing it from a zp_config_* recipe (which ships an archive
     # whose members disagree about an address, links cleanly, fails at runtime
-    # -- §6.2's named silent failure). A leg that proves 2 of 12 recipes is
-    # evidence about 2 of 12 recipes.
+    # -- §6.2's named silent failure). A leg that proves two recipes is
+    # evidence about two recipes.
     print("\n=== §6.2 ZP override reaches slot AND alias together (issue #154) ===")
     # Population from the Makefile, not from the table under test (issue
     # #167): iterating ZP_ALIAS_ARMS meant an arm missing from it was simply
@@ -5618,7 +5634,7 @@ def archive_contract_check(failures, archives, name):
 
     # (a3) manifest VALUE pins. Symbol presence alone cannot catch a
     # regression that ships the right equate carrying the wrong number --
-    # exactly how issue #88 slipped in, where the sha384 archive exported
+    # exactly how issue #88 slipped in, where a SHA-384-only archive exported
     # a well-formed manifest describing a different library.
     obj_paths = [BUILD / (m + ".o") for m in mods]
     for sym, want in sorted(MANIFEST_VALUES.get(name, {}).items()):
@@ -5771,6 +5787,242 @@ def archive_population_check(failures, archives):
     if not bad:
         print(f"  population OK ({len(built)} archives from the Makefile; all "
               "per-archive tables cover exactly them, CONSUMER_GAPS a subset)")
+
+
+# --- c64-sha2 dependency (SHA-384 moved out of this library) -----------------
+# `ecdsa_verify_with_message_384` (ecdsa384_msg.o) hashes through the sibling
+# library c64-sha2, vendored at libs/sha2 for the test PRGs only. No archive
+# bundles it: a consumer linking both would get every name twice. These are
+# the names the wrapper leaves for c64-sha2 to resolve; API.md §8.4.1
+# documents the same seven. Three are `.forceimport`ed, since nothing in the
+# wrapper reads them and ca65 would drop them: sha2_src / sha2_len, which the
+# caller writes, and sha512_update, which makes a stale
+# nistcurves-p384-sha384.a on the link line fail (sha2_colink_check).
+SHA2_WRAPPER_MEMBER = "ecdsa384_msg"
+SHA2_WRAPPER_ARCHIVES = {
+    "nistcurves.a", "nistcurves-onchip.a", "nistcurves-app-owned.a",
+    "nistcurves-p384-curve.a", "nistcurves-p384-curve-onchip.a"}
+SHA2_DIR = REPO / "libs" / "sha2"
+SHA2_MISSING = ("libs/sha2 is not checked out, so nothing here was linked "
+                "against c64-sha2. Run `git submodule update --init` (in a "
+                "release tarball: clone c64-sha2 into libs/sha2 at the tag "
+                "README.md names)")
+# Names that belong to c64-sha2 or to this library's removed SHA-384.
+_SHA_NAME_RE = re.compile(r"^sha(_|\d+_)|sha384|SHA384|SHA2")
+
+
+def sha_names(names):
+    """The subset of `names` that is SHA surface this library must not export."""
+    return {n for n in names if _SHA_NAME_RE.search(n)}
+
+
+def sha2_standin(td):
+    """Object defining exactly SHA2_EXTERNALS, for legs about something else
+    (the header rows, the §5 basis link) that must also run without the
+    submodule. It emits no bytes. The real library is sha2_colink_check's."""
+    src, obj = Path(td) / "sha2_standin.s", Path(td) / "sha2_standin.o"
+    zp = sorted(n for n in SHA2_EXTERNALS if n.startswith("sha2_"))
+    ab = sorted(SHA2_EXTERNALS - set(zp))
+    src.write_text("".join(f"{n} = $80\n.exportzp {n}\n" for n in zp)
+                   + "".join(f"{n} = $C000\n.export {n}\n" for n in ab))
+    rc, out = sh(["ca65", "--cpu", "6502", "-o", str(obj), str(src)])
+    if rc:
+        raise RuntimeError(f"c64-sha2 stand-in does not assemble: {out}")
+    return obj
+
+
+@leg
+def sha2_surface_check(failures, archives):
+    """No archive exports SHA surface, and the wrapper is the only member that
+    needs c64-sha2, through exactly SHA2_EXTERNALS.
+
+    Read from the members of the BUILT .a files in the default configuration.
+    The closure rows pin each archive's unresolved set as a whole; this leg
+    additionally pins WHICH member owns it, so a second object quietly growing
+    a SHA reference (and dragging c64-sha2 into a verify-only link) fails here
+    by name."""
+    print("\n=== c64-sha2 dependency surface ===")
+    n0 = len(failures)
+    carriers = {a for a, mods in archives.items() if SHA2_WRAPPER_MEMBER in mods}
+    if carriers != SHA2_WRAPPER_ARCHIVES:
+        failures.append(
+            f"sha2 surface: {SHA2_WRAPPER_MEMBER}.o ships in {sorted(carriers)}, "
+            f"documented set is {sorted(SHA2_WRAPPER_ARCHIVES)}")
+        print(f"  SHA2 FAIL: wrapper carriers {sorted(carriers)}")
+    with tempfile.TemporaryDirectory() as td:
+        for aname in sorted(archives):
+            exp = built_archive_exports(LIBDIR / aname, td)
+            if not exp:
+                failures.append(f"sha2 surface: cannot read {aname}'s exports")
+                print(f"  SHA2 FAIL [{aname}]: exports unreadable")
+                continue
+            note_examined(len(exp), "archive export")
+            leaked = sorted(sha_names(exp))
+            if leaked:
+                failures.append(f"sha2 surface: {aname} exports SHA names "
+                                f"{leaked}; they belong to c64-sha2")
+                print(f"  SHA2 FAIL [{aname}]: exports SHA names {leaked}")
+            xdir = Path(td) / f"x_{Path(aname).stem}"
+            for mem in sorted(xdir.glob("*.o")):
+                need = od65_names(mem, "--dump-imports") - exp
+                want = SHA2_EXTERNALS if mem.stem == SHA2_WRAPPER_MEMBER else set()
+                extra, missing = sorted(need - want), sorted(want - need)
+                note_examined(1, "archive member")
+                if extra or missing:
+                    failures.append(
+                        f"sha2 surface: {aname}({mem.name}) unresolved externals "
+                        f"differ from the documented c64-sha2 set: extra {extra}, "
+                        f"missing {missing}")
+                    print(f"  SHA2 FAIL [{aname}({mem.name})]: extra {extra}, "
+                          f"missing {missing}")
+    if len(failures) == n0:
+        print(f"  surface OK ({len(archives)} archives export no SHA name; "
+              f"{SHA2_WRAPPER_MEMBER}.o in {len(carriers)} of them is the only "
+              f"member with externals: {sorted(SHA2_EXTERNALS)})")
+
+
+@leg
+def sha2_colink_check(failures, archives):
+    """Link real consumers against our archives and the real c64-sha2.
+
+    Every archive carrying the wrapper x every c64-sha2 archive with SHA-384
+    (fast, compact, full): a consumer that sets sha2_src/sha2_len and calls
+    ecdsa_verify_with_message_384 must link with no unresolved name, no
+    duplicate and no ld65 warning, using the shipped example cfg. The export
+    sets of the two archives must also be disjoint: ld65 reports a duplicate
+    only when both members happen to be pulled, so a clean link alone would
+    not show one. Then, with NO c64-sha2 on the command line, a consumer of
+    ecdsa_verify_384 alone must link from every archive that exports it.
+
+    Last, the link line that still names a v0.16.0 nistcurves-p384-sha384.a
+    (a stub with its sha384_* / sha_src / sha_len exports) between ours and
+    c64-sha2. It must FAIL, with ld65 naming a duplicate sha384_* symbol. If it
+    linked, the wrapper would hash through the old code, which reads sha_src
+    while the caller set sha2_src. The wrapper's forced import of
+    sha512_update is what pulls the real c64-sha2 member and so the duplicate.
+
+    c64-sha2 is built by its own Makefile into a throwaway directory. If the
+    submodule is absent the with-c64-sha2 half FAILS (never a silent pass); the
+    without half still runs."""
+    print("\n=== c64-sha2 co-link ===")
+    n0 = len(failures)
+    cfg = LIBDIR / "cfg" / "nistcurves-example.cfg"
+
+    def consumer(td, name, body):
+        src = td / f"{name}.s"
+        src.write_text('.segment "LOADADDR"\n.import __LOADADDR__\n'
+                       '.word __LOADADDR__\n.segment "CODE"\nentry:\n' + body
+                       + "    rts\n")
+        rc, out = sh(["ca65", "--cpu", "6502", "-o", str(td / f"{name}.o"), str(src)])
+        if rc:
+            raise RuntimeError(f"stand-in {name} does not assemble: {out}")
+        return td / f"{name}.o"
+
+    def link_error(td, obj, libs):
+        """None for a clean link, else ld65's output."""
+        rc, out = sh(["ld65", "-C", str(cfg), "-o", str(td / "o.prg"), str(obj),
+                      *map(str, libs)])
+        note_examined(1, "co-link")
+        if rc or _ld65_warnings(out):
+            return re.sub(r"/\S*/", "", out.strip())[:400] or f"ld65 exit {rc}"
+        return None
+
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        plain = consumer(td, "plain", "    .import ecdsa_verify_384\n"
+                                      "    jsr ecdsa_verify_384\n")
+        p384 = [a for a in sorted(archives)
+                if "ecdsa_verify_384" in (built_archive_exports(LIBDIR / a, td) or ())]
+        if not p384:
+            failures.append("sha2 co-link: no archive exports ecdsa_verify_384")
+        nok = 0
+        for a in p384:
+            err = link_error(td, plain, [LIBDIR / a])
+            if err:
+                failures.append(f"sha2 co-link: {a}: ecdsa_verify_384 alone, no "
+                                f"c64-sha2, does not link clean: {err}")
+                print(f"  CO-LINK FAIL [{a}, ecdsa_verify_384, no sha2]: {err}")
+            else:
+                nok += 1
+        print(f"  without c64-sha2: ecdsa_verify_384 alone links from {nok} "
+              f"of {len(p384)} P-384 archives")
+
+        if not (SHA2_DIR / "Makefile").is_file():
+            failures.append(f"sha2 co-link: NOT EXAMINED: {SHA2_MISSING}")
+            print(f"  CO-LINK FAIL: NOT EXAMINED: {SHA2_MISSING}")
+            return
+        sb = td / "sha2"
+        rc, out = sh([MAKE_PROG, "-C", str(SHA2_DIR), f"BUILD_DIR={sb}",
+                      "CONTRACT_DEFINES=", "CONTRACT_ZP_DEFINES=",
+                      "lib", "lib-sha512", "lib-sha512-compact"])
+        if rc:
+            failures.append(f"sha2 co-link: c64-sha2 does not build: {out[-400:]}")
+            print(f"  CO-LINK FAIL: c64-sha2 build failed:\n{out[-400:]}")
+            return
+        wrap = consumer(td, "wrap", """\
+    .importzp sha2_src, sha2_len
+    .import ecdsa_verify_with_message_384
+    lda #<entry
+    sta sha2_src
+    lda #>entry
+    sta sha2_src+1
+    lda #3
+    sta sha2_len
+    lda #0
+    sta sha2_len+1
+    lda #<entry
+    ldx #>entry
+    jsr ecdsa_verify_with_message_384
+""")
+        stub_src, stub = td / "oldsha.s", td / "nistcurves-p384-sha384.a"
+        stub_src.write_text(
+            'sha_src = $04\nsha_len = $06\n.exportzp sha_src, sha_len\n'
+            '.export sha384_init, sha384_update, sha384_final, sha384_digest\n'
+            '.segment "CODE"\nsha384_init:\nsha384_update:\nsha384_final:\n'
+            '    lda sha_src\n    rts\nsha384_digest: .res 48\n')
+        for cmd in (["ca65", "--cpu", "6502", "-o", str(td / "oldsha.o"), str(stub_src)],
+                    ["ar65", "a", str(stub), str(td / "oldsha.o")]):
+            rc, out = sh(cmd)
+            if rc:
+                raise RuntimeError(f"old-archive stub: {cmd[0]} failed: {out}")
+        linked = refused = 0
+        for sname in ("sha2-sha512.a", "sha2-sha512-compact.a", "sha2.a"):
+            slib = sb / "lib" / sname
+            sexp = built_archive_exports(slib, td)
+            if not sexp or not SHA2_EXTERNALS <= sexp:
+                failures.append(f"sha2 co-link: {sname} does not export "
+                                f"{sorted(SHA2_EXTERNALS - (sexp or set()))}")
+                print(f"  CO-LINK FAIL: {sname} lacks documented externals")
+                continue
+            for aname in sorted(SHA2_WRAPPER_ARCHIVES):
+                alib = LIBDIR / aname
+                both = sorted((built_archive_exports(alib, td) or set()) & sexp)
+                if both:
+                    failures.append(f"sha2 co-link: {aname} and {sname} both "
+                                    f"export {both}")
+                    print(f"  CO-LINK FAIL [{aname} + {sname}]: both export {both}")
+                err = link_error(td, wrap, [alib, slib])
+                if err:
+                    failures.append(f"sha2 co-link: {aname} + {sname}: the message "
+                                    f"wrapper does not link clean: {err}")
+                    print(f"  CO-LINK FAIL [{aname} + {sname}, message wrapper]: {err}")
+                else:
+                    linked += 1
+                err = link_error(td, wrap, [alib, stub, slib]) or "links clean"
+                if re.search(r"Duplicate external identifier: 'sha384_", err):
+                    refused += 1
+                else:
+                    failures.append(
+                        f"sha2 co-link: {aname} + a stale nistcurves-p384-sha384.a "
+                        f"+ {sname}: want a duplicate sha384_* link error, got: {err}")
+                    print(f"  CO-LINK FAIL [{aname} + stale sha384 archive + {sname}]: "
+                          f"{err}")
+    if len(failures) == n0:
+        print(f"  stale nistcurves-p384-sha384.a on the link line: refused in "
+              f"{refused} of {linked} links")
+        print(f"  co-link OK ({linked} wrapper links: {len(SHA2_WRAPPER_ARCHIVES)} "
+              "archives x fast/compact/full c64-sha2, no duplicate, unresolved "
+              "name or warning)")
 
 
 # Leg-shaped functions that are deliberately NOT legs. Ratcheted both ways by
@@ -5938,6 +6190,8 @@ def _run_all_legs():
         ("sibling bare collision (sqtab_*)", sibling_sqtab_collision_check, (failures,)),
         ("od65 extraction canary", od65_extraction_canary, (failures,)),
         ("APP_OWNED buffer ownership", app_owned_buffer_ownership_check, (failures,)),
+        ("c64-sha2 dependency surface", sha2_surface_check, (failures, archives)),
+        ("c64-sha2 co-link", sha2_colink_check, (failures, archives)),
         # Runs last by design: its knob-change legs wipe build/*.o via the
         # Makefile stamp, and the final default-build leg restores only the
         # object it exercises.

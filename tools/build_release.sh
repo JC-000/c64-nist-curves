@@ -40,7 +40,8 @@
 # SPEC §4/§6 adoption (PRs #45/#47). The `src/data.s`/`src/points*.s`
 # entries from the v0.2.0 list are split into per-curve/per-feature
 # files, and SPEC §1/§3/§5/§8.1 + SHA-384 land new source modules
-# (`reu_config.s`, `lib_manifest.s`, `sha384.s`, `ecdsa384_msg.s`).
+# (`reu_config.s`, `lib_manifest.s`, `ecdsa384_msg.s`, and a `sha384.s` that
+# has since moved to the c64-sha2 library).
 # The MODULES list in the Makefile is the authoritative source — if
 # you add a new src/*.s file, add it both to MODULES (Makefile:19)
 # AND to the git-archive call below.
@@ -66,6 +67,11 @@
 # in the tarball — tools/check_archives.py (make check-archives, PR #62)
 # and tools/bench_reu_mult.py (PR #58) — are now vendored so an
 # extracted tarball can run those targets without re-fetching the repo.
+#
+# c64-sha2 is NOT in the tarball: `git archive` does not descend into
+# submodules. `make lib*` does not need it. The test PRGs (`make` with no
+# target) and the parts of `make check-archives` that link it do; clone it into
+# libs/sha2 at the tag README.md names to run those from an extracted tarball.
 #
 # Make convenience target: `make dist VERSION=v0.4.0`.
 
@@ -108,7 +114,7 @@ git archive \
   src/points256_core.s src/points256_comb.s src/ecdsa256.s \
   src/fp384.s src/mod384.s src/curve384.s \
   src/points384_core.s src/points384_comb.s \
-  src/ecdsa384.s src/ecdsa384_msg.s src/sha384.s \
+  src/ecdsa384.s src/ecdsa384_msg.s \
   src/data_shared.s \
   src/data_reu_wait.s \
   src/data_mul_stage.s \
@@ -116,10 +122,10 @@ git archive \
   src/reu_banks.inc \
   src/data_p256.s src/data_p256_invref.s src/data_p256_limlee.s \
   src/data_p384.s src/data_p384_limlee.s \
-  src/data_sha.s src/data_test.s \
+  src/data_test.s \
   Makefile tools/build_release.sh \
   tools/check_archives.py tools/abi_baseline.json tools/gen_abi_baseline.py \
-  tools/check_doc_snippets.py \
+  tools/check_doc_snippets.py tools/check_shipped_citations.py \
   tools/check_release_notes.py tools/check_harness_routing.py \
   tools/check_release_state.py tools/check_inc_deps.py \
   tools/bench_reu_mult.py \

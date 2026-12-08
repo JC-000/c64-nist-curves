@@ -74,16 +74,18 @@ archive claimed §8.1 ownership), §8.2's staging-buffer knobs (now honoured for
 real — a consumer's `LIB_SHARED_REU_MUL_STAGE_LO/_HI` moves the buffers the code
 reads, not just an exported number), §8.4's enumeration (3072 B of SHA-384
 rotate LUTs were unlisted), and §5's published-bound SHOULD
-(`LIB_NISTCURVES_SHA384_UPDATE_MAX`).
+(`LIB_NISTCURVES_SHA384_UPDATE_MAX`). The last two left with the hash when
+SHA-384 moved to c64-sha2.
 
 Three later releases matter here:
 - **1.1.0 §7** — the ABI counter moves on *what the code does*, not on whether
   the export list changed: it moves when an entry point's return set gains a
   value, holds when undocumented behaviour becomes documented. Such a change is
   **not** thereby MAJOR and owes no deprecation cycle. `LIB_NISTCURVES_ABI_VERSION`
-  is **5**: 2 → 3 when issue #148 gave `ec_scalar_mul[_384]` a defined carry
+  is **6**: 2 → 3 when issue #148 gave `ec_scalar_mul[_384]` a defined carry
   where none was documented, 3 → 4 when issue #153 made `reu_fetch_mul_row`
-  honour `A`, 4 → 5 when v0.16.0 removed the `sqtab_lo`/`sqtab_hi` exports
+  honour `A`, 4 → 5 when v0.16.0 removed the `sqtab_lo`/`sqtab_hi` exports, 5 → 6
+  when SHA-384 moved to c64-sha2
   (`src/lib_version.s` carries each rationale). Bump the counter in the commit that causes it. Until the v0.16.0 review this
   file claimed `check-archives` "pins it against the source", and nothing did:
   no leg read the counter's value. Two legs now do.
@@ -96,7 +98,9 @@ Three later releases matter here:
     `src/lib_version.s` (a bare arrow does not count), and any removed name
     that no `; k -> k+1 removes: <names>` line lists (or a listed name that
     is still exported). Without that list the first removal of a cycle
-    moved the counter and every later one rode through on it.
+    moved the counter and every later one rode through on it. A dropped
+    archive is declared by a `; k -> k+1 removes-archive: <x.a>` line; of
+    its names, only those no remaining archive exports belong in `removes:`.
   - What is **not** pinned: a §7 behaviour change with no removal (2 → 3,
     3 → 4 were both of that kind). Nothing fails if such a bump is
     forgotten; that rests on review. Other `CONTRACT_DEFINES` (deferral
@@ -105,7 +109,13 @@ Three later releases matter here:
     `.assert LIB_NISTCURVES_ABI_VERSION = N, lderror` in API.md,
     `src/nistcurves.inc` and `src/lib_version.s` equal the built value.
 
-  **Release checklist:** right after tagging `vX.Y.Z`, run
+  **Release checklist, with the version bump:** in API.md §8.6 and the header
+  comment of `src/lib_version.s`, raise the version floor in the example
+  assert if this release moved the ABI, so that the floor is the first release
+  at that ABI. For the release that carries ABI 6, also replace the §8.6
+  paragraph that says ABI 6 is unreleased. Nothing checks either.
+
+  **Release checklist, after tagging:** right after tagging `vX.Y.Z`, run
   `python3 tools/gen_abi_baseline.py vX.Y.Z` and commit the result. The
   generator builds the tag in a throwaway worktree, not this tree, and
   records the tag name and its commit. **`make check-release-state` enforces
@@ -163,7 +173,7 @@ core is §1–§7 plus §8.0–§8.4 crypto: prefixed version equates with gated
 aliases, the §2 ZP prefix registry as `nistcurves_zp_*`, the §3 REU symbol
 contract, §4 load-bearing cfg attribute declarations, per-archive §5 manifests,
 the §6 build-and-consume chapter (`CONTRACT_DEFINES`/`CONTRACT_ZP_DEFINES`
-forwarding, twelve `make lib*` targets, the §6.5 name surface gated under
+forwarding, eleven `make lib*` targets, the §6.5 name surface gated under
 `-D LIB_NO_BARE_EXPORTS=1`), and the §8 shared primitives (conditional ownership
 and consumes masks, deferral switches including the paired
 `SHARED_REU_MUL_INIT`/`_FETCH`, the precalc catch-loop, shared sqtab / reu_mul /
@@ -232,7 +242,7 @@ leg that does not).
   weaker `sec`→`clc` mutation only reddened the row (wrong reason, weaker
   evidence).
 - **Red in the right configuration.** A demonstration that a check can fail
-  is scoped to the configuration it ran in. State which of the twelve
+  is scoped to the configuration it ran in. State which of the eleven
   archives / which profile (`FP_ONCHIP_MUL`, `ECDSA_NO_COMB`, the `SHARED_*`
   deferral arms, `APP_OWNED`) carried the red.
 - **New checks owe a negative test, per leg.** When adding a leg to
@@ -243,7 +253,7 @@ leg that does not).
 - **Negative tests are destructive.** Copy the file aside before mutating and
   restore from the copy — `git checkout <file>` has destroyed uncommitted
   work here twice. Any test that perturbs image size trips the
-  `__MAIN_LAST__ <= LIB_SHARED_SQTAB_BASE` link guard first (150 bytes of slack); pass
+  `__MAIN_LAST__ <= LIB_SHARED_SQTAB_BASE` link guard first (385 bytes of slack); pass
   `-D LIB_SHARED_SQTAB_BASE=0xA000` for headroom or you are re-testing that
   guard. After a `git stash` round-trip, always `make clean` — same-second
   mtimes leave stale objects and produce misleading "unresolved" lists.
@@ -285,6 +295,7 @@ Wave 8a `beq` and PR #26/#34 entries under "Negative findings" below.
 
 ## Build
 ```sh
+git submodule update --init  # libs/sha2 (c64-sha2); only the test PRGs need it
 make clean && make           # ca65/ld65 build → build/nist-curves.prg
 make bench-u64               # alias for tools/bench_ecdsa_u64.py (needs U64_HOST)
 ```
@@ -328,7 +339,24 @@ the variant PRGs, labels and `.d` files but keeps the knob stamp on purpose.
 hash of an archive cannot see a code-byte change; compare raw member bytes
 with the Options/Files sections zeroed (they hold the assembly datetime).
 
-Current PRG size: ~36.9 KB (37743 bytes as of v0.16.0, measured, unchanged since v0.15.0; 37739 at issue #148's comb post-condition guard; 37483 through v0.12.0 — the guard adds ~64 B of code but the page-aligned LIB_NISTCURVES_TABLES segment rounds that up to +256 B of image. Earlier: 37480 at v0.10.0's issue #98 P384_BSS fix, 37683 through v0.9.1, then −384 B RFC-vector deletion (#91) and +53 B image-shortfall restoration (#102)), loaded at $0801. **Any negative test that perturbs image size trips this guard first** — it has intercepted three such tests aimed at other asserts. Pass `-D LIB_SHARED_SQTAB_BASE=0xA000` for headroom, or you are re-testing the guard you already have. **Slack under the §4 `__MAIN_LAST__ <= LIB_SHARED_SQTAB_BASE` link guard is now 150 bytes** (`$9B6A` vs `$9C00`), down from 406; anything that grows MAIN much further needs the buffers moved first, not a bigger guard.
+Current PRG size: ~36.6 KB (37504 bytes, measured, since SHA-384 moved to c64-sha2; 37743 at v0.15.0 and v0.16.0; 37739 at issue #148's comb post-condition guard; 37483 through v0.12.0 — the guard adds ~64 B of code but the page-aligned LIB_NISTCURVES_TABLES segment rounds that up to +256 B of image. Earlier: 37480 at v0.10.0's issue #98 P384_BSS fix, 37683 through v0.9.1, then −384 B RFC-vector deletion (#91) and +53 B image-shortfall restoration (#102)), loaded at $0801. **Any negative test that perturbs image size trips this guard first** — it has intercepted three such tests aimed at other asserts. Pass `-D LIB_SHARED_SQTAB_BASE=0xA000` for headroom, or you are re-testing the guard you already have. **Slack under the §4 `__MAIN_LAST__ <= LIB_SHARED_SQTAB_BASE` link guard is now 385 bytes** (`$9A7F` vs `$9C00`), up from 146; anything that grows MAIN much further needs the buffers moved first, not a bigger guard.
+
+**c64-sha2 (`libs/sha2`, pinned to v0.1.1) is linked into the four test PRGs
+and nothing else.** The `$(SHA2_LIB)` rule builds its fast SHA-512 archive
+through its own Makefile into `$(BUILD_DIR)/sha2`, never in the submodule's
+tree. Three rules:
+- **No archive of ours may bundle its objects.** A consumer that links both
+  would get every name twice. `make check-archives` pins this.
+- **`make lib*` must build with the submodule absent.** The PRG targets then
+  stop with the `git submodule update --init` instruction, and
+  `make check-archives` / `make check-inc-deps` fail as not examined.
+- **The recipe uses `SHA2_MAKE`, not `$(MAKE)`**, because a recipe line
+  containing `$(MAKE)` runs even under `-n` / `-t` / `-q`. Our `CONTRACT_*`
+  knobs are not forwarded to it.
+
+`make check-inc-deps` tests that rule (legs `sha2-deps`, `sha2-dry`,
+`sha2-knobs`). When moving the pin, also update the tag in README.md
+"Requirements" and in this section.
 
 `src/*.s` (ca65) is the only source set. The legacy ACME `src/*.asm`
 files and the `make build-acme` target were **deleted** — the toolchain
@@ -356,7 +384,7 @@ python3 tools/bench_p256_u64.py      # P-256 on Ultimate 64 Elite (16/48 MHz tur
 python3 tools/bench_p384_u64.py      # P-384 on Ultimate 64 Elite (16/48 MHz turbo)
 python3 tools/test_ecdsa_verify.py   # ECDSA verify (both curves, RFC 6979 + CAVP SigVer)
 python3 tools/test_ecdsa_adversarial.py  # adversarial ECDSA verify: Q-gate h=0 construction, range/h>=n/u1=0/R=inf/cofactor/malleability, CAVP reason codes asserted (hazmat oracle; --strict fails red-known rows)
-python3 tools/test_prims_adversarial.py  # adversarial field/point/SHA-384: fp_cmp/is_zero flags, point-add degeneracies, comb + var-base k edges, SHA chaining; fp_mod_inv(0/modulus) + j2a(Z=0/p) assert the issue #132 C=1/zero-output guard (--strict fails any red-known row)
+python3 tools/test_prims_adversarial.py  # adversarial field/point/SHA-384: fp_cmp/is_zero flags, point-add degeneracies, comb + var-base k edges, SHA chaining (against the linked c64-sha2); fp_mod_inv(0/modulus) + j2a(Z=0/p) assert the issue #132 C=1/zero-output guard (--strict fails any red-known row)
 python3 tools/bench_ecdsa_u64.py     # ECDSA verify + variable-base scalar_mul on U64E
 python3 tools/test_reu_mul_u64.py    # SPEC v0.13.0 §8.2 REU DMA settle probe on U64 hardware
                                      #   (issue #130, c64-lib-contract#144). Needs U64_HOST and
@@ -368,7 +396,6 @@ python3 tools/test_reu_mul_u64.py    # SPEC v0.13.0 §8.2 REU DMA settle probe o
                                      #   43..106 cy (34 + 9*ITER) and may not straddle the floor.
                                      #   --self-test and --dry-run need no device; --verify-builds
                                      #   rebuilds the knob variants (no device, no VICE).
-python3 tools/bench_sha384.py        # SHA-384 per-block compress cost (VICE 1 MHz, oracle-gated)
 python3 tools/bench_reu_mult.py      # REU multiply-table cost decomposition (row-fetch DMA vs mul_8x8 vs fp_mul; VICE, ~4 min; not CI-gating)
 make check-archives                  # archive linkability contract ratchet (no VICE; pins API.md §8.4.1)
 make check-docs                      # assemble the copy-pasteable snippets in API.md / README.md /
@@ -584,12 +611,12 @@ archive contract.
 | main.s | Entry point, VIC blanking, boot-init call sequence, benchmarking. Test/bench driver for the library's own PRG — NOT linked into consumer projects (see API.md §8.2). |
 | reu_mul_init.s | SPEC §8.2 reu_mul provider: `reu_mul_init` / `reu_mul_tables_init` (128 KB REU multiply-table init). Moved out of main.s by issue #81 so the default-profile archives ship it (via Makefile `LIB_MUL_OBJS`); excluded from the FP_ONCHIP_MUL archives, which never build or read the table. Body gated on `.ifndef SHARED_REU_MUL_INIT`. |
 | constants.s | Hardware addresses, REU registers |
-| zp_aliases.s | **The deprecated bare `zp_tmp1` / `zp_tmp2` / `zp_ptr1` / `zp_ptr2` aliases, and nothing else** (issue #154, ruled upstream at SPEC v1.2.2 / contract#188). They used to sit in `zp_config.s` beside sixteen importable slots, so a consumer importing `fp_src1` pulled the whole member and four displaceable names with it — the §6.1 defect, in the library-versus-library direction. v1.2.2 ruled that §2's dedicated-file requirement governs *claimed slots* and a bare alias is not one (§2's registry demands a registered prefix, which no bare `zp_` name has), so the alias may live in its own TU **provided it stays archived** — a same-archive move changes no name, value or archive and owes no §6.5 window, whereas moving to a never-archived TU (as c64-x25519 did, into `main.s`) would be a removed export and owe one. Built the same six ways as `zp_config.s` and added wherever the matching `zp_config*.o` appears, so eleven of twelve keep the alias (the SHA-only archive has no bare spelling to keep). **Values are derived, never restated:** each alias is an `.importzp` of its canonical `nistcurves_zp_*` name re-exported bare, so it has no address of its own and cannot drift. Consequence for §6.2: this TU defines no slot, so its recipes take `CONTRACT_DEFINES` but **NOT `CONTRACT_ZP_DEFINES`** — a `-D` of an imported name is `Symbol already defined`; the override reaches `zp_config.o` alone and the alias follows through the link. Pinned by three legs of `make check-archives`: the R2 audit (partition reconciliation + exact per-variant alias set), the bare-alias link-identity leg (every alias link-resolved from every archive to its canonical slot's address; the SHA archive asserted in the opposite direction), and the §6.2 override leg (a real `CONTRACT_ZP_DEFINES` driven through the make recipes and out of a link). |
-| zp_config.s | Zero-page allocations (consumer-tunable, `.exportzp` per SPEC §2). Exports **no bare `zp_` name** since issue #154 — see `zp_aliases.s` above; keep the two files' variant arms in step. 27 bytes claimed by default (issue #90 — was 32 through v0.8.0; `fp_loop`, `poly_i`/`poly_j`/`poly_carry`/`poly_tmp`, and `proc_port` were claimed but referenced by no archived object and were dropped, while `ec_scalar_ptr` was found to be a 2-byte pointer, not the 1 byte previously documented — net 32 − 6 + 1 = 27). `proc_port` moved to `main.s` as a local equate; it is no longer a library-exported slot in any archive. Built six ways: default (27 B), `-D LIB_P256_VERIFY_ONLY` / `-D LIB_P384_VERIFY_ONLY` (`zp_config_p256verify.o` / `zp_config_p384verify.o`, 15 B each — identical slot sets, kept as separate objects for future divergence), `-D LIB_P384_CURVE_ONLY` (`zp_config_p384curve.o`, 23 B), `-D LIB_P256_COMB_ONLY` (`zp_config_p256comb.o`, 17 B — the verify 9 slots plus `nistcurves_zp_ptr1`, issue #117), and `-D LIB_SHA384_ONLY` (`zp_config_sha384.o`, 8 B, issue #88 — unchanged by #90). ZP truth does not depend on `FP_ONCHIP_MUL`: each variant's onchip and DMA-profile archives share the same `zp_config_<variant>.o`. General-purpose scratch is canonically `nistcurves_zp_{tmp1,tmp2,ptr1,ptr2}` per the §2 ZP registry (lib-contract #83); the bare `zp_*` aliases are export-gated, live in `zp_aliases.s`, and are removed at next MAJOR. |
+| zp_aliases.s | **The deprecated bare `zp_tmp1` / `zp_tmp2` / `zp_ptr1` / `zp_ptr2` aliases, and nothing else** (issue #154, ruled upstream at SPEC v1.2.2 / contract#188). They used to sit in `zp_config.s` beside sixteen importable slots, so a consumer importing `fp_src1` pulled the whole member and four displaceable names with it — the §6.1 defect, in the library-versus-library direction. v1.2.2 ruled that §2's dedicated-file requirement governs *claimed slots* and a bare alias is not one (§2's registry demands a registered prefix, which no bare `zp_` name has), so the alias may live in its own TU **provided it stays archived** — a same-archive move changes no name, value or archive and owes no §6.5 window, whereas moving to a never-archived TU (as c64-x25519 did, into `main.s`) would be a removed export and owe one. Built the same five ways as `zp_config.s` and added wherever the matching `zp_config*.o` appears, so every archive keeps the aliases of the slots it has. **Values are derived, never restated:** each alias is an `.importzp` of its canonical `nistcurves_zp_*` name re-exported bare, so it has no address of its own and cannot drift. Consequence for §6.2: this TU defines no slot, so its recipes take `CONTRACT_DEFINES` but **NOT `CONTRACT_ZP_DEFINES`** — a `-D` of an imported name is `Symbol already defined`; the override reaches `zp_config.o` alone and the alias follows through the link. Pinned by three legs of `make check-archives`: the R2 audit (partition reconciliation + exact per-variant alias set), the bare-alias link-identity leg (every alias link-resolved from every archive to its canonical slot's address), and the §6.2 override leg (a real `CONTRACT_ZP_DEFINES` driven through the make recipes and out of a link). |
+| zp_config.s | Zero-page allocations (consumer-tunable, `.exportzp` per SPEC §2). Exports **no bare `zp_` name** since issue #154 — see `zp_aliases.s` above; keep the two files' variant arms in step. 19 bytes claimed by default (27 until SHA-384's four pointers left for c64-sha2; 32 through v0.8.0, when issue #90 dropped slots no archived object referenced and found `ec_scalar_ptr` to be a 2-byte pointer). `proc_port` moved to `main.s` as a local equate; it is no longer a library-exported slot in any archive. Built five ways: default (19 B), `-D LIB_P256_VERIFY_ONLY` / `-D LIB_P384_VERIFY_ONLY` (`zp_config_p256verify.o` / `zp_config_p384verify.o`, 15 B each — identical slot sets, kept as separate objects for future divergence), `-D LIB_P384_CURVE_ONLY` (`zp_config_p384curve.o`, 15 B, the same slots), and `-D LIB_P256_COMB_ONLY` (`zp_config_p256comb.o`, 17 B — the verify 9 slots plus `nistcurves_zp_ptr1`, issue #117). ZP truth does not depend on `FP_ONCHIP_MUL`: each variant's onchip and DMA-profile archives share the same `zp_config_<variant>.o`. General-purpose scratch is canonically `nistcurves_zp_{tmp1,tmp2,ptr1,ptr2}` per the §2 ZP registry (lib-contract #83); the bare `zp_*` aliases are export-gated, live in `zp_aliases.s`, and are removed at next MAJOR. |
 | reu_config.s | REU bank/offset equates per SPEC §3 (`LIB_NISTCURVES_REU_BANK_MUL` / `_COMB`, `_OFFSET_COMB_P256` / `_P384`) plus the SPEC v0.13.0 §8.2 settle knob `LIB_NISTCURVES_REU_SETTLE_ITER` (default 8, exported `:abs` as the code-read value), all consumer-overridable via `ca65 -D` |
 | lib_version.s | Semver + ABI version equates per SPEC §1: canonical prefixed `LIB_NISTCURVES_VERSION_MAJOR` / `_MINOR` / `_PATCH` / `LIB_NISTCURVES_ABI_VERSION`, plus the deprecated bare `LIB_VERSION_*` / `LIB_ABI_VERSION` aliases (emitted by default, suppressed by `-D LIB_NO_BARE_EXPORTS=1`; contract 1.0.0 deferred their once-scheduled v1.0 removal to a future contract MAJOR, SPEC §1). **TU isolation is load-bearing** — this file must export the version equates and nothing else, or the bare names ride into a consumer's link uninvited via ld65's whole-member pull and collide with a sibling library (issue #86). |
-| lib_manifest.s | Aggregate manifest equates per SPEC §5 (`LIB_NISTCURVES_REU_BANKS_USED` / `_ZP_USAGE_BYTES` / `_RESIDENT_BYTES` / `_COLD_BYTES`) plus the §8.0 mask pair `LIB_NISTCURVES_SHARED_PRIMITIVES` (owned) and `LIB_NISTCURVES_SHARED_CONSUMES` (consumed). The two masks differ by design: profile gates (`FP_ONCHIP_MUL`) drop a bit from **both**, `SHARED_*` deferral switches drop it from **ownership only** — that gap is what distinguishes "deferring consumer, needs a provider in the link" from "non-consumer, needs none". Subset invariant `.assert`ed in-file. Built eleven ways (issue #90 made it nine; #117 added the comb pair; was three through v0.8.0): default, `-D FP_ONCHIP_MUL`, `-D LIB_P256_VERIFY_ONLY` [`± FP_ONCHIP_MUL`], `-D LIB_P384_VERIFY_ONLY` [`± FP_ONCHIP_MUL`], `-D LIB_P384_CURVE_ONLY` [`± FP_ONCHIP_MUL`], `-D LIB_P256_COMB_ONLY` [`± FP_ONCHIP_MUL`] (issue #117), and `-D LIB_SHA384_ONLY` (no onchip sibling) — one object per archive, `lib_manifest_<variant>[_onchip].o`, each reporting figures true to that archive's actual contents. `RESIDENT_BYTES` keys off variant alone (shared across a variant's onchip/DMA pair); `REU_BANKS_USED`/`COLD_BYTES`/precalc-row enumeration key off variant **and** profile. Full per-archive table: API.md §8.4. Before issue #90 every non-SHA archive inherited whole-library figures from one shared manifest object regardless of what it actually contained — six of nine archives had a wrong `REU_BANKS_USED`, and the default ZP claim of 32 was itself off by one (`ec_scalar_ptr` mis-documented as a 1-byte index when it is a 2-byte pointer) on top of six dead-slot bytes now removed; true default is 27. |
-| precalc_manifest.s | Precalc-table enumeration per SPEC §8.4: one `LIB_PRECALC_TABLE` invocation per qualifying table (sqtab, reu_mul, lim_lee_comb_p256/p384, sha384_k), gated by row-presence flags computed from the same six variant switches as `lib_manifest.s` (issue #90; the two `lim_lee_comb_*` rows gate separately per curve since issue #117, so the P-256 comb archive enumerates its own 16 KB table without advertising the 24 KB P-384 one) so each archive enumerates only the tables it actually contains — a P-256-only verify archive no longer advertises the 24 KB P-384 comb table, for instance. Each row passes `"NISTCURVES"` as the §1 library prefix so the emitted equates are collision-free. Exports both `LIB_NISTCURVES_PRECALC_<name>_{SIZE,REGION,SHARED}` and the deprecated bare `LIB_PRECALC_<name>_*` triple. Doc twin (with rationale + Profiles column): `docs/precalc-tables.md` — the two must stay in lock-step. Linked into every archive; eleven build variants total (was three through v0.8.0, nine through v0.10.2), one per archive — `precalc_manifest_<variant>[_onchip].o` — enumerating 1 to 5 rows depending on which of sqtab/reu_mul/lim_lee_comb_p256/lim_lee_comb_p384/sha384_k that archive's linked objects actually build or read. |
+| lib_manifest.s | Aggregate manifest equates per SPEC §5 (`LIB_NISTCURVES_REU_BANKS_USED` / `_ZP_USAGE_BYTES` / `_RESIDENT_BYTES` / `_COLD_BYTES`) plus the §8.0 mask pair `LIB_NISTCURVES_SHARED_PRIMITIVES` (owned) and `LIB_NISTCURVES_SHARED_CONSUMES` (consumed). The two masks differ by design: profile gates (`FP_ONCHIP_MUL`) drop a bit from **both**, `SHARED_*` deferral switches drop it from **ownership only** — that gap is what distinguishes "deferring consumer, needs a provider in the link" from "non-consumer, needs none". Subset invariant `.assert`ed in-file. Built ten ways: default, `-D FP_ONCHIP_MUL`, `-D LIB_P256_VERIFY_ONLY` [`± FP_ONCHIP_MUL`], `-D LIB_P384_VERIFY_ONLY` [`± FP_ONCHIP_MUL`], `-D LIB_P384_CURVE_ONLY` [`± FP_ONCHIP_MUL`], and `-D LIB_P256_COMB_ONLY` [`± FP_ONCHIP_MUL`] (issue #117) — one object per archive (`nistcurves-app-owned.a` shares the default one), `lib_manifest_<variant>[_onchip].o`, each reporting figures true to that archive's actual contents. `RESIDENT_BYTES` keys off variant alone (shared across a variant's onchip/DMA pair); `REU_BANKS_USED`/`COLD_BYTES`/precalc-row enumeration key off variant **and** profile. Full per-archive table: API.md §8.4. Before issue #90 every archive but one inherited whole-library figures from one shared manifest object regardless of what it actually contained — six of nine archives had a wrong `REU_BANKS_USED`, and the default ZP claim of 32 was itself off by one (`ec_scalar_ptr` mis-documented as a 1-byte index when it is a 2-byte pointer) on top of six dead-slot bytes now removed. |
+| precalc_manifest.s | Precalc-table enumeration per SPEC §8.4: one `LIB_PRECALC_TABLE` invocation per qualifying table (sqtab, reu_mul, lim_lee_comb_p256/p384), gated by row-presence flags computed from the same variant switches as `lib_manifest.s` (issue #90; the two `lim_lee_comb_*` rows gate separately per curve since issue #117, so the P-256 comb archive enumerates its own 16 KB table without advertising the 24 KB P-384 one) so each archive enumerates only the tables it actually contains — a P-256-only verify archive no longer advertises the 24 KB P-384 comb table, for instance. Each row passes `"NISTCURVES"` as the §1 library prefix so the emitted equates are collision-free. Exports both `LIB_NISTCURVES_PRECALC_<name>_{SIZE,REGION,SHARED}` and the deprecated bare `LIB_PRECALC_<name>_*` triple. Doc twin (with rationale + Profiles column): `docs/precalc-tables.md` — the two must stay in lock-step. Linked into every archive; ten build variants, `precalc_manifest_<variant>[_onchip].o`, enumerating 1 to 4 rows depending on which of sqtab/reu_mul/lim_lee_comb_p256/lim_lee_comb_p384 that archive's linked objects actually build or read. |
 | reu_dma_done.inc | `REU_DMA_CONFIRM` macro (SPEC v0.13.0 §8.2, issue #130): inline `bit reu_status / bvs` end-of-block confirm for the six hot `fp_mul`/`fp_sqr` row-fetch sites, falling into `nistcurves_reu_dma_wait` only if bit 6 is clear. The header comment is the per-site rationale (which sites settle structurally, which `jsr` the full wait). Included by fp256.s / fp384.s. |
 | precalc_table.inc | Canonical `LIB_PRECALC_TABLE` macro + region/shared constants, copied byte-for-byte from `c64-lib-contract/precalc_table.inc` (currently at upstream `9da3aca`, SPEC v0.7.4). Do not edit locally; updates land via coordinated cross-repo PR. |
 | mul_8x8.s | Quarter-square 8x8->16 multiply table init + constant-time `mul_8x8` primitive (issue #14, ported from c64-ChaCha20-Poly1305 v0.3.0 `ct_mul_8x8`). Also hosts `reu_fetch_mul_row`, an exported public helper for the REU multiply-table row-fetch DMA sequence (moved here from main.s by issue #18 fix so standalone-link consumers resolve it) — offered to consumers that want to drive the row-fetch themselves, but **not called anywhere in the library's own code**: `fp_mul`/`fp_sqr`/`fp_mul_384`/`fp_sqr_384` each inline their own three-register-write fetch directly. Classified `COLD` in the §5 footprint accounting for exactly that reason. Hosted `nistcurves_reu_dma_wait` from issue #130 until issue #155 moved it to `data_reu_wait.s`; it is **not** here any more. It derives `sqtab_lo`/`sqtab_hi` locally from `nistcurves_sqtab_base.inc` (the body indexes them and the SMC page-delta math is computed from them) and exports **neither** — SPEC §8.1 forbids it. It does export the prefixed output `LIB_NISTCURVES_SHARED_SQTAB_BASE` (v0.16.0), gated to the arms where this TU reads the table; `nistcurves.inc` repeats that gate on its import and, in those arms only, pins a consumer's `LIB_SHARED_SQTAB_BASE` against it — an assemble-time-constant comparison that is active only if the base is defined before the header is read, and that never sees the consumer's actual `sqtab_lo` (API.md §8.1 documents the consumer-side `.assert sqtab_lo = LIB_NISTCURVES_SHARED_SQTAB_BASE, lderror` that does). `sqtab_pin_deferral_check` keeps the two gate copies in agreement across the deferral × onchip arms. Issue #155 moved the then-gated exports out to `sqtab_aliases.s` so the mandatory `sqtab_init` boot call stopped dragging displaceable names into a consumer's link, and v0.16.0 deleted that file outright (ABI 4 → 5). Do not re-add an export of either name, here or in a new TU: `forbidden_export_source_scan` in `make check-archives` fails the source line whatever gates it, and `forbidden_export_check` fails it in every built configuration it samples. |
@@ -606,8 +633,7 @@ archive contract.
 | points384_comb.s | P-384 mirror of `points256_comb.s` (`ec_precompute_384` + `ec_scalar_mul_384` + `sm384w_*` helpers). Excluded from `lib-p384-verify`. |
 | ecdsa256.s | P-256 ECDSA verify (`ecdsa_verify_256`) + BE<->LE helper `fp_reverse32`. Non-constant-time (public-input-only) |
 | ecdsa384.s | P-384 ECDSA verify (`ecdsa_verify_384`) + BE<->LE helper `fp_reverse48`. Non-constant-time (public-input-only). |
-| ecdsa384_msg.s | `ecdsa_verify_with_message_384` — one-shot SHA-384-then-verify wrapper. Factored out of ecdsa384.s so `lib-p384-verify` can exclude SHA; consumers that drive streaming SHA themselves don't need this object. |
-| sha384.s | SHA-384 streaming hash (FIPS 180-4 §6.4) — `sha384_init` / `sha384_update` / `sha384_final` + 48 B BE digest at `sha384_digest`. Self-contained (no REU DMA, no shared field/multiply scratch). Used by `ecdsa_verify_with_message_384`. |
+| ecdsa384_msg.s | `ecdsa_verify_with_message_384` — one-shot SHA-384-then-verify wrapper. The only object that needs c64-sha2, and it needs exactly seven names: `sha384_init` / `_update` / `_final` / `_digest`, ZP `sha2_src` / `sha2_len`, and `sha512_update` (API.md §8.4.1). It never calls the last one. **Do not drop that import as unused:** it is what makes a stale `nistcurves-p384-sha384.a` on the link line fail instead of hashing from the wrong slots. Keep it in its own TU: `ecdsa_verify_384` must link with no SHA library. |
 | data_reu_wait.s | The SPEC §8.2 DMA completion-confirm **mechanism**: `nistcurves_reu_wait_cnt` (2 B spin/settle counter), sticky `nistcurves_reu_dma_timeout`, and — since issue #155 — the `nistcurves_reu_dma_wait` entry point itself, in `LIB_NISTCURVES_MUL_CODE`. It held the state *alone* between #149 and #155; the routine joined it because leaving it in `mul_8x8.s` made every field-op link pull that member. Split out of data_shared.s by issue #149 and kept out by SPEC 1.2.0 §6.1 member isolation — this is library-private plumbing, the mul buffers next door are an APP_OWNED surface, and sharing one TU meant referencing the settle state pulled the member in and duplicated the consumer's own buffer definitions. That cost c64-https every shipped configuration on v0.12.0 (`ld65: Duplicate external identifier: 'nistcurves_mul_dma_hi'`). **Do not merge them back**; `make check-archives` links an APP_OWNED stand-in against three archives to keep it that way. |
 | data_shared.s | Cross-curve RW state: `nistcurves_mul_cached_a`, `nistcurves_mul_src2_buf`. The page-aligned `nistcurves_mul_dma_lo` / `_hi` DMA targets moved to `data_mul_stage.s` (issue #149) and their bare aliases to `mul_aliases.s` (§6.1) — which are also the §8.2 staging buffers, so a consumer's `LIB_SHARED_REU_MUL_STAGE_LO`/`_HI` relocates them here rather than merely renaming an exported number (§6.5 rename window — `mul_` is registered to c64-x25519 in the §2 registry; bare `mul_*` names remain as same-address aliases, export-gated under `-D LIB_NO_BARE_EXPORTS=1`, removed at next MAJOR). |
 | data_p256.s | P-256 field / point / ECDSA scratch (fp_*, ec_*, ecdsa_*) actually referenced on the verify path — trimmed to 1312 B by issue #54. |
@@ -615,12 +641,11 @@ archive contract.
 | data_p256_limlee.s | P-256 Lim-Lee anchor RAM (`ec_aff2g_256_x/y`, `ec_anchor{1..8}_x/y`, `cm_k`). Excluded from `lib-p256-verify`. |
 | data_p384.s | P-384 field / point / ECDSA scratch (fp384_*, ec384_*, ecdsa384_*). |
 | data_p384_limlee.s | P-384 Lim-Lee anchor RAM. Excluded from `lib-p384-verify`. |
-| data_sha.s | SHA-384 stream state (`sha_state`, `sha_w`, `sha_abcdefgh`, `sha_t`, `sha_scratch`, `sha_block_buf`, `sha_block_len`, `sha_total_len`, `sha384_digest`). |
 | data_test.s | Test-only buffers (`ecdsa_inputs_*`, `ecdsa_result_*`, `sha384_msg_buf`, and the `fp_tmp2..4` harness staging slots — no .s code references those; the Python tools poke operands there). Linked into the standalone PRG; excluded from every consumer archive. |
 | c64.cfg | ld65 linker configuration with SEGMENTS{} alias block mapping `LIB_NISTCURVES_*` segments to MEMORY regions. Note `define = yes` on MAIN is load-bearing, not cosmetic: `src/main.s` imports `__MAIN_LAST__` and asserts with `lderror` that the image ends at or below `LIB_SHARED_SQTAB_BASE`, the sqtab window's base (it compared against the imported `sqtab_lo` until v0.16.0 removed that export). Do not make that import conditional — an `lderror` assert whose operands are unresolvable degrades to a `Cannot evaluate assertion` warning, so the guard survives only because a missing external is itself a hard link error. Also carries the SPEC §4 **load-bearing cfg attribute declarations**: inline comments stating which placement attributes the library's correctness or timing depends on, and what breaks without them (`align = $100` on the two table segments; `type = rw`, i.e. never `bss`, on the self-modifying code segments and the REU DMA landing pages; plus the `$9C00..$9FFF` sqtab window that is an equate rather than a segment and so is invisible to ld65). Consumers author their own SEGMENTS{} block, so these are the contract — measured on ld65 V2.18, a dropped `align` and a zero-filled `rw`→`bss` flip both link with **no diagnostic at all**. |
 | exports.inc | Cross-module .import/.export dependency map |
-| nistcurves.inc | **Consumer-facing header.** Not contract-required — 1.0.0 briefly demanded it of `make lib`, 1.1.1 withdrew that as a tightening the text cut had carried unannounced; shipped anyway because consumers were otherwise transcribing symbols out of API.md prose, and §3 binds any header that exists. Not included by any library TU — `make lib*` copies it to `build/lib/nistcurves.inc` for downstream projects to `.include`. Since v0.16.0 `make lib*` also copies `src/nistcurves_sqtab_base.inc` to `build/lib/nistcurves_sqtab_base.inc`: with the `sqtab_lo`/`sqtab_hi` exports gone, a consumer derives them in its own TU from that shipped default (the header says how), and the packaging leg of `make check-archives` assembles that derivation with `-I build/lib` alone — so `nistcurves_sqtab_base.inc` must stay self-contained. Publishes the §1 version equates, §5 manifest equates, §3 REU placement equates, §8.2 prefixed placement outputs, §8.4 precalc triples and the public entry points, gated by the same variant switches (`LIB_P256_VERIFY_ONLY`, `FP_ONCHIP_MUL`, the `SHARED_*` deferral set, …) that `lib_manifest.s` / `precalc_manifest.s` use, and `make check-archives` links it against all twelve archives with each one's switch set. **The §3 guard rule is per-symbol and load-bearing:** an import is `.ifndef`-guarded iff its defining TU guards the definition, and every such guard carries an `.else` asserting the consumer's `-D` against the archive's exported value — a bare guard alone turns a compile error into silent divergence. The `.else` imports the same-named export into a private `.scope` and compares across the boundary (`NISTCURVES_PIN_OVERRIDE`), so no duplicate "output alias" export exists to keep in sync. Symbols whose defining TU assigns unconditionally keep a **bare** import on purpose, so a `-D` on them collides loudly. Pinned by the `§6.1 consumer packaging + §3 header guards` leg of `make check-archives`, which drives every guarded symbol at the archive's real value and at value XOR 1. |
-| *(repo root)* `cfg/nistcurves-example.cfg` | **Example consumer linker config** (SPEC §4's standalone-build clause; §6.1 no longer asks for it). Copied by `make lib*` to `build/lib/cfg/`. Maps all twenty `LIB_NISTCURVES_*` segments and restates the load-bearing placement attributes from `src/c64.cfg` with their consequences, because that is the file consumers actually copy. Not the library's own build — `src/c64.cfg` stays canonical for `make`. |
+| nistcurves.inc | **Consumer-facing header.** Not contract-required — 1.0.0 briefly demanded it of `make lib`, 1.1.1 withdrew that as a tightening the text cut had carried unannounced; shipped anyway because consumers were otherwise transcribing symbols out of API.md prose, and §3 binds any header that exists. Not included by any library TU — `make lib*` copies it to `build/lib/nistcurves.inc` for downstream projects to `.include`. Since v0.16.0 `make lib*` also copies `src/nistcurves_sqtab_base.inc` to `build/lib/nistcurves_sqtab_base.inc`: with the `sqtab_lo`/`sqtab_hi` exports gone, a consumer derives them in its own TU from that shipped default (the header says how), and the packaging leg of `make check-archives` assembles that derivation with `-I build/lib` alone — so `nistcurves_sqtab_base.inc` must stay self-contained. Publishes the §1 version equates, §5 manifest equates, §3 REU placement equates, §8.2 prefixed placement outputs, §8.4 precalc triples and the public entry points, gated by the same variant switches (`LIB_P256_VERIFY_ONLY`, `FP_ONCHIP_MUL`, the `SHARED_*` deferral set, …) that `lib_manifest.s` / `precalc_manifest.s` use, and `make check-archives` links it against all eleven archives with each one's switch set. It declares no c64-sha2 name; the packaging leg fails if it does. **The §3 guard rule is per-symbol and load-bearing:** an import is `.ifndef`-guarded iff its defining TU guards the definition, and every such guard carries an `.else` asserting the consumer's `-D` against the archive's exported value — a bare guard alone turns a compile error into silent divergence. The `.else` imports the same-named export into a private `.scope` and compares across the boundary (`NISTCURVES_PIN_OVERRIDE`), so no duplicate "output alias" export exists to keep in sync. Symbols whose defining TU assigns unconditionally keep a **bare** import on purpose, so a `-D` on them collides loudly. Pinned by the `§6.1 consumer packaging + §3 header guards` leg of `make check-archives`, which drives every guarded symbol at the archive's real value and at value XOR 1. |
+| *(repo root)* `cfg/nistcurves-example.cfg` | **Example consumer linker config** (SPEC §4's standalone-build clause; §6.1 no longer asks for it). Copied by `make lib*` to `build/lib/cfg/`. Maps all sixteen `LIB_NISTCURVES_*` segments, plus the four optional `LIB_SHA2_SHA512_*` ones a message-wrapper consumer needs, and restates the load-bearing placement attributes from `src/c64.cfg` with their consequences, because that is the file consumers actually copy. Not the library's own build — `src/c64.cfg` stays canonical for `make`. |
 
 ### Benchmarks
 VICE: `tools/bench_p256.py` and `tools/bench_p384.py` (use `jsr()`, VICE-only).
@@ -871,7 +896,8 @@ consumption by TLS callers (planned `c64-https` integration path).
   hash-then-verify wrapper. Same A/X-pointer ABI and 240 B BE struct
   layout as `ecdsa_verify_384` (the `h` slot is overwritten with the
   computed digest, so callers may leave it zero). Caller pre-sets ZP
-  `sha_src` / `sha_len` to point at the message; the wrapper runs
+  `sha2_src` / `sha2_len` (c64-sha2's slots) to point at the message and
+  links a c64-sha2 archive; the wrapper runs
   `sha384_init / sha384_update / sha384_final`, splices `sha384_digest`
   into struct[96..143], then tail-calls `ecdsa_verify_384`. C=0 valid /
   C=1 invalid (matches the underlying verify). **Streaming caveat:** the
@@ -880,52 +906,16 @@ consumption by TLS callers (planned `c64-https` integration path).
   `sha384_init / update (n times) / final` directly and then jsr
   `ecdsa_verify_384` with the digest already spliced into the h slot.
   No P-256/SHA-384 wrapper is provided: TLS 1.3 cipher-suite pairings
-  are `secp256r1+SHA-256` and `secp384r1+SHA-384`, and only SHA-384 is
-  implemented at present.
+  are `secp256r1+SHA-256` and `secp384r1+SHA-384`.
 
-### SHA-384 hash API
+### SHA-384
 
-`sha384_init` / `sha384_update` / `sha384_final` (src/sha384.s) implement
-the FIPS 180-4 §6.4 SHA-384 streaming hash. Algorithm is the SHA-512
-compression with the SHA-384 IV; on-chip output is `H[0..5]` truncated to
-48 bytes (the SHA-384 spec discards `H[6..7]`).
-
-- **Inputs:** `sha384_update` consumes `sha_len` bytes from `sha_src`
-  (both ZP). The 16-bit length means a single update call caps at 64 KB;
-  callers may chain multiple updates to absorb arbitrarily long messages.
-- **Outputs:** `sha384_final` writes 48 BE bytes to `sha384_digest`.
-  After `sha384_final`, the running state must be reset with
-  `sha384_init` before any further calls.
-- **Endianness on-chip:** 64-bit words are stored little-endian within
-  each word (matches 6502 ADC carry propagation). Wire / FIPS-spec
-  format is BE-within-word; byte reversal happens at the
-  `sha_block_buf` ↔ `sha_w` boundary on each compression and at the
-  digest output (and at the 128-bit length-tail encoding in the final
-  pad block). See src/sha384.s lines 28-40 for the full endianness
-  contract.
-- **Buffers:** ~2 KB total in DATA — `sha_state` (64 B), `sha_w`
-  (640 B), `sha_abcdefgh` (64 B), `sha_t` (16 B), `sha_scratch` (64 B),
-  `sha_block_buf` (128 B), `sha_block_len` (1 B), `sha_total_len`
-  (16 B), `sha384_digest` (48 B), plus a 1024 B `sha384_msg_buf` test
-  scratch buffer (owned by the harness; consumers don't need to use it).
-  K[80] round constants (640 B) live in RODATA inside src/sha384.s.
-  ZP slots: `sha_src` (2 B), `sha_len` (2 B); plus internal-only
-  `sha_w_ptr` (2 B) and `sha_w_ptr2` (2 B) used during compression.
-- **Re-entrancy:** not re-entrant (same constraint as the rest of the
-  library). No shared scratch with the field / point / ECDSA code paths,
-  so SHA state is independent of curve work but a single SHA stream
-  cannot be interleaved with itself.
-- **Dependencies:** self-contained — no REU DMA, no shared
-  `mul_*` / `fp_*` ZP slots. Safe to call without `sqtab_init` /
-  `reu_mul_init` (though consumers that also want curve ops still need
-  the curve init sequence).
-- **Test coverage:** `tools/test_sha384.py`, oracle = `hashlib.sha384`.
-  25/25 in `--full` mode: 4 mandatory FIPS 180-4 KATs + 17 random
-  boundary lengths {0, 1, 17, 55, 56, 57, 63, 64, 111, 112, 113, 127,
-  128, 129, 200, 255, 256} + 4 multi-block stress lengths {1023, 1024,
-  1025, 4096}.
-- **PRG growth:** 24322 B (pre-SHA) → 32022 B (post-SHA + wrapper),
-  of which ~1.7 KB is the test scratch buffer.
+There is no hash in this library. It moved to the sibling library
+[c64-sha2](https://github.com/JC-000/c64-sha2), which owns the code, its tests
+and its benchmarks. Hash defects get fixed there, then the `libs/sha2` pin
+moves. API.md §5.4 and §8.4.1 say when a consumer needs it and which archive to
+link. Its zero-page slots (`$80`-`$87`) overlap BASIC's, so a program that
+returns to BASIC after hashing must restore them.
 
 ### Conventions
 - Scalars (private keys, nonces) are big-endian for compatibility with standards
@@ -1204,8 +1194,8 @@ keep all library calls on a single thread of control.
   Same remediation shape as the original BPL bug: prefer decrementing
   X and `BNE` against the known-preserved counter register. See
   Task #4 notes for the full site list.
-- **CPY-clobbers-C between ADC iterations (sha384.s
-  `sha_total_len`)**. Third pattern in the same forward-looking
+- **CPY-clobbers-C between ADC iterations (`sha_total_len` in the former
+  sha384.s, now c64-sha2's)**. Third pattern in the same forward-looking
   hazard family as the BPL infinity-fill bug and the LDA-clobbers-Z
   extension above. The 16-byte little-endian increment of
   `sha_total_len` (after each absorbed byte/block) was originally
