@@ -15,7 +15,7 @@
 ;
 ; Movable: everything below. Pick any free zero-page bytes; the slots do
 ; not need to remain contiguous. Full-library (default-profile) usage is
-; 27 bytes across 16 slots; minimal archives use fewer -- see the
+; 19 bytes across 12 slots; minimal archives use fewer -- see the
 ; per-variant `.exportzp` block below and API.md §8.4. Slots:
 ;
 ;   fp_src1/fp_src2/fp_dst/fp_misc : four 2-byte pointers (8 bytes total)
@@ -24,13 +24,15 @@
 ;   nistcurves_zp_tmp1/nistcurves_zp_tmp2  : two 1-byte temps
 ;   nistcurves_zp_ptr1/nistcurves_zp_ptr2  : two 2-byte general-purpose
 ;                                            pointers (4 bytes)
-;   sha_src/sha_len/sha_w_ptr/sha_w_ptr2 : four 2-byte pointers (8 bytes)
+;
+; The SHA-384 input slots are c64-sha2's `sha2_src` / `sha2_len`, defined in
+; that library. This one claims no zero page for hashing.
 ;
 ; The deprecated bare `zp_tmp1` / `zp_tmp2` / `zp_ptr1` / `zp_ptr2` aliases
 ; of the four general-purpose slots do NOT live here: SPEC 1.2.0 §6.1
 ; (member isolation) forbids a displaceable name sharing a translation unit
 ; with importable symbols that are not its own prefixed counterparts, and
-; sixteen of the slots below are exactly that. They moved to
+; the slots below are exactly that. They moved to
 ; `src/zp_aliases.s` -- still archived, so no §6.5 window is owed -- where
 ; each is an `.importzp` of its canonical slot re-exported bare, and so
 ; cannot drift from the address defined here. Issue #154, ruled upstream at
@@ -84,51 +86,22 @@
   ec_scalar_ptr  = $3b                  ; ZP pointer to 32-byte scalar k
 .endif
 
-; --- SHA-384 streaming pointers ---
-.ifndef sha_src
-  sha_src  = $04                        ; 2-byte LE pointer to input bytes
-.endif
-.ifndef sha_len
-  sha_len  = $06                        ; 2-byte LE byte count for one update
-.endif
-.ifndef sha_w_ptr
-  sha_w_ptr  = $08                      ; 2-byte LE scratch ptr into sha_w[]
-.endif
-.ifndef sha_w_ptr2
-  sha_w_ptr2 = $0a                      ; 2-byte LE scratch ptr into sha_w[]
-.endif
-
 ; --- Exports ---
-; LIB_SHA384_ONLY (issue #88): the `lib-p384-sha384` archive contains no
-; field, point, or multiply code. `sha384.o` `.importzp`s exactly four
-; slots -- sha_src, sha_len, sha_w_ptr, sha_w_ptr2 (8 bytes, contiguous
-; at $04..$0b) -- and no object in that archive references any other.
-; Exporting the other 12 slots from that archive would claim 19 bytes of
-; zero page the SHA path never writes.
+; Each archive exports only the slots its own objects `.importzp`
+; (issues #88 / #90). Over-claiming is NOT harmless on this machine: on a C64
+; with BASIC and KERNAL live the genuinely free zero-page bytes number in the
+; low tens, so a claim above the real need can make a consumer's collision
+; check reject an integration that would have fit. Per variant:
 ;
-; That over-claim is NOT harmless on this machine. Zero page is the
-; scarcest resource on a 6502, and on a C64 with BASIC and KERNAL live
-; the genuinely free bytes number in the low tens -- so a 27-byte claim
-; against a real need of 8 can make a consumer's assemble-time collision
-; check reject an integration that would have fit comfortably. Same
-; fail-closed shape as the RESIDENT_BYTES overstatement in issue #90:
-; the consumer is refused a configuration that actually works.
-;
-; The three minimal curve variants (issue #90) narrow the same way, each
-; to the slot set its archive's objects actually `.importzp`:
-;
-;   LIB_P256_VERIFY_ONLY / LIB_P384_VERIFY_ONLY -- the field/point layer
-;     plus the ecdsa*_nocomb verifier: 9 slots, 15 bytes. Neither ships
-;     sha384.o, nor the Lim-Lee comb objects -- which are the only
+;   LIB_P256_VERIFY_ONLY / LIB_P384_VERIFY_ONLY / LIB_P384_CURVE_ONLY --
+;     the field/point layer plus the ecdsa*_nocomb verifier: 9 slots, 15
+;     bytes. None ships the Lim-Lee comb objects -- which are the only
 ;     archived users of nistcurves_zp_ptr1 (anchor copy in ec_precompute_*)
-;     and nistcurves_zp_tmp1/_tmp2 (sm384w_calc_reu_offset). The two switches stay
-;     separate even though they select the same arm today: the two
-;     curves' verify-only ZP need is not guaranteed to stay identical,
+;     and nistcurves_zp_tmp1/_tmp2 (sm384w_calc_reu_offset). The three switches stay
+;     separate even though they select the same arm today: the variants'
+;     ZP need is not guaranteed to stay identical,
 ;     and splitting a shared switch retroactively would break every
 ;     consumer that had already adopted it.
-;   LIB_P384_CURVE_ONLY -- those 9 plus the four sha_* pointers (this
-;     variant bundles sha384.o + ecdsa_verify_with_message_384): 13 slots,
-;     23 bytes.
 ;   LIB_P256_COMB_ONLY (issue #117) -- the P-256 verify set plus the
 ;     Lim-Lee comb objects and the comb-fast ecdsa256.o: those 9 slots
 ;     plus nistcurves_zp_ptr1 (the anchor-copy pointer in
@@ -150,17 +123,11 @@
 ; aliases live in `src/zp_aliases.s`, whose arms mirror the ones below
 ; one-for-one; keep the two in step when adding a variant. `.exportzp`ing
 ; a bare name here would re-open the §6.1 defect: this member exports
-; sixteen importable slots, so a consumer importing `fp_src1` would pull
+; importable slots, so a consumer importing `fp_src1` would pull
 ; every bare name along with it.
-.ifdef LIB_SHA384_ONLY
-  .exportzp sha_src, sha_len, sha_w_ptr, sha_w_ptr2
-.elseif .defined(LIB_P256_VERIFY_ONLY) .or .defined(LIB_P384_VERIFY_ONLY)
+.if .defined(LIB_P256_VERIFY_ONLY) .or .defined(LIB_P384_VERIFY_ONLY) .or .defined(LIB_P384_CURVE_ONLY)
   .exportzp fp_src1, fp_src2, fp_dst, fp_misc, fp_carry, fp_mul_i, fp_mul_j
   .exportzp ec_scalar_ptr, nistcurves_zp_ptr2
-.elseif .defined(LIB_P384_CURVE_ONLY)
-  .exportzp fp_src1, fp_src2, fp_dst, fp_misc, fp_carry, fp_mul_i, fp_mul_j
-  .exportzp ec_scalar_ptr, nistcurves_zp_ptr2
-  .exportzp sha_src, sha_len, sha_w_ptr, sha_w_ptr2
 .elseif .defined(LIB_P256_COMB_ONLY)
   .exportzp fp_src1, fp_src2, fp_dst, fp_misc, fp_carry, fp_mul_i, fp_mul_j
   .exportzp ec_scalar_ptr, nistcurves_zp_ptr1, nistcurves_zp_ptr2
@@ -169,5 +136,4 @@
   .exportzp nistcurves_zp_ptr1, nistcurves_zp_ptr2
   .exportzp fp_src1, fp_src2, fp_dst, fp_misc, fp_carry, fp_mul_i, fp_mul_j
   .exportzp ec_scalar_ptr
-  .exportzp sha_src, sha_len, sha_w_ptr, sha_w_ptr2
 .endif

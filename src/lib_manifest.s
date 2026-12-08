@@ -62,16 +62,10 @@
 ; override the mask to $00. (Defensive issue-#33 REU register writes remain
 ; in the entry points; they are writes to expansion I/O space, harmless
 ; without an REU, and claim no banks.)
-; LIB_SHA384_ONLY (issue #88): SHA-384 issues no REU DMA whatsoever, so
-; the `lib-p384-sha384` archive claims no banks. Before this gate that
-; archive shipped the default-profile manifest and advertised $07 --
-; three banks it never touches.
 ; LIB_P256_VERIFY_ONLY / LIB_P384_VERIFY_ONLY / LIB_P384_CURVE_ONLY
-; (issue #90): the same over-claim, one step less extreme -- those three
-; archives advertised $07 while never touching bank $02. Unlike the two
-; gates above, REU truth here depends on BOTH axes (variant AND profile),
-; so the new arm carries an inner FP_ONCHIP_MUL check rather than sitting
-; flat alongside the profile arm; see the nested form below.
+; (issue #90): those three archives once advertised $07 while never touching
+; bank $02. REU truth here depends on BOTH axes (variant AND profile), so the
+; arm carries an inner FP_ONCHIP_MUL check; see the nested form below.
 ; The bank equates come from the shared include so this mask can be COMPUTED
 ; from the values the code reads, not restated as a literal. Through v0.12.0
 ; every arm below was a hard-coded $07 / $04 / $03 / $00 and a source comment
@@ -87,9 +81,7 @@
 .include "reu_banks.inc"
 
 .ifndef LIB_NISTCURVES_REU_BANKS_USED
-  .ifdef LIB_SHA384_ONLY
-    LIB_NISTCURVES_REU_BANKS_USED = 0
-  .elseif .defined(LIB_P256_VERIFY_ONLY) .or .defined(LIB_P384_VERIFY_ONLY) .or .defined(LIB_P384_CURVE_ONLY)
+  .if .defined(LIB_P256_VERIFY_ONLY) .or .defined(LIB_P384_VERIFY_ONLY) .or .defined(LIB_P384_CURVE_ONLY)
     ; None of the three minimal variants ship points256_comb.o /
     ; points384_comb.o (issue #90) -- they take the ECDSA_NO_COMB
     ; verifiers, which route u1*G through the variable-base ladder -- so
@@ -137,12 +129,12 @@
 ;   fp_src1..fp_misc          (4 × 2 B ptr)    8
 ;   fp_carry, fp_mul_i, fp_mul_j               3
 ;   ec_scalar_ptr             (2 B pointer)    2
-;   sha_src, sha_len          (2 B each)       4
-;   sha_w_ptr, sha_w_ptr2     (2 B each)       4
 ;                                            ---
-;                                             27
+;                                             19
 ;
-; Was declared 31 until issue #88, then 32 through v0.8.0, and both were
+; (27 until SHA-384 moved to c64-sha2, which claims its own slots; the four
+; sha_* pointers were 8 B.) History of the figure before that: it was
+; declared 31 until issue #88, then 32 through v0.8.0, and both were
 ; wrong (issue #90). Two independent errors partly cancelled into a
 ; plausible-looking number: three slot groups were counted despite being
 ; referenced by NO object in any of the nine shipping archives --
@@ -155,7 +147,7 @@
 ; 2-byte pointer (`sta ec_scalar_ptr+1` in ecdsa256.s/ecdsa384.s, `lda
 ; (ec_scalar_ptr),y` in all four points*.s files; no call site treats it
 ; as a 1-byte index). Net: 32 - 6 + 1 = 27, confirmed by summing
-; od65 --dump-imports across every object in the default archive.
+; od65 --dump-imports across every object in the default archive at the time.
 ;
 ; The under-count half was the dangerous one: a consumer sizing its own
 ; allocation against a too-small figure can place a variable in a byte
@@ -163,41 +155,21 @@
 ; mid-operation. Over-claiming ZP wastes a scarce resource;
 ; under-claiming corrupts. Both are fixed here.
 ; -----------------------------------------------------------------------------
-; LIB_SHA384_ONLY (issue #88): 8, not 27. The `lib-p384-sha384` archive
-; carries no field, point, or multiply code; `sha384.o` `.importzp`s
-; exactly four slots and no object in that archive references any other:
+; The variant gates (issues #88 / #90) narrow this to the slot set the
+; archive's objects actually `.importzp`. src/zp_config.s narrows its
+; `.exportzp` surface under the same switches, so SPEC §5's "sum of all
+; .exportzp slots" holds literally:
 ;
-;   sha_src, sha_len          (2 B each)       4
-;   sha_w_ptr, sha_w_ptr2     (2 B each)       4
-;                                            ---
-;                                              8
-;
-; src/zp_config.s narrows its `.exportzp` surface to match under the
-; same switch, so the equate and the archive's actual export set agree
-; and SPEC §5's "sum of all .exportzp slots" definition is satisfied
-; literally rather than approximated.
-;
-; Claiming the full 27 here would not have been a harmless over-estimate.
-; Zero page is the scarcest resource on a 6502 -- on a C64 with BASIC and
-; KERNAL live the genuinely free bytes number in the low tens -- so
-; over-claiming 19 of them can push a consumer's collision check into
-; rejecting an integration that would have fit. Fail-closed, exactly
-; like the RESIDENT_BYTES overstatement tracked in issue #90.
-; -----------------------------------------------------------------------------
-; The other three variant gates (issue #90) narrow the same way, each to
-; the slot set its archive's objects actually `.importzp`:
-;
-;   LIB_SHA384_ONLY        ->  8  (sha_src, sha_len, sha_w_ptr, sha_w_ptr2)
 ;   LIB_P256_VERIFY_ONLY   -> 15  (fp_src1/2/dst/misc, fp_carry, fp_mul_i,
 ;                                  fp_mul_j, ec_scalar_ptr, zp_ptr2)
 ;   LIB_P384_VERIFY_ONLY   -> 15  (the same 9 slots -- neither verify
 ;                                  archive ships the Lim-Lee comb, the
-;                                  only user of zp_tmp1/zp_tmp2/zp_ptr1,
-;                                  nor sha384.o)
-;   LIB_P384_CURVE_ONLY    -> 23  (those 9 + the four sha_* pointers --
-;                                  this variant bundles sha384.o and the
-;                                  ecdsa_verify_with_message_384 wrapper)
-;   (default, either profile) -> 27  (all 16 slots itemized above)
+;                                  only user of zp_tmp1/zp_tmp2/zp_ptr1)
+;   LIB_P384_CURVE_ONLY    -> 15  (the same 9; its message wrapper uses
+;                                  fp_dst, and sha2_src/sha2_len are
+;                                  c64-sha2's claim, not this library's)
+;   LIB_P256_COMB_ONLY     -> 17  (those 9 + zp_ptr1)
+;   (default, either profile) -> 19  (all 12 slots itemized above)
 ;
 ; ZP truth does NOT depend on FP_ONCHIP_MUL: measured across all four
 ; default/onchip archive pairs, each pair has a byte-identical ZP import
@@ -207,12 +179,8 @@
 ; precalc_manifest need one per variant AND profile.
 ; -----------------------------------------------------------------------------
 .ifndef LIB_NISTCURVES_ZP_USAGE_BYTES
-  .ifdef LIB_SHA384_ONLY
-    LIB_NISTCURVES_ZP_USAGE_BYTES = 8
-  .elseif .defined(LIB_P256_VERIFY_ONLY) .or .defined(LIB_P384_VERIFY_ONLY)
+  .if .defined(LIB_P256_VERIFY_ONLY) .or .defined(LIB_P384_VERIFY_ONLY) .or .defined(LIB_P384_CURVE_ONLY)
     LIB_NISTCURVES_ZP_USAGE_BYTES = 15
-  .elseif .defined(LIB_P384_CURVE_ONLY)
-    LIB_NISTCURVES_ZP_USAGE_BYTES = 23
   .elseif .defined(LIB_P256_COMB_ONLY)
     ; Issue #117: the verify set's 9 slots (15 B) plus nistcurves_zp_ptr1
     ; (2 B, the ec_precompute_256 anchor-copy pointer) = 10 slots, 17 B.
@@ -222,7 +190,7 @@
     ; other variant.
     LIB_NISTCURVES_ZP_USAGE_BYTES = 17
   .else
-    LIB_NISTCURVES_ZP_USAGE_BYTES = 27
+    LIB_NISTCURVES_ZP_USAGE_BYTES = 19
   .endif
 .endif
 
@@ -260,18 +228,16 @@
 ;     ($2D38 -> ec_precompute_384 $4C4E)                          7958
 ;   ec_scalar_mul_384 evaluate + ecdsa_verify_384 +
 ;     ecdsa_verify_with_message_384
-;     ($4ED2 -> sha384_init $541C)                                1354
-;   sha384_init + sha384_update + sha384_final + sha_compress
-;     + rotr/sigma/shr bodies ($541C -> title_msg $6885)          5225
+;     ($4ED2 -> $541C)                                            1354
 ;   p256 curve constants ec_p256..ec_gy256 ($68A4..$6964)          192
 ;   p384 curve constants ec_a384..ec_gy384 ($6AA4..$6B64)          192
-;   sha384_iv + sha384_k ($6BC4..$6E84)                            704
-;   sha rotr LUTs lo_2_tbl..hi_7_tbl ($6F00..$7B00)               3072
 ;                                                              -------
-;                                                                26717
+;                                                                17716
 ;
-; Rounded to 27000 for the ±5% manifest commitment (margin ~1.1%).
-; Excludes RW BSS state (fp_*, ec_*, ecdsa_*, sha_state, sha_w, ...)
+; Addresses are v0.7.0's; that sweep also had 9001 B of SHA-384 (code,
+; constants, rotate LUTs), gone since the hash moved to c64-sha2. Later growth
+; is in the measured figures at the .else arm below.
+; Excludes RW BSS state (fp_*, ec_*, ecdsa_*, ...)
 ; AND the runtime-GENERATED sqtab_lo/hi RAM table (1024 B at
 ; LIB_SHARED_SQTAB_BASE) since SPEC §5 defines RESIDENT_BYTES as
 ; code+rodata. (The old terminus ecdsa_verify_with_msg_384_tramp $526C
@@ -281,46 +247,25 @@
 ; FP_ONCHIP_MUL: the og_common row generator + gen_mul_row[_384] entry
 ; stubs (~250 B code) become verify-hot (the generator runs inside every
 ; fp_mul/fp_sqr) while the six REU row-fetch sites drop out -- a net
-; delta inside the rounding above, so both profiles share the 27000
-; figure. NOTE: the generated 1 KB sqtab RAM table is verify-hot under
+; delta inside the rounding, so both profiles share one figure. NOTE:
+; the generated 1 KB sqtab RAM table is verify-hot under
 ; this profile (the inline quarter-square reads it per product); it is
 ; excluded from the equate per the generated-RW-state rule above, so
 ; onchip consumers must budget those 1024 B at LIB_SHARED_SQTAB_BASE
 ; separately.
 ; -----------------------------------------------------------------------------
-; LIB_SHA384_ONLY (issue #88): the `lib-p384-sha384` archive contains only
-; sha384.o + data_sha.o + zp_config.o + the three manifest objects, so its
-; resident set is the SHA segments alone. Measured by linking a consumer
-; that imports sha384_init/update/final against the archive and reading
-; the ld65 map:
-;
-;   LIB_NISTCURVES_SHA384_CODE     $1469    5225
-;   LIB_NISTCURVES_SHA384_RODATA   $02C0     704   (sha384_iv + sha384_k)
-;   LIB_NISTCURVES_SHA384_TABLES   $0C00    3072   (rotr LUTs, page-aligned)
-;                                          ------
-;                                            9001
-;
-; Declared as 9000 (margin 0.01%). LIB_NISTCURVES_SHA384_BSS ($0411 =
-; 1041 B of sha_state / sha_w / sha_block_buf / digest) is RW state and
-; excluded per SPEC §5, same basis as the main derivation above.
-;
-; Before this gate the archive inherited the whole-library 27000 -- a 3x
-; overstatement, and one that fails CLOSED: a consumer running the §5 fit
-; check would be told the archive needs 27 KB resident and refuse to
-; build against a region that comfortably fits the real 9 KB.
-; -----------------------------------------------------------------------------
 ; LIB_P256_VERIFY_ONLY / LIB_P384_VERIFY_ONLY / LIB_P384_CURVE_ONLY
-; (issue #90): the same inherited overstatement, 1.5x-3.3x for these
-; three. Each figure is the sum of the segments the archive's objects
+; (issue #90): these used to inherit the whole-library figure, 1.5x-3.3x
+; too high. Each figure is the sum of the segments the archive's objects
 ; actually contribute, measured by od65 segment sums cross-validated
 ; against real `ld65 -m` links of a consumer against the built archive:
 ;
 ;   LIB_P256_VERIFY_ONLY  ->  8700  (fp256/mod256/curve256/points256_core
 ;                                    + ecdsa256_nocomb + mul_8x8; no comb,
-;                                    no P-384, no SHA, no inv256)
+;                                    no P-384, no inv256)
 ;   LIB_P384_VERIFY_ONLY  ->  8300  (the P-384 mirror of the above)
-;   LIB_P384_CURVE_ONLY   -> 17400  (P-384 verify + sha384.o's ~9 KB of
-;                                    code/rodata/rotr LUTs + ecdsa384_msg)
+;   LIB_P384_CURVE_ONLY   ->  the P-384 verify set + ecdsa384_msg.o (51 B);
+;                                    its own measurement is at its arm below
 ;
 ; Keyed on variant ALONE, like ZP_USAGE_BYTES and unlike REU_BANKS_USED /
 ; COLD_BYTES: the four default/onchip archive pairs measure within
@@ -329,19 +274,15 @@
 ; ±5% band, so each variant shares one figure across both profiles.
 ; -----------------------------------------------------------------------------
 .ifndef LIB_NISTCURVES_RESIDENT_BYTES
-  .ifdef LIB_SHA384_ONLY
-    ; §6.6 (SPEC v0.10.0): MUST be >= the measured sum. 9000 was < the
-    ; measured 9001 -- a round-to-tens artifact erring in the unsafe
-    ; direction by one byte. Now the next 256-byte boundary above measured
-    ; (the §6.6 fleet convention), +2.4% -- inside the ±5% band §6.6 had,
-    ; which §5 never carried; see the retired-band note above.
-    LIB_NISTCURVES_RESIDENT_BYTES = 9400
-  .elseif .defined(LIB_P256_VERIFY_ONLY)
+  .if .defined(LIB_P256_VERIFY_ONLY)
     LIB_NISTCURVES_RESIDENT_BYTES = 8800
   .elseif .defined(LIB_P384_VERIFY_ONLY)
     LIB_NISTCURVES_RESIDENT_BYTES = 8450
   .elseif .defined(LIB_P384_CURVE_ONLY)
-    LIB_NISTCURVES_RESIDENT_BYTES = 17800
+    ; Measured code+rodata, resident + cold: 8784 DMA / 8648 onchip. Less the
+    ; COLD arm below: 8354 / 8398. 8500 covers both. (17800 while sha384.o was
+    ; bundled.)
+    LIB_NISTCURVES_RESIDENT_BYTES = 8500
   .elseif .defined(LIB_P256_COMB_ONLY)
     ; Issue #117: od65 segment sums (code+rodata) over the archive
     ; members, minus the cold blocks itemized in the COLD arm below:
@@ -359,7 +300,10 @@
     ; 9216 still covers both (+0.6% onchip). Pinned by check-archives.
     LIB_NISTCURVES_RESIDENT_BYTES = 9300
   .else
-    LIB_NISTCURVES_RESIDENT_BYTES = 27400
+    ; Measured code+rodata, resident + cold: 19826 DMA / 19646 onchip. Less the
+    ; COLD arm below: 17986 / 17996. 18250 covers both. (27400 while sha384.o
+    ; was bundled.)
+    LIB_NISTCURVES_RESIDENT_BYTES = 18250
   .endif
 .endif
 
@@ -442,15 +386,6 @@
 ; figure. That PRG is the library's own test/bench driver, not a
 ; consumer of the §5 contract, so the archive reading is the one the
 ; equate commits to.
-; LIB_SHA384_ONLY (issue #88): nothing in the SHA-384 path is
-; overlay-able. There is no boot-only init (the K constants and rotr
-; LUTs are rodata, not generated), no reference-only routine, and every
-; block the archive ships is read on each sha_compress. The honest
-; figure is therefore 0 -- distinct from "not measured", and distinct
-; from the 1800 the archive used to inherit, none of whose constituent
-; blocks (sqtab_init, reu_mul_init, ec_precompute_*, fp_mod_inv_fast)
-; are present in it at all.
-; -----------------------------------------------------------------------------
 ; LIB_P256_VERIFY_ONLY / LIB_P384_VERIFY_ONLY / LIB_P384_CURVE_ONLY
 ; (issue #90): none of the three ships ec_precompute_* (no comb),
 ; inv256.o (no fp_mod_inv_fast / fp_inv_exp_p2), or the other curve, so
@@ -466,9 +401,7 @@
 ; Cross-check: each row's DMA/onchip delta is 190, the reu_mul_init body
 ; the onchip archives omit (~186-200 B, matching the full archive's
 ; 1840/1650 split). LIB_P384_CURVE_ONLY equals LIB_P384_VERIFY_ONLY
-; because SHA-384 contributes no cold bytes at all (same reasoning as the
-; LIB_SHA384_ONLY = 0 note above: its K constants and rotr LUTs are
-; rodata read on every sha_compress, not boot-only init).
+; because the message wrapper it adds is not cold.
 ;
 ; All three variants now share ONE arm. Through issue #90 they could not:
 ; LIB_P256_VERIFY_ONLY measured 720/530 against the P-384 variants'
@@ -481,9 +414,7 @@
 ; change gives one variant cold bytes the others lack, split the arm
 ; again rather than rounding the difference away.
 .ifndef LIB_NISTCURVES_COLD_BYTES
-  .ifdef LIB_SHA384_ONLY
-    LIB_NISTCURVES_COLD_BYTES = 0
-  .elseif .defined(LIB_P256_VERIFY_ONLY) .or .defined(LIB_P384_VERIFY_ONLY) .or .defined(LIB_P384_CURVE_ONLY)
+  .if .defined(LIB_P256_VERIFY_ONLY) .or .defined(LIB_P384_VERIFY_ONLY) .or .defined(LIB_P384_CURVE_ONLY)
     .if .defined(FP_ONCHIP_MUL)
       ; §6.6: MUST be >= measured (243). 240 was under by 3. The 256-byte
       ; fleet convention would be +5.3% here, not safe-direction under SPEC §5 at this
@@ -563,23 +494,7 @@
   LIB_SHARED_PRIMITIVES_CT_MUL_8X8 = $0004
 .endif
 
-; LIB_SHA384_ONLY (issue #88): the `lib-p384-sha384` archive carries no
-; field, point, or multiply code at all -- SHA-384 is self-contained
-; (no REU DMA, no shared mul_*/fp_* scratch, callable without
-; sqtab_init / reu_mul_init). It therefore consumes NONE of the three §8
-; primitives, which is the §8.0 "non-consumer" state for all three bits:
-; both masks are $0000 and there is no provider obligation of any kind.
-;
-; This is a variant gate, not a profile gate, but it behaves like one
-; for mask purposes: it drops bits from BOTH masks, never from ownership
-; alone. Expressing it through the SHARED_* deferral switches would be
-; wrong in exactly the way SPEC §8.0 warns about -- that would zero
-; ownership while leaving consumption set, making a consumer of this
-; archive hunt for a sqtab / reu_mul / ct_mul_8x8 provider that a
-; SHA-only link has no use for.
-.ifdef LIB_SHA384_ONLY
-  _OWN_SQTAB      = 0
-.elseif .defined(SHARED_SQTAB_INIT)
+.ifdef SHARED_SQTAB_INIT
   _OWN_SQTAB      = 0
 .else
   _OWN_SQTAB      = LIB_SHARED_PRIMITIVES_SQTAB
@@ -595,9 +510,7 @@
 ; it. Matches the sibling profile in c64-x25519 PR #73, and makes the
 ; mask consistent with LIB_NISTCURVES_REU_BANKS_USED above, which is
 ; already profile-aware ($04 -- mul banks dropped -- under onchip).
-.ifdef LIB_SHA384_ONLY
-  _OWN_REU_MUL    = 0
-.elseif .defined(FP_ONCHIP_MUL)
+.ifdef FP_ONCHIP_MUL
   _OWN_REU_MUL    = 0
 .elseif .defined(SHARED_REU_MUL_INIT)
   ; Contract v0.9.1: bit $0002 drops exactly when BOTH deferral switches are
@@ -622,9 +535,7 @@
 .if .defined(SHARED_REU_MUL_FETCH) .and (.not .defined(SHARED_REU_MUL_INIT))
   .error "SHARED_REU_MUL_FETCH requires SHARED_REU_MUL_INIT (SPEC 8.2 v0.9.1: the two switches move together)"
 .endif
-.ifdef LIB_SHA384_ONLY
-  _OWN_CT_MUL_8X8 = 0
-.elseif .defined(SHARED_CT_MUL_8X8)
+.ifdef SHARED_CT_MUL_8X8
   _OWN_CT_MUL_8X8 = 0
 .else
   _OWN_CT_MUL_8X8 = LIB_SHARED_PRIMITIVES_CT_MUL_8X8
@@ -692,21 +603,14 @@
 ; it by dropping the ownership bit, because a sibling's deferral may
 ; depend on that body being here.
 ; -----------------------------------------------------------------------------
-; sqtab and ct_mul_8x8 are consumed by every build that carries field
-; arithmetic at all, so they are gated only by LIB_SHA384_ONLY (issue
-; #88), which removes the field layer entirely.
-.ifdef LIB_SHA384_ONLY
-  _USE_SQTAB      = 0
-  _USE_REU_MUL    = 0
-  _USE_CT_MUL_8X8 = 0
+; sqtab and ct_mul_8x8 are consumed by every build; only the profile gates
+; reu_mul.
+_USE_SQTAB      = LIB_SHARED_PRIMITIVES_SQTAB
+_USE_CT_MUL_8X8 = LIB_SHARED_PRIMITIVES_CT_MUL_8X8
+.ifdef FP_ONCHIP_MUL
+  _USE_REU_MUL  = 0
 .else
-  _USE_SQTAB      = LIB_SHARED_PRIMITIVES_SQTAB
-  _USE_CT_MUL_8X8 = LIB_SHARED_PRIMITIVES_CT_MUL_8X8
-  .ifdef FP_ONCHIP_MUL
-    _USE_REU_MUL  = 0
-  .else
-    _USE_REU_MUL  = LIB_SHARED_PRIMITIVES_REU_MUL
-  .endif
+  _USE_REU_MUL  = LIB_SHARED_PRIMITIVES_REU_MUL
 .endif
 
 .ifndef LIB_NISTCURVES_SHARED_CONSUMES
@@ -728,47 +632,6 @@
 ; composing it must not be told to supply a provider for one.
 .ifdef FP_ONCHIP_MUL
   .assert (LIB_NISTCURVES_SHARED_CONSUMES & LIB_SHARED_PRIMITIVES_REU_MUL) = 0, error, "FP_ONCHIP_MUL manifest must not claim SPEC 8.2 reu_mul consumption"
-.endif
-
-
-; -----------------------------------------------------------------------------
-; Published input bound (SPEC §5, issue #141)
-; -----------------------------------------------------------------------------
-; §5: "Where a library's real input restriction is a bound a consumer must
-; respect [...] it SHOULD publish that bound here as a symbol the consumer can
-; reference [...] A consumer SHOULD reference the published symbol rather than
-; re-derive the value."
-;
-; `sha384_update` consumes `sha_len` bytes from `sha_src`, and `sha_len` is a
-; 16-bit ZP slot, so ONE call caps at 65535 bytes. Through v0.12.0 that ceiling
-; existed only in prose (API.md §5.4, CLAUDE.md) -- nothing a consumer could
-; `.assert` against, so a caller sizing a buffer had to re-derive the number
-; from the slot width and hope it had read the right row.
-;
-; This is the only bound in the library that fits an equate and was prose-only.
-; The others are already referenceable symbols by construction: the field and
-; group moduli are exported labels (`ec_p256`/`ec_n256`, `ec_p384`/`ec_n384`) --
-; a 256- or 384-bit bound cannot be a ca65 equate at all, which is the case §5
-; carves out -- and the operand widths are `FP256_SIZE`/`FP384_SIZE`.
-;
-; It is a per-CALL bound, not a stream bound: the stream is unbounded, because
-; a caller may chain any number of `sha384_update` calls. `sha_len = 0` is
-; legal and is a no-op (exercised by tools/test_prims_adversarial.py, including
-; repeated zero-length updates).
-;
-; Gated like the §8.4 sha384_k row: emitted only by the archives that actually
-; ship sha384.o, so per §6.4 no archive advertises a bound for an entry point
-; it does not contain.
-.if .not (.defined(LIB_P256_VERIFY_ONLY) .or .defined(LIB_P384_VERIFY_ONLY) .or .defined(LIB_P256_COMB_ONLY))
-  ; Deliberately NOT `.ifndef`-guarded. This is a published FACT about the
-  ; code -- sha_len is a 16-bit ZP slot, so one call cannot absorb more --
-  ; not a placement knob a consumer may choose. A guard would let
-  ; `-D LIB_NISTCURVES_SHA384_UPDATE_MAX=1000000` export a ceiling the code
-  ; does not enforce, which is exactly the failure §8.2 names as "the exported
-  ; value MUST be the value the code reads", one clause over. A `-D` on this
-  ; name must collide loudly, like the §1 version equates.
-  LIB_NISTCURVES_SHA384_UPDATE_MAX = 65535
-  .export LIB_NISTCURVES_SHA384_UPDATE_MAX:abs
 .endif
 
 

@@ -195,10 +195,10 @@ def setup_ecdsa_verify_with_msg_384(t, l):
     payload = _pack_verify_struct_384(v["r"], v["s"], b"\x00" * 48,
                                       v["Ux"], v["Uy"])
     t.write_memory(l["ecdsa_inputs_384"], payload)
-    # Stage message bytes at sha384_msg_buf and point sha_src / sha_len at it.
+    # Stage message bytes at sha384_msg_buf and point c64-sha2's sha2_src / sha2_len at it.
     t.write_memory(l["sha384_msg_buf"], msg)
-    set_ptr(t, l["sha_src"], l["sha384_msg_buf"])
-    set_ptr(t, l["sha_len"], len(msg))
+    set_ptr(t, l["sha2_src"], l["sha384_msg_buf"])
+    set_ptr(t, l["sha2_len"], len(msg))
     t.write_memory(l["ecdsa_result_msg_384"], b"\xFF")
 
 
@@ -740,7 +740,7 @@ def main():
         "ecdsa_inputs_256", "ecdsa_inputs_384",
         "ecdsa_result_256", "ecdsa_result_384",
         "ecdsa_result_msg_384",
-        "sha384_msg_buf", "sha_src", "sha_len",
+        "sha384_msg_buf", "sha2_src", "sha2_len",
     ]
     required += [t for (t, *_r) in BENCH_PLAN]
     missing = [n for n in required if labels.address(n) is None]

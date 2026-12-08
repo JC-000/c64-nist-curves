@@ -45,10 +45,10 @@ working tree). For every changed hunk, work through these lanes:
 5. **Configuration coverage.** A demonstration that a check can fail is
    scoped to the configuration it ran in. This library has variant switches
    (`LIB_P256_VERIFY_ONLY`, `LIB_P384_VERIFY_ONLY`, `LIB_P384_CURVE_ONLY`,
-   `LIB_P256_COMB_ONLY`, `LIB_SHA384_ONLY`), profile switches
+   `LIB_P256_COMB_ONLY`), profile switches
    (`FP_ONCHIP_MUL`, `ECDSA_NO_COMB`), and deferral switches
    (`SHARED_SQTAB_INIT`, `SHARED_REU_MUL_INIT`, `SHARED_CT_MUL_8X8`,
-   `APP_OWNED`). Say which of the twelve archives the change was proven in
+   `APP_OWNED`). Say which of the eleven archives the change was proven in
    and which it was not.
 6. **Contract surface.** Does the change alter a name, value, placement, or
    return set two independently-built artifacts must agree on? If an entry

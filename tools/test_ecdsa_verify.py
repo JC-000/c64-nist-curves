@@ -210,21 +210,21 @@ def c64_verify_with_msg_384(transport, labels, r, s, message, qx, qy):
         )
 
     msg_buf = labels["sha384_msg_buf"]
-    sha_src = labels["sha_src"]
-    sha_len = labels["sha_len"]
+    sha2_src = labels["sha2_src"]
+    sha2_len = labels["sha2_len"]
 
     # Build the struct: h slot is left zero -- the wrapper overwrites it.
     payload = build_struct(r, s, 0, qx, qy, 48)
     assert len(payload) == 240
     write_bytes(transport, labels["ecdsa_inputs_384"], payload)
 
-    # Stage message (skip the poke for an empty message; sha_len = 0
+    # Stage message (skip the poke for an empty message; sha2_len = 0
     # short-circuits sha384_update on the C64 side).
     if len(message) > 0:
         write_bytes(transport, msg_buf, message)
-    write_bytes(transport, sha_src,
+    write_bytes(transport, sha2_src,
                 bytes([msg_buf & 0xFF, (msg_buf >> 8) & 0xFF]))
-    write_bytes(transport, sha_len,
+    write_bytes(transport, sha2_len,
                 bytes([len(message) & 0xFF, (len(message) >> 8) & 0xFF]))
 
     # Sentinel + invoke. SHA-384 of a sub-1KB message in warp is < 5s; the
@@ -723,7 +723,7 @@ def main():
         "ecdsa_result_256", "ecdsa_result_384",
         # ecdsa_verify_with_message_384 wrapper test trampoline
         "ecdsa_verify_with_msg_384_tramp", "ecdsa_result_msg_384",
-        "sha384_msg_buf", "sha_src", "sha_len",
+        "sha384_msg_buf", "sha2_src", "sha2_len",
     ]
     missing = [n for n in required if labels.address(n) is None]
     if missing:

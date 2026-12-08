@@ -47,8 +47,8 @@
 ; appear unprefixed so the cross-adopter audit `grep _PRECALC_sqtab_SIZE`
 ; resolves the same symbol family across every adopter's archives.
 ;
-; The library-private tables (`lim_lee_comb_p256`, `lim_lee_comb_p384`,
-; `sha384_k`) are not §8.x-normative; their names follow lower_snake_case
+; The library-private tables (`lim_lee_comb_p256`, `lim_lee_comb_p384`)
+; are not §8.x-normative; their names follow lower_snake_case
 ; for grep-consistency with the normative entries but are otherwise local
 ; to this library.
 ;
@@ -67,36 +67,20 @@
 .include "precalc_table.inc"
 
 ; --- Row-presence flags per build configuration (issue #90) -----------------
-; Each table's presence depends on the variant switch (if any) AND, for
-; reu_mul, the profile switch -- not on LIB_SHA384_ONLY alone as it did
-; through v0.8.0. Computed once here, then used to gate each
-; LIB_PRECALC_TABLE invocation below, mirroring the _OWN_* / _USE_* flag
-; pattern in lib_manifest.s.
+; Each row's presence follows the archive's contents: the variant switch (if
+; any) for the comb rows, the profile switch for reu_mul. Computed once here,
+; then used to gate each LIB_PRECALC_TABLE invocation below, mirroring the
+; _OWN_* / _USE_* flag pattern in lib_manifest.s. The enumeration is exactly
+; what the SPEC §8.0 cross-adopter audit greps, so an over-enumerated archive
+; advertises itself as a provider of tables it does not carry.
 ;
-; Two rows were wrong before this gate existed, in the same shape issue
-; #88 fixed for the SHA archive: `lim_lee_comb_p256` / `_p384` were gated
-; only on LIB_SHA384_ONLY, and `sha384_k` was emitted unconditionally.
-; Correct while `default` and `default+onchip` were the only non-SHA
-; archives; false once minimal variants exist that ship neither the comb
-; objects nor sha384.o. Since the enumeration is exactly what the SPEC
-; §8.0 cross-adopter audit greps, an over-enumerated archive advertises
-; itself as a provider of tables it does not carry.
+; sqtab has no flag: every archive has field arithmetic. The SHA-384 tables
+; (`sha384_k`, `sha384_rotr_lut`) are c64-sha2's and are enumerated there.
 
-; sqtab: every build that has field arithmetic at all -- i.e. everything
-; except LIB_SHA384_ONLY.
-.ifdef LIB_SHA384_ONLY
-  _HAS_SQTAB = 0
-.else
-  _HAS_SQTAB = 1
-.endif
-
-; reu_mul: field-arithmetic builds that DMA-fetch multiply rows from the
-; REU. Not LIB_SHA384_ONLY (no field layer) and not FP_ONCHIP_MUL (rows
-; generated on-chip; no onchip archive builds or reads the table, issue
-; #78) -- the one row whose presence depends on the profile axis.
-.ifdef LIB_SHA384_ONLY
-  _HAS_REU_MUL = 0
-.elseif .defined(FP_ONCHIP_MUL)
+; reu_mul: builds that DMA-fetch multiply rows from the REU. Not
+; FP_ONCHIP_MUL (rows generated on-chip; no onchip archive builds or reads
+; the table, issue #78).
+.ifdef FP_ONCHIP_MUL
   _HAS_REU_MUL = 0
 .else
   _HAS_REU_MUL = 1
@@ -107,12 +91,12 @@
 ; only, so the two rows gate separately -- one combined flag would have
 ; the P-256 comb archive advertising the 24 KB P-384 table it does not
 ; carry, the exact issue #90 bug class the flags exist to prevent.
-; LIB_SHA384_ONLY and the three minimal verify/curve variants take the
+; The three minimal verify/curve variants take the
 ; ECDSA_NO_COMB verifiers, which route u1*G through the variable-base
 ; ladder, and never link either comb object (issue #90). Both row sets
 ; are variant-only: the onchip full/comb archives still populate and
 ; read REU bank $02.
-.if .defined(LIB_SHA384_ONLY) .or .defined(LIB_P256_VERIFY_ONLY) .or .defined(LIB_P384_VERIFY_ONLY) .or .defined(LIB_P384_CURVE_ONLY)
+.if .defined(LIB_P256_VERIFY_ONLY) .or .defined(LIB_P384_VERIFY_ONLY) .or .defined(LIB_P384_CURVE_ONLY)
   _HAS_LIMLEE_P256 = 0
   _HAS_LIMLEE_P384 = 0
 .elseif .defined(LIB_P256_COMB_ONLY)
@@ -123,19 +107,7 @@
   _HAS_LIMLEE_P384 = 1
 .endif
 
-; sha384_k: builds that ship sha384.o -- the two full archives,
-; LIB_SHA384_ONLY itself, and LIB_P384_CURVE_ONLY (which bundles SHA-384
-; plus the packaged ecdsa_verify_with_message_384 wrapper). The two
-; *_VERIFY_ONLY variants and the P-256 comb variant (issue #117) do not.
-.if .defined(LIB_P256_VERIFY_ONLY) .or .defined(LIB_P384_VERIFY_ONLY) .or .defined(LIB_P256_COMB_ONLY)
-  _HAS_SHA384_K = 0
-.else
-  _HAS_SHA384_K = 1
-.endif
-
-.if _HAS_SQTAB
 LIB_PRECALC_TABLE "sqtab",             1024,   PRECALC_REGION_RAM,    PRECALC_SHARED_YES, "NISTCURVES"
-.endif
 .if _HAS_REU_MUL
 LIB_PRECALC_TABLE "reu_mul",           131072, PRECALC_REGION_REU,    PRECALC_SHARED_YES, "NISTCURVES"
 .endif
@@ -144,26 +116,4 @@ LIB_PRECALC_TABLE "lim_lee_comb_p256", 16384,  PRECALC_REGION_REU,    PRECALC_SH
 .endif
 .if _HAS_LIMLEE_P384
 LIB_PRECALC_TABLE "lim_lee_comb_p384", 24576,  PRECALC_REGION_REU,    PRECALC_SHARED_NO,  "NISTCURVES"
-.endif
-.if _HAS_SHA384_K
-LIB_PRECALC_TABLE "sha384_k",          640,    PRECALC_REGION_RODATA, PRECALC_SHARED_NO,  "NISTCURVES"
-.endif
-; sha384_rotr_lut: the twelve within-byte rotate LUTs lo_2_tbl..hi_7_tbl in
-; src/sha384.s (256 B each = 3072 B, confirmed by od65 --dump-segments on
-; sha384.o: LIB_NISTCURVES_SHA384_TABLES size 3072). Missed by this
-; enumeration through v0.12.0 -- an omission, not a classification, since the
-; smaller 640 B sha384_k RODATA table was already listed.
-;
-; They clear §8.4's floor on two of its three disjuncts at once: page-aligned
-; (`align = $100` on their segment, declared load-bearing in src/c64.cfg) and
-; inner-loop-read (`lda lo_k_tbl,x` / `ora hi_k_tbl,x` in the compression
-; macros, instantiated nine times per round). At 3072 B they are the second
-; largest RAM/ROM-resident table this library ships, and leaving them out is
-; exactly the cross-adopter duplication signal §8.4 exists to produce -- any
-; sibling shipping its own SHA-2 rotate LUTs would have gone undetected.
-;
-; Gated on the same flag as sha384_k: both live in sha384.o, so they are
-; present in precisely the same archives.
-.if _HAS_SHA384_K
-LIB_PRECALC_TABLE "sha384_rotr_lut",   3072,   PRECALC_REGION_RODATA, PRECALC_SHARED_NO,  "NISTCURVES"
 .endif

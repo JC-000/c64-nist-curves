@@ -9,7 +9,7 @@
 ; --------------------
 ; ld65 links whole archive members. Through v0.13.0 these four aliases were
 ; exported from `zp_config.o`, the same member that exports sixteen
-; importable slots (`fp_src1`, `fp_dst`, `ec_scalar_ptr`, `sha_src`, ...).
+; importable slots (`fp_src1`, `fp_dst`, `ec_scalar_ptr`, ...).
 ; A consumer that imported `fp_src1` therefore pulled the member and, with
 ; it, four displaceable bare names that collide with any sibling library
 ; exporting the same spelling -- a §6.1 member-isolation defect, in the
@@ -25,7 +25,7 @@
 ; a gate. Moving them to another archived TU owes nothing: name, value and
 ; archive are all unchanged, and archive members are not consumer-named.
 ; This object therefore ships in every archive that ships the matching
-; `zp_config*.o` -- see the twelve LIB_CORE_*_OBJS lists in the Makefile,
+; `zp_config*.o` -- see the LIB_CORE_*_OBJS lists in the Makefile,
 ; and the alias-presence leg of tools/check_archives.py which link-proves
 ; it.
 ;
@@ -49,12 +49,6 @@
 ; order, same alias subsets -- because each archive's alias surface must
 ; match the slot surface of the `zp_config*.o` it ships beside:
 ;
-;   LIB_SHA384_ONLY      no bare aliases at all (the SHA archive exports
-;                        only sha_src/sha_len/sha_w_ptr/sha_w_ptr2, none of
-;                        which has ever had a bare form). This object is
-;                        consequently EMPTY in that arm, and is archived
-;                        anyway so the object<->archive mapping stays
-;                        mechanical; check_archives pins the empty set.
 ;   LIB_P256_VERIFY_ONLY zp_ptr2
 ;   LIB_P384_VERIFY_ONLY zp_ptr2   (kept a separate arm from the P-256 one
 ;                                   for the same reason zp_config.s does:
@@ -76,13 +70,7 @@
 
 .ifndef LIB_NO_BARE_EXPORTS
 
-.ifdef LIB_SHA384_ONLY
-  ; no bare aliases in this arm -- deliberately empty
-.elseif .defined(LIB_P256_VERIFY_ONLY) .or .defined(LIB_P384_VERIFY_ONLY)
-  .importzp nistcurves_zp_ptr2
-  zp_ptr2 = nistcurves_zp_ptr2
-  .exportzp zp_ptr2
-.elseif .defined(LIB_P384_CURVE_ONLY)
+.if .defined(LIB_P256_VERIFY_ONLY) .or .defined(LIB_P384_VERIFY_ONLY) .or .defined(LIB_P384_CURVE_ONLY)
   .importzp nistcurves_zp_ptr2
   zp_ptr2 = nistcurves_zp_ptr2
   .exportzp zp_ptr2

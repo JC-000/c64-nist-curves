@@ -9,9 +9,9 @@ Optimized NIST P-256 and P-384 elliptic curve arithmetic for the Commodore 64.
 - Solinas fast reduction for both P-256 and P-384 primes
 - Jacobian coordinate point operations (double, add, scalar multiply)
 - Packaged ECDSA verify (`ecdsa_verify_256` / `ecdsa_verify_384`) with big-endian wire-format ABI
-- SHA-384 streaming hash (FIPS 180-4 §6.4) and one-shot
-  `ecdsa_verify_with_message_384` hash-then-verify wrapper
-- Full [c64-lib-contract](https://github.com/JC-000/c64-lib-contract) SPEC §1–§6 and §8.0–§8.3 adoption: stable `LIB_NISTCURVES_*` segment names, `.ifndef`-guarded REU bank/ZP equates, four-equate version manifest, shared-primitive ownership mask + precalc-table manifest, and eleven `make lib-*` minimal-archive targets (six default-profile + five `-onchip`) so consumers fetch exactly the symbols they need (see API.md §8.2–§8.4)
+- One-shot `ecdsa_verify_with_message_384` hash-then-verify wrapper, using
+  SHA-384 from the sibling library [c64-sha2](https://github.com/JC-000/c64-sha2)
+- Full [c64-lib-contract](https://github.com/JC-000/c64-lib-contract) SPEC §1–§6 and §8.0–§8.3 adoption: stable `LIB_NISTCURVES_*` segment names, `.ifndef`-guarded REU bank/ZP equates, four-equate version manifest, shared-primitive ownership mask + precalc-table manifest, and ten `make lib-*` targets beside `make lib` (five `-onchip`) so consumers fetch exactly the symbols they need (see API.md §8.2–§8.4)
 - RFC 6979 test vector validation
 - Optimizations ported from [c64-x25519](https://github.com/JC-000/c64-x25519):
   REU DMA multiply tables, self-modifying code, loop unrolling, dedicated squaring
@@ -25,6 +25,10 @@ Optimized NIST P-256 and P-384 elliptic curve arithmetic for the Commodore 64.
 ## Requirements
 
 - [cc65](https://cc65.github.io/) toolchain (ca65 assembler + ld65 linker)
+- The [c64-sha2](https://github.com/JC-000/c64-sha2) submodule at `libs/sha2`,
+  pinned to **v0.1.0**, for the test PRG only (`git submodule update --init`).
+  `make lib` and every `make lib-*` target build without it. A release tarball
+  does not contain it: clone c64-sha2 into `libs/sha2` at that tag
 - [VICE](https://vice-emu.sourceforge.io/) emulator (for testing) with REU support
 - Python 3.10+ with [c64-test-harness](https://github.com/JC-000/c64-test-harness)
 - Python `cryptography` package (external oracle for point tests / benches)
@@ -55,6 +59,7 @@ whichever `python3` runs the commands below must be that interpreter,
 not just any `python3` on `PATH`.
 
 ```bash
+git submodule update --init       # c64-sha2, linked into the test PRG
 make                              # build nist-curves.prg + labels.txt + nist-curves.dbg
 python3 tools/test_fp256.py       # P-256 field arithmetic (NIST KAT curve-eq + CSPRNG)
 python3 tools/test_points256.py   # P-256 point ops (add --full for 10x random samples)
@@ -72,8 +77,6 @@ python3 tools/test_reu_mul_u64.py # SPEC §8.2 REU DMA settle probe on U64 hardw
                                   #    device and rewrites its REU/turbo config, restoring
                                   #    what it observed at startup. --self-test / --dry-run
                                   #    need no device.)
-python3 tools/test_sha384.py      # SHA-384 streaming hash (FIPS 180-4 KAT + boundary lengths)
-python3 tools/bench_sha384.py     # SHA-384 per-block compress cost (VICE 1 MHz, oracle-gated)
 python3 tools/test_ecdsa_verify.py       # ECDSA verify (RFC 6979 + CAVP SigVer, Result codes asserted)
 python3 tools/test_ecdsa_adversarial.py  # adversarial ECDSA verify (hazmat oracle; Q-gate, range, h>=n, cofactor ...)
 python3 tools/test_prims_adversarial.py  # adversarial field/point/SHA (flags, degeneracies, k edges; F-1 hangs RED(known))
@@ -312,10 +315,9 @@ The `ecdsa_verify_with_msg_384` row exercises the one-shot
 verify). Message = RFC 6979 A.3.1 "sample" (6 bytes). The within-run
 Δ vs `ecdsa_verify_384` is **+1 jiffy at 16 MHz / 0 jiffies at 48 MHz**
 — the SHA-384 cost on a 6-byte message is below jiffy quantization
-(<17,045 cyc 1-MHz-equivalent) at U64E turbo. Resolving the per-block
-compress cost at sub-jiffy precision requires a dedicated SHA-384
-bench at multiple message lengths, run at VICE 1 MHz where one block
-lands at ~3-9 jiffies (not yet implemented).
+(<17,045 cyc 1-MHz-equivalent) at U64E turbo. These rows were measured
+with the SHA-384 this library carried before it moved to c64-sha2; that
+library's README has the per-block cost of the current code.
 
 **Measured vs predicted savings — PR #26 + PR #34 retrospective.**
 Both PRs predicted ~800 kcy P-256 / ~1.7 Mcy P-384 ECDSA verify
@@ -454,8 +456,8 @@ The precompute table grows from 16 entries to 256 entries in REU bank 2:
 - [x] Benchmarking suite
 - [x] Lim-Lee fixed-base comb scalar multiplication on both curves (h=4 Wave 5, upgraded to h=8 Wave 7a)
 - [x] Packaged ECDSA verify (`ecdsa_verify_256` / `ecdsa_verify_384`) with big-endian wire-format ABI (v0.2.0); `ecdsa_verify_with_message_384` hash-then-verify wrapper (PR #23)
-- [x] SHA-384 streaming hash (FIPS 180-4 §6.4): `sha384_init` / `sha384_update` / `sha384_final` (PR #23)
-- [x] Comprehensive test suite: 1000+ oracle-verified vectors across six suites (fp256, points256 `--full`, fp384, points384 `--full`, SHA-384, ECDSA verify incl. the v0.7.0 negative-Q cases); the 1074 figure often quoted is the v0.1.0-era field/point count
+- [x] SHA-384 (PR #23), since moved to [c64-sha2](https://github.com/JC-000/c64-sha2)
+- [x] Comprehensive test suite: 1000+ oracle-verified vectors across five suites (fp256, points256 `--full`, fp384, points384 `--full`, ECDSA verify incl. the v0.7.0 negative-Q cases); the 1074 figure often quoted is the v0.1.0-era field/point count
 - [x] Fermat inversion (addition chain): implemented for P-256 in
       `src/inv256.s` but 41x slower than binary GCD, retained for reference only
 
@@ -610,10 +612,11 @@ convention is the same.
 
 ## Integration as a library
 
-Downstream C64 programs import `c64-nist-curves` as a git submodule pinned to a release tag, run one of the twelve `make lib*` targets (eleven variant archives plus the SPEC §6.3 `lib-app-owned` deferral shape), and pass the resulting pre-built `ar65` archive (`build/lib/nistcurves-*.a`) straight to `ld65` — no source patching, no per-file `ca65` staging (c64-lib-contract SPEC §6). See [`API.md` §8 "Consumer integration"](API.md#8-consumer-integration) for the full integration reference, including:
+Downstream C64 programs import `c64-nist-curves` as a git submodule pinned to a release tag, run one of the eleven `make lib*` targets (ten archives plus the SPEC §6.3 `lib-app-owned` deferral shape), and pass the resulting pre-built `ar65` archive (`build/lib/nistcurves-*.a`) straight to `ld65` — no source patching, no per-file `ca65` staging (c64-lib-contract SPEC §6). See [`API.md` §8 "Consumer integration"](API.md#8-consumer-integration) for the full integration reference, including:
 
 - How to add the library as a git submodule and pin to a tag (§8.1)
-- The consumer Makefile fragment that fetches an archive and links it (§8.2), and the archive-variant inventory (§8.4) — five default-profile archives plus four `FP_ONCHIP_MUL` `-onchip` variants
+- The consumer Makefile fragment that fetches an archive and links it (§8.2), and the archive-variant inventory (§8.4)
+- Which c64-sha2 archive to link if you call `ecdsa_verify_with_message_384` (§8.4.1)
 - Memory-layout constraints the consumer must honour (C64 buffer addresses, zero-page slots, REU bank assignments) (§8.3)
 - Required initialization sequence (§3 / §8.5): `sqtab_init` + `reu_mul_init` (+ `ec_precompute_256` / `ec_precompute_384` for fixed-base scalar_mul) in the default profile; `-onchip` consumers need only `sqtab_init` (§8.4.2)
 - Assembly-time version compatibility checks via the `LIB_VERSION_*` equates exported from `src/lib_version.s` (§8.6)

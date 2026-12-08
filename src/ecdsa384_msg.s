@@ -5,16 +5,20 @@
 ;
 ; Factored out of src/ecdsa384.s as part of #40 (SPEC §6) so the
 ; lib-p384-verify minimal archive can ship the verify primitive without
-; pulling SHA-384 in. Consumers that drive sha384_init / update (n times) /
+; needing SHA-384. Consumers that drive sha384_init / update (n times) /
 ; final themselves (e.g. TLS-style streaming transcripts spanning multiple
 ; buffers) link against ecdsa_verify_384 directly and never see this file.
 ; Consumers that want the "give me a struct + message, run the whole
-; pipeline" one-shot path link against this file too, which transitively
-; pulls in sha384.s.
+; pipeline" one-shot path pull in this object.
+;
+; The hash is NOT in this library. It comes from the sibling library c64-sha2:
+; link sha2-sha512.a, sha2-sha512-compact.a or sha2.a beside this archive
+; (API.md §8.4.1). No archive here bundles it, so a consumer that also uses
+; c64-sha2 directly gets one copy. This is the only object that needs it.
 ;
 ; Calling contract documented inline at ecdsa_verify_with_message_384; the
-; underlying ecdsa_verify_384 routine and the SHA-384 streaming primitives
-; live in their own translation units. The test-only trampoline
+; underlying ecdsa_verify_384 routine lives in its own translation unit. The
+; test-only trampoline
 ; (ecdsa_verify_with_msg_384_tramp) lives in src/main.s with the other
 ; test/bench trampolines (issue #63): keeping it here made this object
 ; import the test-driver buffers, which are excluded from every consumer
@@ -25,15 +29,19 @@
 
 .export ecdsa_verify_with_message_384
 
-.importzp sha_src, sha_len
 .importzp fp_dst
 
 ; --- The base ecdsa verify ABI we wrap ---
 .import ecdsa_verify_384
 
-; --- SHA-384 streaming entry points ---
+; --- SHA-384, from c64-sha2 ---
 .import sha384_init, sha384_update, sha384_final
 .import sha384_digest
+; The caller's message pointer and length. This file never reads them
+; (sha384_update does), so a plain .importzp would be dropped from the object.
+; Forced, so the link insists on the library whose slots the caller writes:
+; objects that provide only the sha384_* names cannot stand in for it.
+.forceimport sha2_src: zeropage, sha2_len: zeropage
 
 ; --- ecdsa_verify_with_message_384 scratch ---
 .import ecdsa384_msg_struct_ptr
@@ -45,7 +53,7 @@
 ; Equivalent to the caller doing:
 ;
 ;     jsr sha384_init
-;     ; sha_src / sha_len pre-set by caller
+;     ; sha2_src / sha2_len pre-set by caller
 ;     jsr sha384_update
 ;     jsr sha384_final
 ;     ; copy sha384_digest into struct[96..143]
@@ -62,10 +70,10 @@
 ;                              ecdsa_verify_384. The struct must be writable.
 ;       +144  pub_x   48 B big-endian affine X of public key
 ;       +192  pub_y   48 B big-endian affine Y of public key
-;     sha_src (ZP, 2 B) -- pointer to message bytes
-;     sha_len (ZP, 2 B) -- 16-bit message length in bytes (single update call;
-;                          callers wanting > 1024 B should drive the SHA
-;                          ABI directly and call ecdsa_verify_384 themselves)
+;     sha2_src (ZP, 2 B, c64-sha2's slot) -- pointer to message bytes
+;     sha2_len (ZP, 2 B, c64-sha2's slot) -- message length in bytes, 0..65535
+;                          (one update call; a longer message has to drive the
+;                          SHA ABI directly and call ecdsa_verify_384)
 ;   Output: C=0 VALID, C=1 INVALID/malformed (matches ecdsa_verify_384).
 ;   Clobbers: everything -- composes ecdsa_verify_384 + the SHA streaming
 ;             primitives, both of which clobber freely.
@@ -82,7 +90,7 @@ ecdsa_verify_with_message_384:
 
         ; --- Hash the message --------------------------------------------------
         jsr sha384_init
-        ; sha_src / sha_len already set up by caller; sha384_update consumes
+        ; sha2_src / sha2_len already set up by caller; sha384_update consumes
         ; them. For a zero-length message sha384_update returns immediately.
         jsr sha384_update
         jsr sha384_final          ; sha384_digest = SHA-384(message), 48 B BE

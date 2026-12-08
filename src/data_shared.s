@@ -1,7 +1,7 @@
 .setcpu "6502"
 
 ; =============================================================================
-; data_shared.s - RW buffers shared between all curve / SHA code paths.
+; data_shared.s - RW buffers shared between both curves' code paths.
 ;
 ; Split from the monolithic data.s as part of #40 (SPEC §6 minimal-archive
 ; build targets). The split keeps per-curve / per-feature buffers in their

@@ -328,7 +328,7 @@ ecdsa_verify_384_tramp:
 ; test-driver buffers and links from consumer archives. The Python driver
 ; pre-pokes ecdsa_inputs_384 (240 B BE struct; h slot may be zero -- the
 ; wrapper overwrites it), sha384_msg_buf with the message bytes, and ZP
-; sha_src / sha_len; result byte mirrors ecdsa_result_384's encoding.
+; sha2_src / sha2_len (c64-sha2's slots); result byte mirrors ecdsa_result_384's encoding.
 .export ecdsa_verify_with_msg_384_tramp
 ecdsa_verify_with_msg_384_tramp:
         lda #<ecdsa_inputs_384
@@ -407,7 +407,7 @@ bench_ec_scalar_mul_var_384_tramp:
         rts
 
 ; bench-marker-wrapped trampoline for the one-shot ecdsa_verify_with_message_384
-; wrapper. Caller must pre-stage sha_src/sha_len (ZP) at the message and poke
+; wrapper. Caller must pre-stage sha2_src/sha2_len (ZP) at the message and poke
 ; the message bytes into sha384_msg_buf; the 240 B verify struct at
 ; ecdsa_inputs_384 may leave the h slot zero (the wrapper overwrites it with
 ; the computed SHA-384 digest before tail-calling ecdsa_verify_384). Marker

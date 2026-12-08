@@ -22,8 +22,9 @@ Commodore 64 plus a RAM Expansion Unit (REU):
 - Jacobian-to-affine conversion for result export
 - Packaged ECDSA verify (`ecdsa_verify_256` / `ecdsa_verify_384`) with a
   big-endian wire-format ABI suitable for TLS-style callers
-- SHA-384 streaming hash (FIPS 180-4 §6.4) and a one-shot
-  `ecdsa_verify_with_message_384` hash-then-verify wrapper
+- A one-shot `ecdsa_verify_with_message_384` hash-then-verify wrapper. The
+  SHA-384 it calls is the sibling library
+  [c64-sha2](https://github.com/JC-000/c64-sha2)'s, linked separately (§5.4)
 
 Target platform: 6502 @ 1 MHz with a 1764 / 1750 / compatible REU.
 Exception: the `FP_ONCHIP_MUL` turbo-profile archives (§8.4.2) compute
@@ -50,15 +51,14 @@ counterpart with the same contract except the operand width.
 The library currently assumes the fixed load layout below. Relocating the data
 buffers requires re-placing the `LIB_NISTCURVES_*` data segments (declared
 across `src/data_shared.s`, `src/data_p256.s`, `src/data_p256_invref.s`,
-`src/data_p256_limlee.s`, `src/data_p384.s`, `src/data_p384_limlee.s`,
-`src/data_sha.s`) in the consumer's ld65 config; relocating the zero-page
+`src/data_p256_limlee.s`, `src/data_p384.s`, `src/data_p384_limlee.s`) in the consumer's ld65 config; relocating the zero-page
 slots can be done either by editing `src/zp_config.s` or, without modifying
 the library source, by pre-defining the ZP symbol in the consumer's build
 (every equate in `zp_config.s` is wrapped in `.ifndef NAME ... .endif`, so a
 host-supplied definition wins).
 
 The table below is **anchored to symbols**; the addresses shown are from the
-current `master` build (v0.7.0, PRG 37683 B) and drift as code size changes.
+v0.7.0 build (PRG 37683 B) and drift as code size changes.
 `build/labels.txt` is the authoritative address source for any given build —
 regenerate it with `make` and plan your memory map from the symbols there.
 
@@ -73,10 +73,10 @@ regenerate it with `make` and plan your memory map from the symbols there.
 | Lim-Lee anchors + working scalar (P-256) | `$8264`-`$84C5` | `ec_aff2g_256_x/y`, `ec_anchor1..8_x/y` (8 * 64 bytes, `ec_anchor1_x` `$82A4`), `cm_k` (32, `$84A4`), comb walker state (`data_p256_limlee.s`). |
 | P-384 field / point / ECDSA buffers | `$84C7`-`$8E32` | `mul_src2_buf_384`, `fp384_wide` (`$84FB`), `fp384_tmp1..4`, `fp384_r0`, `fp384_inv_*`, `ec384_p1/p2/p3`, `ec384_t1..6`, `ec384_jj_tmp`, `ec384_affine_x/y` (`ec384_affine_y` `$8ACB`), `ecdsa384_*`, `fp_rev_buf_384` (`data_p384.s`). |
 | Lim-Lee anchors + working scalar (P-384) | `$8E33`-`$9162` | `ec_anchor1..8_384_x/y` (8 * 96 bytes, `ec_anchor1_384_x` `$8E33`), `cm_k_384` (48, ends `$9162`) (`data_p384_limlee.s`). |
-| SHA-384 streaming state + buffers | `$9163`-`$9573` | `sha_state` (64, `$9163`) + `sha_w` (640) + `sha_abcdefgh` (64) + `sha_t` (16) + `sha_scratch` (64) + `sha_block_buf` (128) + `sha_block_len` (1) + `sha_total_len` (16) + `sha384_digest` (48) ≈ 1041 B (`data_sha.s`). K[80] round constants (640 B) live in RODATA inside `src/sha384.s`. |
+| c64-sha2 state | — | The standalone PRG also links c64-sha2's hash state (1058 B, `LIB_SHA2_SHA512_BSS`) between the P-384 anchors and the test buffers. No archive contains it. |
 | Test-harness staging buffers | `$9574`-`$9B66` | `ecdsa_inputs_*`, `ecdsa_result_*`, `sha384_msg_buf` (1024), `fp_tmp2..4` (`data_test.s`). Standalone PRG only — excluded from every consumer archive. |
 | Quarter-square multiply tables | `$9C00`-`$9FFF` (1 KB) | `sqtab_lo` / `sqtab_hi`. Built once by `sqtab_init`. Moved from `$7800` on 2026-05-17 to clear the linker-managed `mul_dma_*` page-aligned slots as code grew (see CLAUDE.md "Known issues"); base overridable via `LIB_SHARED_SQTAB_BASE` (§8.6.1). |
-| Zero-page | 8-27 bytes depending on archive, see `zp_config.s` | `LIB_NISTCURVES_ZP_USAGE_BYTES = 27` for the full archive (8-23 for the minimal archives — §8.4 has the complete per-archive table); every slot is `.ifndef`-guarded so a consumer pre-definition wins. |
+| Zero-page | 15-19 bytes depending on archive, see `zp_config.s` | `LIB_NISTCURVES_ZP_USAGE_BYTES = 19` for the full archive (15-17 for the minimal archives — §8.4 has the complete per-archive table); every slot is `.ifndef`-guarded so a consumer pre-definition wins. |
 | REU bank 0-1 | `$00_0000`-`$01_FFFF` | 128 KB full 8x8 -> 16 multiply table, built once by `reu_mul_init`. |
 | REU bank 2, offset `$0000`-`$3FFF` | 16 KB | P-256 Lim-Lee comb precompute (256 entries x 64 bytes, X + Y only). Wave 7a h=8. |
 | REU bank 2, offset `$4000`-`$9F9F` | 24 KB | P-384 Lim-Lee comb precompute (256 entries x 96 bytes). Wave 7a h=8. |
@@ -387,21 +387,26 @@ for issue #132); the verifiers cannot reach even that, since they pass
 as before, which is correct. The `ECDSA_NO_COMB` archive variants route `u1·G`
 through the variable-base ladder and never reach this path.
 
-### 5.4 Hash functions (`sha384.s`)
+### 5.4 Hash functions: c64-sha2
 
-| Name | Source | Inputs | Output | Notes |
-|---|---|---|---|---|
-| `sha384_init` | sha384 | — | resets `sha_state` to the SHA-384 IV; clears `sha_block_len`, `sha_total_len` | Must be called before the first `sha384_update` of a new stream and after every `sha384_final`. |
-| `sha384_update` | sha384 | `sha_src` (ZP, 2 B LE pointer), `sha_len` (ZP, 2 B LE byte count) | absorbs `sha_len` bytes from `sha_src`; may trigger zero or more 1024-bit compressions as the 128 B `sha_block_buf` fills | 16-bit `sha_len` caps a single call at 64 KB. May be called repeatedly to stream longer messages. |
-| `sha384_final` | sha384 | — | writes 48 BE bytes to `sha384_digest` | Pads per FIPS 180-4 §5.1.2 and runs the final compression(s). After this call, `sha384_init` must precede any further hashing. |
+This library contains no hash. SHA-384 moved to the sibling library
+[c64-sha2](https://github.com/JC-000/c64-sha2), whose `API.md` documents
+`sha384_init` / `sha384_update` / `sha384_final`, `sha384_digest` and the
+zero-page inputs `sha2_src` / `sha2_len`. Its names do not collide with any
+name here.
 
-Streaming pattern: `sha384_init` once, `sha384_update` one or more times
-(set `sha_src` and `sha_len` before each call), `sha384_final` once,
-then read 48 BE bytes from `sha384_digest`. The module is
-self-contained: it does not touch the REU, the multiply scratch, or any
-of the field/point ZP slots, but it is **not re-entrant** (per the
-library-wide contract in §4) and a single SHA stream cannot be
-interleaved with itself or with other library calls.
+You need it in two cases:
+
+- **You call `ecdsa_verify_with_message_384`.** Link one of its archives
+  beside ours (§8.4.1).
+- **You hash a transcript yourself** and pass the digest to
+  `ecdsa_verify_384` in the struct's `h` slot. Any SHA-384 will do.
+
+If you do neither, you need no SHA library.
+
+c64-sha2's zero-page slots default to `$80`-`$87`, which BASIC also uses. A
+program that returns to BASIC after hashing must restore them first; see that
+library's `API.md` §3.
 
 ### 5.5 ECDSA verify (`ecdsa256.s`, `ecdsa384.s`)
 
@@ -409,7 +414,7 @@ interleaved with itself or with other library calls.
 |---|---|---|---|---|
 | `ecdsa_verify_256` | ecdsa256 | A (lo) / X (hi) = pointer to 160 B BE struct `r(32) | s(32) | h(32) | Qx(32) | Qy(32)` | C=0 valid, C=1 invalid/malformed | Non-constant-time (public inputs). Validates r, s ∈ [1, n-1] AND the public key Q (issue #66): range check Qx, Qy ∈ [0, p-1] plus on-curve check Qy² ≡ Qx³ − 3·Qx + b (mod p); non-canonical (Qx or Qy ≥ p) or off-curve Q returns C=1 before any scalar mul. Internally byte-reverses to LE via `fp_reverse32`, then composes `ec_scalar_mul`, `ec_scalar_mul_var`, `ec_point_add`, `fp_mod_inv`, `fp_mod_mul_n`. |
 | `ecdsa_verify_384` | ecdsa384 | A (lo) / X (hi) = pointer to 240 B BE struct `r(48) | s(48) | h(48) | Qx(48) | Qy(48)` | C=0 valid, C=1 invalid/malformed | P-384 analogue using `fp_reverse48`. Same non-constant-time caveat; same full input validation incl. the Q range + on-curve gate (issue #66). |
-| `ecdsa_verify_with_message_384` | ecdsa384 | A (lo) / X (hi) = pointer to same 240 B BE struct (h slot is overwritten); `sha_src` / `sha_len` (ZP) point at the message | C=0 valid, C=1 invalid/malformed | One-shot wrapper: runs `sha384_init / sha384_update / sha384_final`, splices `sha384_digest` into struct[96..143], then tail-calls `ecdsa_verify_384`. |
+| `ecdsa_verify_with_message_384` | ecdsa384_msg | A (lo) / X (hi) = pointer to same 240 B BE struct (h slot is overwritten); c64-sha2's `sha2_src` / `sha2_len` (ZP) hold the message address and its length, 0-65535 | C=0 valid, C=1 invalid/malformed | Needs a c64-sha2 archive in the link (§8.4.1). One-shot wrapper: runs `sha384_init / sha384_update / sha384_final`, splices `sha384_digest` into struct[96..143], then tail-calls `ecdsa_verify_384`. |
 
 The verify ABI is big-endian throughout because that is the wire
 format for X.509 / ASN.1 signatures and the SHA-2 digest spec.
@@ -423,8 +428,7 @@ For TLS-style transcripts spanning multiple buffers, callers should
 drive `sha384_init / sha384_update (n times) / sha384_final` directly
 and then `jsr ecdsa_verify_384` with the digest already stored at
 struct[96..143]. No P-256 / SHA-384 wrapper is provided: TLS 1.3
-cipher-suite pairings are `secp256r1+SHA-256` and `secp384r1+SHA-384`,
-and only SHA-384 is implemented here.
+cipher-suite pairings are `secp256r1+SHA-256` and `secp384r1+SHA-384`.
 
 `fp_reverse32` and `fp_reverse48` are exported for callers who want to
 drive the LE primitives directly from BE wire-format inputs without
@@ -504,15 +508,18 @@ require the relevant `ec_precompute_*` to have been called at boot.
 
 ### 6.3 ECDSA verify with message: P-384 hash-then-verify wrapper
 
+Link a c64-sha2 archive beside this library's (§8.4.1).
+
+<!-- check-docs: external="sha2_src, sha2_len" -->
 ```asm
-        .importzp sha_src, sha_len
+        .importzp sha2_src, sha2_len    ; c64-sha2's slots
         .import ecdsa_verify_with_message_384
 
 ; message_len is a compile-time constant (your real message length, or
 ; computed by your build), NOT a RAM label like message_buf below --
 ; #<message_len / #>message_len only produce the right byte count if
 ; it's a constant. Taking the address of a label here instead would
-; silently load the wrong sha_len with no assemble-time error.
+; silently load the wrong sha2_len with no assemble-time error.
 message_len = 6
 
         ; Pre-pack r, s, Qx, Qy into a 240 B BE struct. The h slot is
@@ -525,15 +532,15 @@ message_buf:    .res 1024       ; or wherever the message lives
 .code
         ; ... pack r, s, Qx, Qy into verify_struct as 48 B BE each ...
 
-        ; Point sha_src / sha_len at the contiguous message bytes.
+        ; Point sha2_src / sha2_len at the contiguous message bytes.
         lda #<message_buf
-        sta sha_src
+        sta sha2_src
         lda #>message_buf
-        sta sha_src+1
+        sta sha2_src+1
         lda #<message_len       ; 16-bit byte count
-        sta sha_len
+        sta sha2_len
         lda #>message_len
-        sta sha_len+1
+        sta sha2_len+1
 
         ; Call the wrapper: A/X = struct pointer.
         lda #<verify_struct
@@ -569,9 +576,9 @@ and `jsr ecdsa_verify_384` directly.
   `src/data_*.s` modules) in the consumer's ld65 config and re-linking. The
   code / ZP layout is somewhat more flexible: code is position-independent
   within the PRG and ZP slots can be renamed via `src/zp_config.s`.
-- **Zero-page footprint ranges 8-27 bytes depending on archive**
-  (`LIB_NISTCURVES_ZP_USAGE_BYTES`; 8 for `lib-p384-sha384`, 15 for the two
-  `*-verify` archives, 23 for `lib-p384-curve`, 27 for the full archive —
+- **Zero-page footprint ranges 15-19 bytes depending on archive**
+  (`LIB_NISTCURVES_ZP_USAGE_BYTES`; 15 for the `*-verify` and
+  `lib-p384-curve` archives, 17 for `lib-p256-comb`, 19 for the full archive —
   see §8.4 for the complete per-archive table). See `src/zp_config.s` for
   the complete, editable list of slots. `proc_port` ($01, the 6510 CPU I/O
   port) is hardware-fixed but is **not** a library-claimed slot (issue
@@ -585,10 +592,9 @@ and `jsr ecdsa_verify_384` directly.
   use these routines for ECDH or ECDSA signing where the scalar is secret.
 - **Scalars must be zero-padded** to 32 bytes for P-256 and 48 bytes for P-384,
   big-endian.
-- **SHA-384 only.** No SHA-256, SHA-512, or other digest is implemented.
-  A P-256 / SHA-256 ECDSA verify struct can still be built by computing
-  the digest off-chip (or with a separate library) and passing it in the
-  `h` slot of `ecdsa_verify_256`; the `ecdsa_verify_with_message_*`
+- **No hash is included.** Compute the digest with c64-sha2 (SHA-256,
+  SHA-384, SHA-512) or any other implementation and pass it in the `h` slot
+  of `ecdsa_verify_256` / `ecdsa_verify_384`; the `ecdsa_verify_with_message_*`
   one-shot wrapper exists only for the P-384 / SHA-384 pairing.
 
 ## 8. Consumer integration
@@ -646,7 +652,7 @@ every archive on every run so it cannot drift from reality.
 
 Two things the header needs from you:
 
-- **Tell it which archive you linked.** Twelve archives ship, with
+- **Tell it which archive you linked.** Eleven archives ship, with
   different member sets, so define the matching switch (`-D
   LIB_P256_VERIFY_ONLY`, `-D FP_ONCHIP_MUL`, …) before including it.
   The full table is in the header's own preamble. Getting it wrong is
@@ -692,11 +698,8 @@ own memory map needs. The segments to define in the consumer's cfg:
 | `LIB_NISTCURVES_MUL_CODE`            | rw   | -                                   |
 | `LIB_NISTCURVES_P256_CODE`           | rw   | -                                   |
 | `LIB_NISTCURVES_P384_CODE`           | rw   | -                                   |
-| `LIB_NISTCURVES_SHA384_CODE`         | rw   | -                                   |
 | `LIB_NISTCURVES_P256_RODATA`         | ro   | -                                   |
 | `LIB_NISTCURVES_P384_RODATA`         | ro   | -                                   |
-| `LIB_NISTCURVES_SHA384_RODATA`       | ro   | -                                   |
-| `LIB_NISTCURVES_SHA384_TABLES`       | ro   | `align = $100` (rotr LUTs / K[80])  |
 | `LIB_NISTCURVES_TABLES`              | rw   | `align = $100` (`mul_dma_lo/hi`)    |
 | `LIB_NISTCURVES_BSS`                 | rw   | shared mul scratch                  |
 | `LIB_NISTCURVES_P256_BSS`            | rw   | P-256 field/point/ECDSA buffers     |
@@ -705,12 +708,15 @@ own memory map needs. The segments to define in the consumer's cfg:
 | `LIB_NISTCURVES_P384_BSS`            | bss  | `mul_src2_buf_384` (fp384 scratch)  |
 | `LIB_NISTCURVES_P384_DATA_BSS`       | rw   | P-384 field/point/ECDSA buffers     |
 | `LIB_NISTCURVES_P384_LIMLEE_BSS`     | rw   | P-384 Lim-Lee anchors + working k   |
-| `LIB_NISTCURVES_SHA384_BSS`          | rw   | SHA-384 stream state + digest       |
+
+If you link c64-sha2 for the message wrapper, add its four
+`LIB_SHA2_SHA512_*` segments too. `cfg/nistcurves-example.cfg` has them;
+c64-sha2's own `sha2-example.cfg` states what each one needs.
 
 Per-variant `_BSS` / `_LIMLEE_BSS` segments are declared `optional = yes`
 in `src/c64.cfg`, so consumers that pick a minimal archive (e.g.
 `lib-p256-verify`) will not see linker complaints about missing P-384
-or SHA-384 segments — they simply remain empty. The lone non-optional
+segments — they simply remain empty. The lone non-optional
 segments are the ones whose objects every archive ships (`LIB_NISTCURVES_BSS`,
 `LIB_NISTCURVES_TABLES`).
 
@@ -735,9 +741,9 @@ is authoritative per §2 — the symbol names are the stable anchors.
 |---|---|---|
 | C64 page $7B (`mul_dma_lo`) | $7B00–$7BFF | Do not use; page-aligned DMA target |
 | C64 page $7C (`mul_dma_hi`) | $7C00–$7CFF | Do not use |
-| C64 pages ~$7B–$97 | mul scratch, field / point / ECDSA buffers, Lim-Lee anchors, SHA state | See §2 for the full map |
+| C64 pages ~$7B–$97 | mul scratch, field / point / ECDSA buffers, Lim-Lee anchors | See §2 for the full map |
 | C64 pages $9C–$9F | Quarter-square multiply tables (`sqtab_lo/hi`) | Do not use |
-| C64 zero-page | 8-27 bytes depending on archive (`LIB_NISTCURVES_ZP_USAGE_BYTES`; see §8.4 for the full per-archive table); see `src/zp_config.s` | Edit `src/zp_config.s` to relocate if needed |
+| C64 zero-page | 15-19 bytes depending on archive (`LIB_NISTCURVES_ZP_USAGE_BYTES`; see §8.4 for the full per-archive table); see `src/zp_config.s` | Edit `src/zp_config.s` to relocate if needed |
 | REU bank 0 / bank 1 | Full 128 KB multiply table | Do not write; initialized by `reu_mul_init` (default profile only — the `FP_ONCHIP_MUL` archives, §8.4.2, never populate or read these banks) |
 | REU bank 2, $0000–$3FFF | P-256 Lim-Lee anchors (16 KB, 256 × 64) | Do not write |
 | REU bank 2, $4000–$9F9F | P-384 Lim-Lee anchors (24 KB, 256 × 96) | Do not write |
@@ -783,15 +789,14 @@ reach this library: it scopes to libraries with no released consumers.)
 |------------------------------|--------------------------------------|------------------------------------------------------------------------------------------|
 | `make lib`                   | `nistcurves.a`                       | Whole library minus the standalone test PRG driver. Default for whole-library consumers. |
 | `make lib-p256-verify`       | `nistcurves-p256-verify.a`           | P-256 ECDSA verify only (variable-base scalar mul). Excludes Lim-Lee fixed-base comb.    |
-| `make lib-p256-comb`         | `nistcurves-p256-comb.a`             | P-256 ECDSA verify with the comb-fast `u1·G` (issue #117): the verify set plus the Lim-Lee fixed-base comb, no P-384 / SHA-384. |
-| `make lib-p384-verify`       | `nistcurves-p384-verify.a`           | P-384 ECDSA verify only. Excludes Lim-Lee comb and the SHA-driving wrapper.              |
-| `make lib-p384-sha384`       | `nistcurves-p384-sha384.a`           | SHA-384 streaming hash only. Self-contained: no REU, no multiply tables.                 |
-| `make lib-p384-curve`        | `nistcurves-p384-curve.a`            | P-384 ECDSA verify + SHA-384 + `ecdsa_verify_with_message_384` one-shot wrapper.         |
+| `make lib-p256-comb`         | `nistcurves-p256-comb.a`             | P-256 ECDSA verify with the comb-fast `u1·G` (issue #117): the verify set plus the Lim-Lee fixed-base comb, no P-384. |
+| `make lib-p384-verify`       | `nistcurves-p384-verify.a`           | P-384 ECDSA verify only. Excludes Lim-Lee comb and the message wrapper.                  |
+| `make lib-p384-curve`        | `nistcurves-p384-curve.a`            | P-384 ECDSA verify + the `ecdsa_verify_with_message_384` one-shot wrapper (needs c64-sha2, §8.4.1). |
 | `make lib-onchip`            | `nistcurves-onchip.a`                | Full library, **turbo profile** (§8.4.2): on-chip multiply, no REU mul-table DMA.        |
 | `make lib-p256-verify-onchip`| `nistcurves-p256-verify-onchip.a`    | P-256 verify, turbo profile. No REU DMA at all (no mul table, no comb).                  |
 | `make lib-p256-comb-onchip`  | `nistcurves-p256-comb-onchip.a`      | P-256 comb verify, turbo profile: on-chip multiply, REU used for the comb anchor table only (bank 2). Fastest verify configuration at turbo (issue #117). |
 | `make lib-p384-verify-onchip`| `nistcurves-p384-verify-onchip.a`    | P-384 verify, turbo profile. No REU DMA at all.                                          |
-| `make lib-p384-curve-onchip` | `nistcurves-p384-curve-onchip.a`     | P-384 verify + SHA-384 + one-shot wrapper, turbo profile.                                |
+| `make lib-p384-curve-onchip` | `nistcurves-p384-curve-onchip.a`     | P-384 verify + one-shot wrapper (needs c64-sha2, §8.4.1), turbo profile.                 |
 
 Exclusion summary (per minimal archive):
 
@@ -800,14 +805,14 @@ Exclusion summary (per minimal archive):
   path in `mod256` is what production uses), `points256_comb`
   + `data_p256_limlee` (Lim-Lee anchors, `ec_scalar_mul`, and the comb
   scalar-walker state `ec_sc_byte`/`ec_sc_mask`), all P-384,
-  all SHA-384, the test-driver staging buffers (`ecdsa_inputs_*`,
+  the test-driver staging buffers (`ecdsa_inputs_*`,
   `sha384_msg_buf`, `fp_tmp2..4`). Its `LIB_NISTCURVES_P256_BSS`
   extent is 1312 B as of issue #54 (was 1573 B in v0.3.0).
 - `lib-p256-comb` / `lib-p256-comb-onchip` (issue #117) are the
   `lib-p256-verify[-onchip]` member set with the comb-fast `ecdsa256.o`
   in place of `ecdsa256_nocomb.o`, plus `points256_comb` +
   `data_p256_limlee`. Still excluded: `main`, `inv256` +
-  `data_p256_invref`, all P-384, all SHA-384, the test-driver staging
+  `data_p256_invref`, all P-384, the test-driver staging
   buffers. Boot obligation grows by `ec_precompute_256` (**~17 min at
   1 MHz** default profile / ~34 min onchip; scales with clock only in
   the onchip profile — §8.5, issue #121) and REU bank 2 gains the 16 KB
@@ -815,34 +820,27 @@ Exclusion summary (per minimal archive):
   in **both** profiles (the onchip arm still DMA-fetches comb anchors;
   it is the multiply table it does without).
 - `lib-p384-verify` excludes: `main`, all P-256, `points384_comb` +
-  `data_p384_limlee`, `ecdsa384_msg` (one-shot wrapper — consumers
-  driving streaming SHA themselves link this in via `lib-p384-curve`
-  instead), all SHA-384, the test-driver staging buffers.
-- `lib-p384-sha384` is the tightest archive: `sha384.o`, `data_sha.o`,
-  `zp_config_sha384.o`, `zp_aliases_sha384.o` (empty in this arm — the SHA
-  slot set has no bare alias; it is archived anyway so the
-  `zp_config*.o` ↔ `zp_aliases*.o` pairing stays mechanical),
-  `lib_version.o`, plus the two SHA-only manifest objects
-  `lib_manifest_sha384.o` / `precalc_manifest_sha384.o`. No `mul_8x8`,
-  no REU, no `constants.o` — SHA-384 has no shared scratch with the
-  field / point / ECDSA code paths. Because it carries no field layer at
-  all, its §5 manifest is built with `-D LIB_SHA384_ONLY`, one of six
-  variant gates that together make each archive's §5 manifest describe
-  that archive rather than the whole library (issue #88 was the first,
-  narrower fix, SHA-384 only; issue #90 extended it to the three
-  verify/curve gates; issue #117 added `LIB_P256_COMB_ONLY`):
+  `data_p384_limlee`, `ecdsa384_msg` (the one-shot wrapper; link
+  `lib-p384-curve` for it), the test-driver staging buffers.
+- `lib-p384-curve` = `lib-p384-verify` ⊕ `ecdsa384_msg.o`. Suitable for the
+  TLS 1.3 secp384r1+SHA-384 cipher-suite use case where the consumer wants
+  a single hash-then-verify entry point. It contains no hash: link c64-sha2
+  beside it.
+
+Each archive's §5 manifest describes that archive, not the whole library
+(issues #88 / #90 / #117). Its object is built with the archive's own variant
+switch:
 
   | Archive | `-D` switch(es) | `ZP_USAGE_BYTES` | `REU_BANKS_USED` | `SHARED_PRIMITIVES` | `SHARED_CONSUMES` | `RESIDENT_BYTES` | `COLD_BYTES` | precalc rows |
   |---|---|---:|---|---|---|---:|---:|---|
-  | `nistcurves.a` | (default) | 27 | `$07` | `$0007` | `$0007` | 27200 | 1840 | sqtab, reu_mul, lim_lee_comb_p256, lim_lee_comb_p384, sha384_k, sha384_rotr_lut (6) |
-  | `nistcurves-onchip.a` | `FP_ONCHIP_MUL` | 27 | `$04` | `$0005` | `$0005` | 27200 | 1650 | sqtab, lim_lee_comb_p256, lim_lee_comb_p384, sha384_k, sha384_rotr_lut (5) |
+  | `nistcurves.a` | (default) | 19 | `$07` | `$0007` | `$0007` | 18250 | 1840 | sqtab, reu_mul, lim_lee_comb_p256, lim_lee_comb_p384 (4) |
+  | `nistcurves-onchip.a` | `FP_ONCHIP_MUL` | 19 | `$04` | `$0005` | `$0005` | 18250 | 1650 | sqtab, lim_lee_comb_p256, lim_lee_comb_p384 (3) |
   | `nistcurves-p256-verify.a` | `LIB_P256_VERIFY_ONLY` | 15 | `$03` | `$0007` | `$0007` | 8800 | 430 | sqtab, reu_mul (2) |
   | `nistcurves-p256-verify-onchip.a` | `LIB_P256_VERIFY_ONLY` + `FP_ONCHIP_MUL` | 15 | `$00` | `$0005` | `$0005` | 8800 | 250 | sqtab (1) |
   | `nistcurves-p384-verify.a` | `LIB_P384_VERIFY_ONLY` | 15 | `$03` | `$0007` | `$0007` | 8450 | 430 | sqtab, reu_mul (2) |
   | `nistcurves-p384-verify-onchip.a` | `LIB_P384_VERIFY_ONLY` + `FP_ONCHIP_MUL` | 15 | `$00` | `$0005` | `$0005` | 8450 | 250 | sqtab (1) |
-  | `nistcurves-p384-curve.a` | `LIB_P384_CURVE_ONLY` | 23 | `$03` | `$0007` | `$0007` | 17550 | 430 | sqtab, reu_mul, sha384_k, sha384_rotr_lut (4) |
-  | `nistcurves-p384-curve-onchip.a` | `LIB_P384_CURVE_ONLY` + `FP_ONCHIP_MUL` | 23 | `$00` | `$0005` | `$0005` | 17550 | 250 | sqtab, sha384_k, sha384_rotr_lut (3) |
-  | `nistcurves-p384-sha384.a` | `LIB_SHA384_ONLY` | 8 | `$00` | `$0000` | `$0000` | 9216 | 0 | sha384_k, sha384_rotr_lut (2) |
+  | `nistcurves-p384-curve.a` | `LIB_P384_CURVE_ONLY` | 15 | `$03` | `$0007` | `$0007` | 8500 | 430 | sqtab, reu_mul (2) |
+  | `nistcurves-p384-curve-onchip.a` | `LIB_P384_CURVE_ONLY` + `FP_ONCHIP_MUL` | 15 | `$00` | `$0005` | `$0005` | 8500 | 250 | sqtab (1) |
   | `nistcurves-p256-comb.a` | `LIB_P256_COMB_ONLY` | 17 | `$07` | `$0007` | `$0007` | 9300 | 1050 | sqtab, reu_mul, lim_lee_comb_p256 (3) |
   | `nistcurves-p256-comb-onchip.a` | `LIB_P256_COMB_ONLY` + `FP_ONCHIP_MUL` | 17 | `$04` | `$0005` | `$0005` | 9300 | 870 | sqtab, lim_lee_comb_p256 (2) |
 
@@ -859,7 +857,7 @@ Exclusion summary (per minimal archive):
   headroom**. Add 1351 B BSS (`data_p256.o` 1312 + `data_shared.o` 39),
   512 B of DMA landing pages, and 1024 B of `sqtab` if no sibling library
   already owns it, and total RAM for that archive is 10938 B, or 11962 B
-  counting `sqtab` — not the 27200 the *whole-library* manifest reports.
+  counting `sqtab` — not the 18250 the *whole-library* manifest reports.
   Since v0.9.0 (issue #90) each archive links its own
   `lib_manifest_<variant>.o`, so read the row above for the archive you
   actually link rather than the default one.
@@ -870,13 +868,10 @@ Exclusion summary (per minimal archive):
   safe-direction rule, checked against the bytes rather than against a
   second copy of the same numbers. Until v0.13.0 the "manifest value pins"
   compared the manifest to a hard-coded table inside the checker, so both
-  sides were the table: **six of the twelve archives were understating
+  sides were the table: **six of the (then) twelve archives were understating
   their footprint** by 5 to 72 bytes when the measurement leg was first
   run, in the direction that lets a consumer's fit check pass while the
-  library overruns their region. All twelve now carry 1.0-4.4% headroom
-  (issue #161 widened the six sha384-bearing archives by 255 B each when
-  the pre-segment alignment charge left the measurand; it was 0.4-2.1%
-  while that charge was included).
+  library overruns their region. The eleven now carry 1.0-3.6% headroom.
   A segment the classification does not recognise fails the check rather
   than being silently omitted, so a new segment cannot escape the
   accounting.
@@ -911,39 +906,18 @@ Exclusion summary (per minimal archive):
   genuinely do ship `mul_8x8.o` (owns sqtab + ct_mul_8x8) and, in the DMA
   profile, `reu_mul_init.o` (owns reu_mul), so no change was needed there.
 
-  The zero-page claim narrows with the rest: `sha384.o` `.importzp`s
-  exactly four slots — `sha_src`, `sha_len`, `sha_w_ptr`, `sha_w_ptr2`,
-  8 bytes contiguous at `$04..$0b` — and no object in the archive
-  references any other, not even `proc_port` (SHA issues no REU DMA, so
-  it never banks ROM). `src/zp_config.s` narrows its `.exportzp` surface
-  to match under the same switch, so the equate and the archive's real
-  export set agree.
-
-  This matters more than the byte count suggests. Zero page is the
-  scarcest resource on a 6502: with BASIC and KERNAL live, genuinely
-  free ZP on a C64 runs to the low tens of bytes. An archive claiming 32
-  against a real need of 8 can push a consumer's collision check into
-  rejecting an integration that would have fit comfortably — the same
-  fail-closed shape as the `RESIDENT_BYTES` overstatement in issue #90.
-
-  Both mask values are `$0000` rather than absent: the equates are still
-  exported, declaring the §8.0 **non-consumer** state for all three
-  primitives. A consumer co-linking this archive with a sibling that
-  owns `sqtab` / `ct_mul_8x8` therefore passes both the disjointness and
-  coverage asserts. Before issue #88 the archive inherited the
-  default-profile `$0007/$0007` and failed the disjointness assert on
-  that entirely valid link, having claimed to own three primitives whose
-  bodies it does not contain.
-- `lib-p384-curve` = `lib-p384-verify` ⊕ SHA-384 objects ⊕
-  `ecdsa384_msg.o`. Suitable for the TLS 1.3 secp384r1+SHA-384
-  cipher-suite use case where the consumer wants a single
-  hash-then-verify entry point.
+  The zero-page claim narrows with the rest: `src/zp_config.s` exports only
+  the slots the archive's own objects import, so the equate and the archive's
+  real export set agree. This matters more than the byte count suggests. With
+  BASIC and KERNAL live, genuinely free ZP on a C64 runs to the low tens of
+  bytes, and a claim above the real need can push a consumer's collision
+  check into rejecting an integration that would have fit.
 
 **Note:** the verify / curve archives — both the default-profile ones
 and their `*-onchip` counterparts — ship the `-D ECDSA_NO_COMB`
-variants of the packaged verifiers (issue #61), so `ecdsa_verify_256` /
-`ecdsa_verify_384` / `ecdsa_verify_with_message_384` all link standalone
-— `u1·G` runs on the variable-base ladder instead of the excluded comb.
+variants of the packaged verifiers (issue #61), so `ecdsa_verify_256` and
+`ecdsa_verify_384` link standalone, and `ecdsa_verify_with_message_384`
+needs only c64-sha2 — `u1·G` runs on the variable-base ladder instead of the excluded comb.
 See §8.4.1 for the contract and the performance trade-off.
 
 **Note (issue #81):** every default-profile REU-consuming archive
@@ -952,7 +926,7 @@ SPEC §8.2 provider object `reu_mul_init.o` (`reu_mul_init` /
 `reu_mul_tables_init`, moved out of the never-archived `main.s`), so
 the mandatory §3 boot call `jsr reu_mul_init` links from the archive
 alone and the §8.0 ownership bit `$0002` the manifest claims is backed
-by a shipped provider. `lib-p384-sha384` (no REU at all) and the
+by a shipped provider. The
 `*-onchip` archives (§8.4.2 — the profile never builds or reads the
 REU multiply table) deliberately do not contain it. `make
 check-archives` pins both directions.
@@ -968,9 +942,31 @@ pre-split layout (e.g. `tools/integration/build_nistcurves_p256.sh` in
 
 ### 8.4.1 Packaged verifiers: comb vs no-comb variants
 
-**Contract (issues #60/#61/#63):** every archive is link-complete —
-each documented entry point links from its archive alone, with no
-external symbol requirements. `make check-archives` pins this.
+**Contract (issues #60/#61/#63):** every documented entry point links from
+its archive alone, with one exception. `make check-archives` pins this.
+
+**The exception: `ecdsa_verify_with_message_384` needs c64-sha2.** Its object,
+`ecdsa384_msg.o`, leaves exactly six names for that library to resolve:
+`sha384_init`, `sha384_update`, `sha384_final`, `sha384_digest`, and the
+zero-page slots `sha2_src` and `sha2_len`. It ships in `nistcurves.a`,
+`nistcurves-onchip.a`, `nistcurves-app-owned.a`, `nistcurves-p384-curve.a` and
+`nistcurves-p384-curve-onchip.a`. Link one c64-sha2 archive after ours:
+
+| c64-sha2 archive | Built by (in c64-sha2) | Contents |
+|---|---|---|
+| `sha2-sha512.a` | `make lib-sha512` | SHA-384/512, fast profile. The one this library's test PRG links |
+| `sha2-sha512-compact.a` | `make lib-sha512-compact` | SHA-384/512 without the 3 KB of rotate tables; smaller and slower |
+| `sha2.a` | `make lib` | SHA-256 as well, fast profile |
+
+```sh
+ld65 -o consumer.prg -C consumer.cfg consumer.o nistcurves-p384-curve.a sha2-sha512.a
+```
+
+No archive here bundles those objects, so a program that also uses c64-sha2
+directly gets one copy. `ld65` pulls `ecdsa384_msg.o` only if you reference the
+wrapper, so a consumer that does not reference it links no SHA library at all.
+`make check-archives` links all fifteen archive pairs, and `ecdsa_verify_384`
+without c64-sha2.
 
 The packaged verifiers come in **two build variants** of the same
 sources (`src/ecdsa256.s` / `src/ecdsa384.s`), differing only in how
@@ -1004,7 +1000,7 @@ infinity edge (both paths return the all-zero Jacobian encoding).
   **not** restore comb speed — the archive's `ecdsa*_nocomb.o` has the
   variable-base path baked in. Comb-speed packaged P-256 verify means
   linking `nistcurves-p256-comb.a` / `nistcurves-p256-comb-onchip.a`
-  (issue #117 — the minimal comb-fast set, no P-384/SHA members) or
+  (issue #117 — the minimal comb-fast set, no P-384 members) or
   `nistcurves.a` / `nistcurves-onchip.a` (whole library). For P-384
   there is no minimal comb archive yet; comb-speed P-384 verify means
   the full archive (or composing your own object set from
@@ -1185,7 +1181,7 @@ landed in v0.3.0 per c64-lib-contract SPEC §1):
 .import LIB_NISTCURVES_VERSION_PATCH, LIB_NISTCURVES_ABI_VERSION
 
 .assert (LIB_NISTCURVES_VERSION_MAJOR > 0) .or (LIB_NISTCURVES_VERSION_MINOR >= 16), lderror, "c64-nist-curves v0.16 or newer is required"
-.assert LIB_NISTCURVES_ABI_VERSION = 5, lderror, "c64-nist-curves ABI v5 expected; rebuild consumer"
+.assert LIB_NISTCURVES_ABI_VERSION = 6, lderror, "c64-nist-curves ABI v6 expected; rebuild consumer"
 ```
 
 The floor shown is v0.16, the first release at ABI 5 (it removed the bare
@@ -1581,9 +1577,9 @@ the equates above, every archive ships the SPEC §8.0 precalculated-table
 enumeration — one `LIB_PRECALC_TABLE` macro invocation (macro defined in
 `src/precalc_table.inc`, copied verbatim from c64-lib-contract) per
 table of ≥ 256 B that is REU-resident, hot-loop-read, or page-aligned.
-Default-profile archives enumerate five tables: `sqtab` (1 KB RAM),
-`reu_mul` (128 KB REU), `lim_lee_comb_p256` (16 KB REU),
-`lim_lee_comb_p384` (24 KB REU), `sha384_k` (640 B RODATA). The
+The full default-profile archive enumerates four tables: `sqtab` (1 KB RAM),
+`reu_mul` (128 KB REU), `lim_lee_comb_p256` (16 KB REU) and
+`lim_lee_comb_p384` (24 KB REU). The
 `FP_ONCHIP_MUL` archives ship `precalc_manifest_onchip.o`, which gates
 out the `reu_mul` row (the profile never builds that table — no
 `*_PRECALC_reu_mul_*` exports at all; issue #78); see the Profiles
@@ -1637,18 +1633,10 @@ measure what is placed *inside* each segment. They deliberately do **not**
 include alignment padding that falls *between or before* segments: that pad
 is `(-previous_end) mod alignment`, fixed by where the consumer places the
 segments and in what order, so it is a consumer property the archive cannot
-know. One footprint segment is page-aligned —
-`LIB_NISTCURVES_SHA384_TABLES` (`align = $100`, the rotate LUTs) — so for
-the six archives containing `sha384.o` a consumer reserving one contiguous
-region can pay **up to 255 B more** than `RESIDENT + COLD`.
-
-So the assert below is **necessary but not sufficient** for those six: it
-bounds the library's own bytes, not the consumer's placement of them. Either
-leave ≥ 256 B of headroom in the region, or place the aligned segment first
-in the region and assert against the extents your own link map reports —
-those extents exist only in that map, which is why the equates cannot carry
-them. This library's own margins are 399–851 B for the six, which is why no
-in-tree configuration is affected today.
+know. No code or rodata segment here is page-aligned, so the pad is not an
+issue for these figures. (`LIB_NISTCURVES_TABLES` is, but it holds RW buffers
+the figures exclude, and c64-sha2's `LIB_SHA2_SHA512_TABLES` is, in the fast
+profile: budget for that one with c64-sha2's own equates.)
 
 Until issue #161 this section claimed `declared ≤ budget` implies
 `actual ≤ budget`. That held only while `check-archives` charged a
@@ -1705,7 +1693,7 @@ and consult `CHANGELOG.md` for the per-release notes before bumping.
 - `src/zp_config.s` — editable zero-page allocation.
 - `src/data_shared.s`, `src/data_p256.s`, `src/data_p256_invref.s`,
   `src/data_p256_limlee.s`, `src/data_p384.s`, `src/data_p384_limlee.s`,
-  `src/data_sha.s`, `src/data_test.s` — data-segment layout, including all
+  `src/data_test.s` — data-segment layout, including all
   shared scratch buffers (split from the former monolithic `data.s`).
 - `docs/precalc-tables.md` — SPEC §8.0 precalculated-table enumeration
   (doc twin of `src/precalc_manifest.s`).

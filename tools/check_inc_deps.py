@@ -34,7 +34,7 @@ non-empty (an empty population passes every "for all" vacuously):
 * includes -- every `.include "x"` directive in `src/*.s`, followed
   transitively through any header that itself includes another.
 * objects  -- every object the Makefile builds for its public targets
-  (`all`, the three variant PRGs, all twelve `lib*` archives) plus every
+  (`all`, the three variant PRGs, all eleven `lib*` archives) plus every
   `$(BUILD_DIR)/<name>.o` named anywhere in the Makefile, mapped to its
   source by reading the ca65 command line `make -n -B` prints for it.
 
@@ -98,7 +98,7 @@ Legs
 5h. artifact-flip -- with the PRG future-dated (a same-second reassembly),
                    a knob still flips the PRG and reverting restores it
                    (issue #144).
-5d. q-paths     -- `make -q` on all 12 archives and 4 PRGs: 0 with
+5d. q-paths     -- `make -q` on all 11 archives and 4 PRGs: 0 with
                    unchanged knobs, 1 with changed knobs.
 6. real-run     -- a real `make lib` with changed knobs reassembles and
                    records the new knobs.
@@ -126,7 +126,7 @@ MAKE_PROG = "make"  # the make under test: --make, passed $(MAKE) by the Makefil
 PUBLIC_TARGETS = [
     "all", "nocomb-prg", "onchip-prg", "onchip-nocomb-prg",
     "lib", "lib-app-owned", "lib-p256-verify", "lib-p384-verify",
-    "lib-p384-sha384", "lib-p384-curve", "lib-onchip",
+    "lib-p384-curve", "lib-onchip",
     "lib-p256-verify-onchip", "lib-p384-verify-onchip",
     "lib-p384-curve-onchip", "lib-p256-comb", "lib-p256-comb-onchip",
 ]
@@ -280,6 +280,13 @@ def main() -> int:
         shutil.copy2(mk, work / "Makefile")
         shutil.copytree(REPO / SRC, work / SRC)
         shutil.copytree(REPO / "cfg", work / "cfg")
+        # The four PRGs link c64-sha2, built from this submodule.
+        if not (REPO / "libs" / "sha2" / "Makefile").is_file():
+            fail("sha2", "libs/sha2 is not checked out, so the PRG targets cannot "
+                 "be built and NOTHING was examined; run `git submodule update --init`")
+            return report()
+        shutil.copytree(REPO / "libs" / "sha2", work / "libs" / "sha2",
+                        ignore=shutil.ignore_patterns(".git", "build", "__pycache__"))
         return run(work, spell)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -736,9 +743,9 @@ def run(work: Path, spell: tuple[str, str]) -> int:
         fail("force-coverage", f"full build failed: {full.stderr.strip()[-300:]}")
     targets = sorted(need_all) + [str(a.relative_to(work)) for a in sorted(
         (bdir / "lib").glob("*.a"))] + [str(p.relative_to(work)) for p in sorted(bdir.glob("*.prg"))]
-    if len([t for t in targets if t.endswith(".a")]) != 12 or \
+    if len([t for t in targets if t.endswith(".a")]) != 11 or \
             len([t for t in targets if t.endswith(".prg")]) != 4:
-        fail("force-coverage", f"expected 12 archives + 4 PRGs present, found "
+        fail("force-coverage", f"expected 11 archives + 4 PRGs present, found "
              f"{[t for t in targets if not t.endswith('.o')]}")
     unforced = [t for t in targets
                 if not any(ln.startswith(wipe) for ln in
@@ -861,8 +868,8 @@ def run(work: Path, spell: tuple[str, str]) -> int:
     arts = sorted((bdir / "lib").glob("*.a")) + sorted(bdir.glob("*.prg"))
     n_a = sum(1 for a in arts if a.suffix == ".a")
     n_p = sum(1 for a in arts if a.suffix == ".prg")
-    if n_a != 12 or n_p != 4:
-        fail("q-paths", f"expected 12 archives + 4 PRGs, found {n_a} + {n_p}")
+    if n_a != 11 or n_p != 4:
+        fail("q-paths", f"expected 11 archives + 4 PRGs, found {n_a} + {n_p}")
     q_bad = 0
     for a in arts:
         rel = str(a.relative_to(work))
