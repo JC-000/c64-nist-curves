@@ -2084,7 +2084,7 @@ HEADER_ARCHIVE_SWITCHES = {
 
 HEADER_BARE_SYMS = [
     "LIB_NISTCURVES_ABI_VERSION",                # src/lib_version.s:71
-    "LIB_NISTCURVES_SHARED_REU_MUL_BANK",        # src/reu_config.s:205
+    "LIB_NISTCURVES_SHARED_REU_MUL_BANK",        # src/reu_config.s
     "LIB_NISTCURVES_SHARED_SQTAB_BASE",          # src/mul_8x8.s (v0.16.0)
     "LIB_NISTCURVES_PRECALC_sqtab_SIZE",         # src/precalc_table.inc:86
     "LIB_NISTCURVES_SHA384_UPDATE_MAX",          # src/lib_manifest.s (a fact,

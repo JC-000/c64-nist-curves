@@ -39,7 +39,7 @@
 ;
 ; Expiry of the bounded spin has no error channel in the primitive (the
 ; clause: SHOULD surface like a missing REU at init). We set the sticky
-; byte `nistcurves_reu_dma_timeout` (src/data_shared.s) to 1 and proceed;
+; byte `nistcurves_reu_dma_timeout` (src/data_reu_wait.s) to 1 and proceed;
 ; a consumer that wants fail-closed behaviour tests it after init.
 ; =============================================================================
 

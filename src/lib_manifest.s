@@ -47,13 +47,12 @@
 ;
 ; Three contiguous banks claimed at the default layout: $01 | $02 | $04 = $07.
 ;
-; Hard-coded here rather than derived as `(1 << BANK_MUL) | (1 << (BANK_MUL+1))
-; | (1 << BANK_COMB)` because ca65 cannot evaluate arithmetic expressions
-; over `.import`-ed symbols at assembly time -- imports are unresolved until
-; link. A consumer that overrides LIB_NISTCURVES_REU_BANK_MUL or _COMB via
-; `ca65 -D` MUST also override LIB_NISTCURVES_REU_BANKS_USED to keep the
-; bitmask consistent. The standalone library build uses the default layout;
-; the override path is exercised by consumer cfgs.
+; Through v0.12.0 this mask was a hard-coded literal (ca65 cannot do arithmetic
+; over `.import`-ed symbols), and a consumer relocating a bank had to override
+; it by hand. Since v0.13.0 it is COMPUTED below from the reu_banks.inc
+; equates the code itself reads, so a single `-D` on
+; LIB_NISTCURVES_REU_BANK_MUL or _COMB moves the code and the mask together;
+; do not override the mask alongside it.
 ; -----------------------------------------------------------------------------
 ; FP_ONCHIP_MUL (issue #69 turbo profile): the field layer computes multiply
 ; rows on-chip via ct_mul_8x8 and never DMA-fetches from the mul-table

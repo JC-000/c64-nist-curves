@@ -372,7 +372,9 @@ python3 tools/bench_sha384.py        # SHA-384 per-block compress cost (VICE 1 M
 python3 tools/bench_reu_mult.py      # REU multiply-table cost decomposition (row-fetch DMA vs mul_8x8 vs fp_mul; VICE, ~4 min; not CI-gating)
 make check-archives                  # archive linkability contract ratchet (no VICE; pins API.md §8.4.1)
 make check-docs                      # assemble the copy-pasteable snippets in API.md / README.md /
-                                     #   CLAUDE.md and resolve their imports against real exports
+                                     #   CLAUDE.md and resolve their imports against real exports,
+                                     #   and fail on any line-number citation in the files `make lib`
+                                     #   ships (build/lib: cite by file + label; issue #192)
                                      #   (no VICE; opt-in, never a prerequisite of `all`)
 make check-release-state             # VERSION / CHANGELOG / release notes / equates agree with the
                                      #   tag namespace, and tools/abi_baseline.json reflects the newest
