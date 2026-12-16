@@ -14,6 +14,20 @@ contract).
 
 ### Documentation
 
+- **README: ECDSA bench table for v0.17.0 on an Ultimate 64-II** (firmware
+  3.15a development build, C64 core 1.51, 2026-12-15) at 16, 48 and 64 MHz.
+  `ecdsa_verify_256` 38.0 / 28.4 / 25.9 s, `ecdsa_verify_384` 97.5 / 68.8 /
+  61.6 s. The same run on core 1.50 a day earlier read within 0.07 s on every
+  row.
+- **REU settle probe re-run, still no bracket** (`tools/test_reu_mul_u64.py`,
+  2026-12-14 on C64 core 1.50 and 2026-12-15 on core 1.51, firmware 3.15a
+  development build). Ultimate 64-II at 64, 48 and 16 MHz: all 31 cells
+  passed, including the +4 cy arbiter at 64 MHz (0/100). Ultimate 64 Elite at
+  48 and 16 MHz: all 21 cells passed. The smallest settle tried, 12 cy, was
+  clean at every speed. No cell failed on either device or core, so the probe
+  has not shown a floor: **64 MHz ran clean but remains unbracketed**, and the
+  default settle is unchanged. No code change.
+
 - **Corrected: when a leftover v0.16.0 `nistcurves-p384-sha384.a` is refused.**
   v0.17.0 said any position ahead of c64-sha2 fails the link. Only the position
   between this library's archive and c64-sha2 does, and only in a program that

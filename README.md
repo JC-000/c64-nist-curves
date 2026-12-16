@@ -311,14 +311,36 @@ Tripling the clock from 16 to 48 MHz cuts a verify by only 31% (P-256) /
 different source states (`788adc3` vs `d24cee0`), and the per-row DMA stall
 differs by generation (issue #83).
 
+**Ultimate 64-II, firmware 3.15a (a development build), C64 core 1.51**,
+measured 2026-12-15 at v0.17.0 (master `99e5b1c`) with
+`tools/bench_ecdsa_u64.py` at 16, 48 and 64 MHz. "wall" is again the tool's
+host-side `[wall]` reading of each call:
+
+| Primitive                 | 16 MHz cyc   | 16 MHz wall | 48 MHz cyc   | 48 MHz wall | 64 MHz cyc   | 64 MHz wall |
+|---------------------------|-------------:|------------:|-------------:|------------:|-------------:|------------:|
+| ec_scalar_mul_var         |   33,442,290 |      33.2 s |   24,953,880 |      24.7 s |   22,618,715 |      22.1 s |
+| ec_scalar_mul_var_384     |   85,378,405 |      83.8 s |   60,185,895 |      58.9 s |   54,151,965 |      53.2 s |
+| ecdsa_verify_256          |   38,419,430 |      38.0 s |   28,584,465 |      28.4 s |   25,925,445 |      25.9 s |
+| ecdsa_verify_384          |   99,389,395 |      97.5 s |   69,935,635 |      68.8 s |   62,861,960 |      61.6 s |
+| ecdsa_verify_with_msg_384 |   99,423,485 |      97.5 s |   69,935,635 |      68.5 s |   62,896,050 |      61.6 s |
+
+Going from 16 to 64 MHz cuts a verify by 33% (P-256) / 37% (P-384), and
+from 48 to 64 MHz by about 10%. The same bench on the same device one day
+earlier, on C64 core 1.50, read within 0.07 s of these jiffy-clock times on
+every row, so the core update did not move ECDSA timing. In this table the
+`ecdsa_verify_with_msg_384` row hashes with c64-sha2 v0.1.1 (fast SHA-512
+archive); it reads 2 jiffies above `ecdsa_verify_384` at 16 and 64 MHz and
+0 at 48 MHz. One run per speed, one call per primitive.
+
 The `ecdsa_verify_with_msg_384` row exercises the one-shot
 `ecdsa_verify_with_message_384` wrapper (SHA-384 of the message + ECDSA
 verify). Message = RFC 6979 A.3.1 "sample" (6 bytes). The within-run
 Δ vs `ecdsa_verify_384` is **+1 jiffy at 16 MHz / 0 jiffies at 48 MHz**
 — the SHA-384 cost on a 6-byte message is below jiffy quantization
-(<17,045 cyc 1-MHz-equivalent) at U64E turbo. These rows were measured
-with the SHA-384 this library carried before it moved to c64-sha2; that
-library's README has the per-block cost of the current code.
+(<17,045 cyc 1-MHz-equivalent) at U64E turbo. The rows in the first two
+tables were measured with the SHA-384 this library carried before it moved
+to c64-sha2; that library's README has the per-block cost of the current
+code.
 
 **Measured vs predicted savings — PR #26 + PR #34 retrospective.**
 Both PRs predicted ~800 kcy P-256 / ~1.7 Mcy P-384 ECDSA verify
