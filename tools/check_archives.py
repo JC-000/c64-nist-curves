@@ -855,15 +855,17 @@ def measured_code_rodata(mods):
 # so a RESIDENT/COLD split error passed both.
 COLD_WHOLE_MEMBERS = ("mul_8x8", "mul_8x8_appowned", "reu_mul_init", "inv256")
 COLD_LABEL_SPANS = {
-    # onchip: everything ahead of the runtime row generator is boot/diag only.
-    "mul_8x8_onchip": ("sqtab_init", "og_common"),
+    # onchip: only sqtab_init is boot-only. The §8.3 cells and body behind it
+    # (poly_prod_lo onwards) run on every row: og_common jsr's ct_mul_8x8.
+    "mul_8x8_onchip": ("sqtab_init", "poly_prod_lo"),
     "points256_comb": ("ec_precompute_256", "ec_scalar_mul"),
     "points384_comb": ("ec_precompute_384", "ec_scalar_mul_384"),
 }
 
 
-def member_link_labels(mods):
-    """name -> address for every label in the archive's members, linked whole.
+def link_members(mods):
+    """(labels, image bytes, {member: [(start, end) of its footprint chunks]})
+    for the archive's members, linked whole with CONSUMER_CFG.
 
     Externals no member defines (c64-sha2's, or the app-owned deferrals) are
     stubbed. Raises on any toolchain failure: no labels means no measurement.
@@ -895,30 +897,99 @@ def member_link_labels(mods):
         if rc:
             raise RuntimeError(f"cold-set stub does not assemble: {out.strip()}")
         rc, out = sh(["ld65", "-C", str(td / "cfg"), "-Ln", str(td / "l.txt"),
+                      "-m", str(td / "map"),
                       "-o", str(td / "o.prg"), str(td / "s.o"),
                       *map(str, objs)])
         if rc:
             raise RuntimeError(f"cold-set link failed: {out.strip()}")
-        return {n: int(a, 16) for a, n in re.findall(
+        labels = {n: int(a, 16) for a, n in re.findall(
             r"^al ([0-9A-Fa-f]+) \.(\S+)$", (td / "l.txt").read_text(), re.M)}
+        maptext = (td / "map").read_text()
+        image = (td / "o.prg").read_bytes()
+    try:
+        modlist = maptext.split("Modules list:", 1)[1].split("Segment list:", 1)[0]
+        seglist = maptext.split("Segment list:", 1)[1].split("Exports list", 1)[0]
+    except IndexError:
+        raise RuntimeError("cold-set link map is unreadable")
+    segstart = {n: int(a, 16) for n, a in re.findall(
+        r"^(\w+)\s+([0-9A-F]{6})\s+[0-9A-F]{6}\s+[0-9A-F]{6}", seglist, re.M)}
+    chunks, cur = {}, None
+    for line in modlist.splitlines():
+        head = re.match(r"(\S.*)\.o:\s*$", line)
+        if head:
+            cur = Path(head.group(1)).name
+            continue
+        c = re.match(r"\s+(\w+)\s+Offs=([0-9A-F]+)\s+Size=([0-9A-F]+)", line)
+        if c and cur and c.group(1) in FOOTPRINT_SEGMENTS and int(c.group(3), 16):
+            start = segstart[c.group(1)] + int(c.group(2), 16)
+            chunks.setdefault(cur, []).append((start, start + int(c.group(3), 16)))
+    return labels, image, chunks
 
 
 def measured_cold(mods):
-    """Bytes of the archive's cold set: whole members plus label spans."""
-    total, labels = 0, None
+    """(bytes, intrusions) of the archive's cold set: whole members plus label
+    spans. `intrusions` lists every way resident code reaches into that set,
+    which would mean those bytes are not cold at all (ct_mul_8x8 inside the
+    onchip span, jsr'd by og_common on every row, left RESIDENT 63 B loose):
+
+      - a jsr/jmp opcode in resident code whose target is a label in a cold
+        range (catches the intra-member call). A byte scan, not a
+        disassembly, so it fails closed on data that happens to read so;
+      - a resident member importing a symbol a cold range of another member
+        defines.
+    """
+    labels, image, chunks = link_members(mods)
+    base = 0x0801                       # CONSUMER_CFG's MAIN start
+    total, cold = 0, []                 # cold: [(start, end, member)]
     for m in mods:
         if m in COLD_WHOLE_MEMBERS:
             total += measured_code_rodata([m])[0]
+            cold.extend((a, b, m) for a, b in chunks.get(m, []))
         elif m in COLD_LABEL_SPANS:
-            start, end = COLD_LABEL_SPANS[m]
-            if labels is None:
-                labels = member_link_labels(mods)
-            if start not in labels or end not in labels or labels[end] <= labels[start]:
+            first, last = COLD_LABEL_SPANS[m]
+            if first not in labels or last not in labels or labels[last] <= labels[first]:
                 raise RuntimeError(
-                    f"cold span {start}..{end} in {m}.o is unreadable "
-                    f"({labels.get(start)}..{labels.get(end)})")
-            total += labels[end] - labels[start]
-    return total
+                    f"cold span {first}..{last} in {m}.o is unreadable "
+                    f"({labels.get(first)}..{labels.get(last)})")
+            total += labels[last] - labels[first]
+            cold.append((labels[first], labels[last], m))
+
+    def cold_at(addr):
+        return next((m for a, b, m in cold if a <= addr < b), None)
+
+    names = {}
+    for n, a in sorted(labels.items()):
+        names.setdefault(a, n)
+    intrusions, scanned = [], 0
+    for m in mods:
+        for a, b in chunks.get(m, []):
+            for addr in range(a, b - 2):
+                if cold_at(addr):
+                    continue
+                scanned += 1
+                op = image[addr - base]
+                if op not in (0x20, 0x4C):
+                    continue
+                target = image[addr - base + 1] | image[addr - base + 2] << 8
+                # a real transfer lands on a label; an operand byte that
+                # merely reads as $20/$4C mostly does not
+                if cold_at(target) and target in names:
+                    intrusions.append(
+                        f"{m}.o ${addr:04X} {'jsr' if op == 0x20 else 'jmp'} "
+                        f"{names[target]} (cold, in "
+                        f"{cold_at(target)}.o)")
+    if not scanned:
+        raise RuntimeError("cold-set reach scan examined no resident code")
+    exported = {m: od65_names(BUILD / (m + ".o"), "--dump-exports")
+                for m in {c[2] for c in cold}}
+    for m in mods:
+        if m in COLD_WHOLE_MEMBERS:
+            continue
+        for n in sorted(od65_names(BUILD / (m + ".o"), "--dump-imports")):
+            for owner, syms in sorted(exported.items()):
+                if owner != m and n in syms and cold_at(labels.get(n, -1)):
+                    intrusions.append(f"{m}.o imports {n} (cold, in {owner}.o)")
+    return total, intrusions
 
 
 def _makefile_text_and_expand():
@@ -1228,12 +1299,13 @@ def cfg_bss_before_emitting(path):
     """(segments parsed into MAIN, [(bss segment, emitting one after it)]).
 
     Entries are split on `;`, as ld65 reads them, so an attribute on a second
-    line or written `load=MAIN` is still seen. Returns (None, []) when the
-    SEGMENTS block cannot be parsed.
+    line or written `load=MAIN` is still seen, and keywords match in any case,
+    as ld65 reads them. Returns (None, []) when the SEGMENTS block cannot be
+    parsed.
     """
     text = _src_text(path)
     text = "\n".join(ln.split("#", 1)[0] for ln in text.splitlines())
-    m = re.search(r"^SEGMENTS\s*\{(.*?)\}", text, re.S | re.M)
+    m = re.search(r"^SEGMENTS\s*\{(.*?)\}", text, re.S | re.M | re.I)
     if not m:
         return None, []
     examined = 0
@@ -1244,10 +1316,10 @@ def cfg_bss_before_emitting(path):
         if not d:
             continue
         name, attrs = d.group(1), d.group(2)
-        if not re.search(r"\bload\s*=\s*MAIN\b", attrs):
+        if not re.search(r"\bload\s*=\s*MAIN\b", attrs, re.I):
             continue
         examined += 1
-        if re.search(r"\btype\s*=\s*bss\b", attrs):
+        if re.search(r"\btype\s*=\s*bss\b", attrs, re.I):
             seen_bss.append(name)
         elif seen_bss:
             # this segment emits bytes and sits after a bss one
@@ -2466,12 +2538,16 @@ def packaging_check(failures, archives):
     except RuntimeError as e:
         pkg = []
         failures.append(f"packaging: {e}")
-    libdir_rel = os.path.relpath(LIBDIR, REPO)
+    # Compare normalised absolute paths, not string prefixes: an entry is
+    # spelled however BUILD_DIR was (absolute, `./bd`, a trailing slash).
+    libdir = os.path.normpath(LIBDIR)
+    libdir_rel = os.path.relpath(libdir, REPO)
+    placed = {p: os.path.normpath(os.path.join(REPO, p)) for p in pkg}
+    outside = [p for p in pkg if not placed[p].startswith(libdir + os.sep)]
     shipped = sorted(set(archives) | {
-        p[len(libdir_rel) + 1:] if p.startswith(libdir_rel + "/") else p for p in pkg})
+        p if p in outside else os.path.relpath(placed[p], libdir) for p in pkg})
     note_examined(len(shipped), "shipped file")
     foreign = [p for p in shipped if not Path(p).name.startswith("nistcurves")]
-    outside = [p for p in pkg if not p.startswith(libdir_rel + "/")]
     naming_ok = True
     if not pkg or not archives:
         failures.append(f"packaging: the Makefile declares {len(archives)} "
@@ -6055,8 +6131,10 @@ def archive_contract_check(failures, archives, name):
     # (a3b) §8.4 precalc VALUES. Presence alone passed a 24 KB comb table
     # advertised as 16 KB, which lets a neighbour's REU data overlap it.
     doc = precalc_doc_values()
-    wrong = []
-    for sym in sorted(MUST_EXPORT.get(name, set())):
+    wrong, compared = [], 0
+    # population = what the archive really exports, not MUST_EXPORT: app-owned
+    # pins no precalc name there yet ships all four rows.
+    for sym in sorted(exports):
         pm = re.fullmatch(
             r"LIB(?:_NISTCURVES)?_PRECALC_(\w+)_(SIZE|REGION|SHARED)", sym)
         if not pm:
@@ -6064,9 +6142,13 @@ def archive_contract_check(failures, archives, name):
         want = doc.get(pm.group(1), {}).get(pm.group(2))
         got = od65_value(obj_paths, sym)
         note_examined(1, "precalc value")
+        compared += 1
         if want is None or got != want:
             wrong.append(f"{sym} = {got}, docs/precalc-tables.md says {want}")
-    if wrong:
+    if not compared:
+        failures.append(f"{name}: no precalc equate exported -- no value compared")
+        print("  VALUE FAIL: precalc values: none compared")
+    elif wrong:
         failures.append(f"{name}: precalc value(s) disagree: {wrong}")
         print(f"  VALUE FAIL: precalc {wrong}")
     else:
@@ -6111,8 +6193,13 @@ def archive_contract_check(failures, archives, name):
             print("  FOOTPRINT FAIL: RESIDENT/COLD not both exported")
         resident = od65_value(obj_paths, "LIB_NISTCURVES_RESIDENT_BYTES")
         cold = od65_value(obj_paths, "LIB_NISTCURVES_COLD_BYTES")
-        mcold = measured_cold(mods)
+        mcold, intrusions = measured_cold(mods)
         note_examined(1, "cold-set measurement")
+        if intrusions:
+            failures.append(f"{name}: §5 cold set is reached by resident code: "
+                            f"{intrusions}")
+            print(f"  FOOTPRINT FAIL: resident code reaches the cold set: "
+                  f"{intrusions}")
         if have_both:
             # Each half against its OWN measurement, never against the other:
             # a consumer sizes a resident region from one and an overlay from
