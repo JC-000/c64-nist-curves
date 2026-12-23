@@ -16,6 +16,7 @@ shim   -- shimbin/od65 drops one export name from the object it is aimed at,
           logs that it did, and leaves every other object alone.
 names  -- the object names run_od65_fault.sh documents are the ones
           check_archives.py assembles.
+survivors -- defects that once passed a checker, replanted in copies.
 driver -- run_od65_fault.sh over a stub check-archives: exit 0 only when a
           fault was injected and the check went red with the message the
           gated-surface leg prints for that arm and mode.
@@ -253,15 +254,84 @@ def driver_leg():
               "gated-surface leg failed for it")
 
 
+#: Run a checker's main() with one of its input paths swapped for a copy.
+RUN_REDIRECTED = """import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import check_release_state as c
+setattr(c, sys.argv[2], Path(sys.argv[3]))
+sys.exit(c.main())
+"""
+
+
+def survivors_leg():
+    """Planted defects that once passed check-release-state / check-docs. Each
+    runs on a mutated copy and on a faithful one, so only the mutation can
+    explain the finding."""
+    n0 = len(failures)
+    version = (ROOT / "VERSION").read_text().strip()
+
+    def run(cmd):
+        return subprocess.run([sys.executable, *cmd], capture_output=True,
+                              text=True, cwd=ROOT)
+
+    # Inside the tree: check_release_state prints paths relative to it.
+    with tempfile.TemporaryDirectory(dir=ROOT / "build") as td:
+        for desc, attr, path, pattern, repl, wants in (
+                ("equate written as an expression", "LIB_VERSION",
+                 ROOT / "src" / "lib_version.s",
+                 r"(?m)^(LIB_NISTCURVES_VERSION_PATCH = \d+)", r"\1 + 1",
+                 ["[equates] LIB_NISTCURVES_VERSION_PATCH"]),
+                ("release section body moved", "CHANGELOG",
+                 ROOT / "CHANGELOG.md",
+                 r"(?m)^(## \[" + re.escape(version) + r"\].*\n)",
+                 "\\1\n## [0.0.1] - 2000-01-01\n",
+                 [f"`## [{version}]` section is empty",
+                  "`## [0.0.1]` has no tag"])):
+            copy = Path(td) / path.name
+            for mutated in (False, True):
+                text, n = path.read_text(), 1
+                if mutated:
+                    text, n = re.subn(pattern, repl, text)
+                copy.write_text(text)
+                r = run(["-c", RUN_REDIRECTED, str(ROOT / "tools"), attr,
+                         str(copy)])
+                seen = [w for w in wants if w in r.stdout]
+                if n != 1:
+                    fail("survivors", f"{desc}: mutation applied {n} times")
+                elif seen != (wants if mutated else []) or (
+                        mutated and r.returncode != 1):
+                    fail("survivors", f"{desc} (mutated={mutated}): exit "
+                         f"{r.returncode}, saw {seen}: {r.stdout[-300:]}")
+
+        lib = Path(td) / "lib"
+        shutil.copytree(ROOT / "build" / "lib", lib,
+                        ignore=shutil.ignore_patterns("*.a"))
+        for mutated in (False, True):
+            if mutated:
+                with open(lib / "cfg" / "nistcurves-example.cfg", "a") as fh:
+                    fh.write("# see src/fp256.s#L206\n")
+            r = run([str(ROOT / "tools" / "check_shipped_citations.py"),
+                     str(lib)])
+            if r.returncode != int(mutated) or ("`#L206`" in r.stdout) != mutated:
+                fail("survivors", f"#L citation (mutated={mutated}): exit "
+                     f"{r.returncode}: {r.stdout[-300:]}")
+    if len(failures) == n0:
+        print("[survivors] PASS: expression equate, moved release body and "
+              "#L citation are each reported")
+
+
 def main():
-    for leg in (docs_leg, empty_leg, shim_leg, names_leg, driver_leg):
+    legs = (docs_leg, empty_leg, shim_leg, names_leg, driver_leg,
+            survivors_leg)
+    for leg in legs:
         leg()
     if failures:
         print("\nNEGATIVE FIXTURES: FAIL")
         for f in failures:
             print(f"  {f}")
         return 1
-    print("\nNEGATIVE FIXTURES: PASS (5 legs)")
+    print(f"\nNEGATIVE FIXTURES: PASS ({len(legs)} legs)")
     return 0
 
 
