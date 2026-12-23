@@ -676,9 +676,9 @@ NISTCURVES_PIN_OVERRIDE _nc_ovr_settle, LIB_NISTCURVES_REU_SETTLE_ITER, "LIB_NIS
 .import fp_add_384, fp_sub_384, fp_mul_384, fp_sqr_384
 .import fp_copy_384, fp_zero_384, fp_cmp_384, fp_is_zero_384, fp_rshift1_384
 .import fp_mod_add_384, fp_mod_sub_384, fp_mod_mul_384, fp_mod_sqr_384
-.import fp_mod_mul_n_384, fp_mod_reduce384
+.import fp_mod_mul_n_384, fp_mod_reduce384, fp_chk_one_384
 .import fp_mod_inv_384
-.import ec_set_modp_384, ec_set_modn_384
+.import ec_set_modp_384, ec_set_modn_384, ec_mulp_384, ec_sqrp_384
 
 .import ec_p384, ec_n384
 .import ec_a384, ec_b384, ec_gx384, ec_gy384

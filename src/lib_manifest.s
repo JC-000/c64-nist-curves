@@ -346,6 +346,10 @@
 ; entry is gone and the total returns to the first six blocks plus
 ; reu_fetch_mul_row's 20.
 ;
+; Since issue #130 the measured DMA-profile cold set is 1844 (1850
+; declared). check-archives now measures it from the built
+; members and requires COLD_BYTES >= that.
+;
 ; The re-measurement (od65 segment sums cross-validated against
 ; `ld65 -m` links, which is why it lands 3 B off this labels.txt address
 ; sweep) gives 1835; declared 1840 below, margin ~0.3%.
@@ -394,13 +398,15 @@
 ;
 ;   variant                | DMA | onchip
 ;   -----------------------+-----+-------
-;   LIB_P256_VERIFY_ONLY   | 430 |  240
-;   LIB_P384_VERIFY_ONLY   | 430 |  240
-;   LIB_P384_CURVE_ONLY    | 430 |  240
+;   LIB_P256_VERIFY_ONLY   | 440 |  250
+;   LIB_P384_VERIFY_ONLY   | 440 |  250
+;   LIB_P384_CURVE_ONLY    | 440 |  250
 ;
+; Measured today (check-archives measures these from the built members):
+; 438 DMA (mul_8x8 246 + reu_mul_init 192) / 223 onchip. 430 was under.
 ; Cross-check: each row's DMA/onchip delta is 190, the reu_mul_init body
 ; the onchip archives omit (~186-200 B, matching the full archive's
-; 1840/1650 split). LIB_P384_CURVE_ONLY equals LIB_P384_VERIFY_ONLY
+; 1850/1650 split). LIB_P384_CURVE_ONLY equals LIB_P384_VERIFY_ONLY
 ; because the message wrapper it adds is not cold.
 ;
 ; All three variants now share ONE arm. Through issue #90 they could not:
@@ -422,7 +428,7 @@
       ; headroom.
       LIB_NISTCURVES_COLD_BYTES = 250
     .else
-      LIB_NISTCURVES_COLD_BYTES = 430
+      LIB_NISTCURVES_COLD_BYTES = 440
     .endif
   .elseif .defined(LIB_P256_COMB_ONLY)
     ; Issue #117: the verify-variant cold set plus ec_precompute_256
@@ -443,12 +449,12 @@
     .if .defined(FP_ONCHIP_MUL)
       LIB_NISTCURVES_COLD_BYTES = 870
     .else
-      LIB_NISTCURVES_COLD_BYTES = 1050
+      LIB_NISTCURVES_COLD_BYTES = 1060
     .endif
   .elseif .defined(FP_ONCHIP_MUL)
     LIB_NISTCURVES_COLD_BYTES = 1650
   .else
-    LIB_NISTCURVES_COLD_BYTES = 1840
+    LIB_NISTCURVES_COLD_BYTES = 1850
   .endif
 .endif
 

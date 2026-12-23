@@ -371,7 +371,7 @@ MANIFEST_VALUES = {
         "LIB_NISTCURVES_ZP_USAGE_BYTES": 19,
         "LIB_NISTCURVES_REU_BANKS_USED": 0x07,
         "LIB_NISTCURVES_RESIDENT_BYTES": 18250,
-        "LIB_NISTCURVES_COLD_BYTES": 1840,
+        "LIB_NISTCURVES_COLD_BYTES": 1850,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0007,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0007,
     },
@@ -387,7 +387,7 @@ MANIFEST_VALUES = {
         "LIB_NISTCURVES_ZP_USAGE_BYTES": 15,
         "LIB_NISTCURVES_REU_BANKS_USED": 0x03,
         "LIB_NISTCURVES_RESIDENT_BYTES": 8800,
-        "LIB_NISTCURVES_COLD_BYTES": 430,
+        "LIB_NISTCURVES_COLD_BYTES": 440,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0007,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0007,
     },
@@ -403,7 +403,7 @@ MANIFEST_VALUES = {
         "LIB_NISTCURVES_ZP_USAGE_BYTES": 15,
         "LIB_NISTCURVES_REU_BANKS_USED": 0x03,
         "LIB_NISTCURVES_RESIDENT_BYTES": 8450,
-        "LIB_NISTCURVES_COLD_BYTES": 430,
+        "LIB_NISTCURVES_COLD_BYTES": 440,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0007,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0007,
     },
@@ -419,7 +419,7 @@ MANIFEST_VALUES = {
         "LIB_NISTCURVES_ZP_USAGE_BYTES": 15,
         "LIB_NISTCURVES_REU_BANKS_USED": 0x03,
         "LIB_NISTCURVES_RESIDENT_BYTES": 8500,
-        "LIB_NISTCURVES_COLD_BYTES": 430,
+        "LIB_NISTCURVES_COLD_BYTES": 440,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0007,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0007,
     },
@@ -433,6 +433,12 @@ MANIFEST_VALUES = {
     },
     "nistcurves-app-owned.a": {
         "LIB_NISTCURVES_ZP_USAGE_BYTES": 19,
+        # Deferring the §8 primitives changes ownership, not what is read or
+        # placed: banks/RESIDENT are the full arm's; COLD is its (safe-
+        # direction) upper bound, the archive's own cold set measuring 1406.
+        "LIB_NISTCURVES_REU_BANKS_USED": 0x07,
+        "LIB_NISTCURVES_RESIDENT_BYTES": 18250,
+        "LIB_NISTCURVES_COLD_BYTES": 1850,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0000,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0007,
     },
@@ -445,7 +451,7 @@ MANIFEST_VALUES = {
         "LIB_NISTCURVES_ZP_USAGE_BYTES": 17,
         "LIB_NISTCURVES_REU_BANKS_USED": 0x07,
         "LIB_NISTCURVES_RESIDENT_BYTES": 9300,
-        "LIB_NISTCURVES_COLD_BYTES": 1050,
+        "LIB_NISTCURVES_COLD_BYTES": 1060,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0007,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0007,
     },
@@ -691,7 +697,7 @@ SEGMENTS {
     LIB_NISTCURVES_P256_BSS:        load = MAIN, type = rw,  optional = yes;
     LIB_NISTCURVES_P256_INVREF_BSS: load = MAIN, type = rw,  optional = yes;
     LIB_NISTCURVES_P256_LIMLEE_BSS: load = MAIN, type = rw,  optional = yes;
-    LIB_NISTCURVES_P384_BSS:        load = MAIN, type = bss, optional = yes;
+    LIB_NISTCURVES_P384_BSS:        load = MAIN, type = rw,  optional = yes;
     LIB_NISTCURVES_P384_DATA_BSS:   load = MAIN, type = rw,  optional = yes;
     LIB_NISTCURVES_P384_LIMLEE_BSS: load = MAIN, type = rw,  optional = yes;
     LIB_NISTCURVES_TEST_BSS:        load = MAIN, type = rw,  optional = yes;
@@ -831,6 +837,79 @@ def measured_code_rodata(mods):
             elif seg not in FOOTPRINT_EXCLUDED:
                 unknown.add(seg)
     return total, unknown
+
+
+# --- §5 cold set, measured (scrub t4-archives-a-1 / t6-archives-c-3) ---------
+# The members / label spans lib_manifest.s's COLD_BYTES block names as cold.
+# RESIDENT and COLD are each held against THIS measurement, never against each
+# other: `resident < measured - declared_cold` is algebraically the sum check,
+# so a RESIDENT/COLD split error passed both.
+COLD_WHOLE_MEMBERS = ("mul_8x8", "mul_8x8_appowned", "reu_mul_init", "inv256")
+COLD_LABEL_SPANS = {
+    # onchip: everything ahead of the runtime row generator is boot/diag only.
+    "mul_8x8_onchip": ("sqtab_init", "og_common"),
+    "points256_comb": ("ec_precompute_256", "ec_scalar_mul"),
+    "points384_comb": ("ec_precompute_384", "ec_scalar_mul_384"),
+}
+
+
+def member_link_labels(mods):
+    """name -> address for every label in the archive's members, linked whole.
+
+    Externals no member defines (c64-sha2's, or the app-owned deferrals) are
+    stubbed. Raises on any toolchain failure: no labels means no measurement.
+    """
+    objs = [BUILD / (m + ".o") for m in mods]
+    imports, exports = {}, set()
+    for o in objs:
+        rc, out = sh(["od65", "--dump-imports", str(o)])
+        if rc:
+            raise RuntimeError(f"od65 --dump-imports {o.name}: {out.strip()}")
+        for asize, name in re.findall(
+                r'Address size:\s*0x(\d+)[^\n]*\n\s*Name:\s*"([^"]+)"', out):
+            imports[name] = int(asize, 16)
+        exports |= od65_names(o, "--dump-exports")
+    stub = ""
+    for name in sorted(set(imports) - exports):
+        if name.startswith("__"):
+            continue
+        if imports[name] == 1:
+            stub += f".exportzp {name}\n{name} = $80\n"
+        else:
+            stub += f".export {name}\n{name} = $1000\n"
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        (td / "cfg").write_text(CONSUMER_CFG)
+        (td / "s.s").write_text(stub)
+        rc, out = sh(["ca65", "--cpu", "6502", "-o", str(td / "s.o"),
+                      str(td / "s.s")])
+        if rc:
+            raise RuntimeError(f"cold-set stub does not assemble: {out.strip()}")
+        rc, out = sh(["ld65", "-C", str(td / "cfg"), "-Ln", str(td / "l.txt"),
+                      "-o", str(td / "o.prg"), str(td / "s.o"),
+                      *map(str, objs)])
+        if rc:
+            raise RuntimeError(f"cold-set link failed: {out.strip()}")
+        return {n: int(a, 16) for a, n in re.findall(
+            r"^al ([0-9A-Fa-f]+) \.(\S+)$", (td / "l.txt").read_text(), re.M)}
+
+
+def measured_cold(mods):
+    """Bytes of the archive's cold set: whole members plus label spans."""
+    total, labels = 0, None
+    for m in mods:
+        if m in COLD_WHOLE_MEMBERS:
+            total += measured_code_rodata([m])[0]
+        elif m in COLD_LABEL_SPANS:
+            start, end = COLD_LABEL_SPANS[m]
+            if labels is None:
+                labels = member_link_labels(mods)
+            if start not in labels or end not in labels or labels[end] <= labels[start]:
+                raise RuntimeError(
+                    f"cold span {start}..{end} in {m}.o is unreadable "
+                    f"({labels.get(start)}..{labels.get(end)})")
+            total += labels[end] - labels[start]
+    return total
 
 
 def _makefile_text_and_expand():
@@ -1117,29 +1196,36 @@ def link_test(archive_path, imports):
 CFG = REPO / "src" / "c64.cfg"
 
 
-def cfg_bss_before_emitting():
-    """Segments declared `bss` that precede a file-emitting segment."""
-    text = _src_text(CFG)
-    m = re.search(r"^SEGMENTS\s*\{(.*?)^\}", text, re.S | re.M)
+def cfg_bss_before_emitting(path):
+    """(segments parsed into MAIN, [(bss segment, emitting one after it)]).
+
+    Entries are split on `;`, as ld65 reads them, so an attribute on a second
+    line or written `load=MAIN` is still seen. Returns (None, []) when the
+    SEGMENTS block cannot be parsed.
+    """
+    text = _src_text(path)
+    text = "\n".join(ln.split("#", 1)[0] for ln in text.splitlines())
+    m = re.search(r"^SEGMENTS\s*\{(.*?)\}", text, re.S | re.M)
     if not m:
         return None, []
+    examined = 0
     seen_bss = []
     offenders = []
-    for line in m.group(1).splitlines():
-        line = line.split("#", 1)[0].strip()
-        d = re.match(r"([A-Za-z_][\w]*)\s*:(.*)", line)
+    for entry in m.group(1).split(";"):
+        d = re.match(r"\s*([A-Za-z_]\w*)\s*:(.*)", entry, re.S)
         if not d:
             continue
         name, attrs = d.group(1), d.group(2)
-        if "load = MAIN" not in attrs:
+        if not re.search(r"\bload\s*=\s*MAIN\b", attrs):
             continue
-        if re.search(r"type\s*=\s*bss", attrs):
+        examined += 1
+        if re.search(r"\btype\s*=\s*bss\b", attrs):
             seen_bss.append(name)
         elif seen_bss:
             # this segment emits bytes and sits after a bss one
             offenders.extend((b, name) for b in seen_bss)
             seen_bss = []
-    return m, offenders
+    return examined, offenders
 
 
 BARE_GATED = {
@@ -1992,7 +2078,7 @@ HEADER_GUARDED_SYMS = [
     "LIB_NISTCURVES_REU_OFFSET_COMB_P256",
     "LIB_NISTCURVES_REU_OFFSET_COMB_P384",
     "LIB_NISTCURVES_REU_SETTLE_ITER",
-    # §5 aggregate manifest + §8.0 masks -- src/lib_manifest.s guards all seven.
+    # §5 aggregate manifest + §8.0 masks -- src/lib_manifest.s guards all six.
     "LIB_NISTCURVES_REU_BANKS_USED",
     "LIB_NISTCURVES_ZP_USAGE_BYTES",
     "LIB_NISTCURVES_RESIDENT_BYTES",
@@ -2028,6 +2114,47 @@ HEADER_BARE_SYMS = [
     "LIB_NISTCURVES_SHARED_SQTAB_BASE",          # src/mul_8x8.s (v0.16.0)
     "LIB_NISTCURVES_PRECALC_sqtab_SIZE",         # src/precalc_table.inc:86
 ]
+
+# Exports the shipped header deliberately does NOT declare. The header leg
+# compares each archive's REAL exports against what the header declares under
+# that archive's switch set (scrub t5-archives-b-1: with the population taken
+# from the header's own text, a deleted or never-added import was invisible),
+# so every export is either declared or listed here, explicitly, one name at a
+# time. A new export fails until someone decides which. Ratcheted both ways: a
+# listed name no archive exports, or that the header declares, fails as stale.
+_HW_CONSTANTS = """cassette_buf chrout cia1_cra cia1_ta_hi cia1_ta_lo color_ram getin
+    jiffy_clock reu_addr_ctrl reu_c64_hi reu_c64_lo reu_command reu_len_hi
+    reu_len_lo reu_reu_bank reu_reu_hi reu_reu_lo reu_status screen_ram vic_bg
+    vic_border vic_ctrl1"""
+# Zero-page slots: the header declares none (a consumer `.importzp`s them).
+_ZP_SLOTS = """fp_src1 fp_src2 fp_dst fp_misc fp_carry fp_mul_i fp_mul_j
+    ec_scalar_ptr zp_ptr1 zp_ptr2 zp_tmp1 zp_tmp2 nistcurves_zp_ptr1
+    nistcurves_zp_ptr2 nistcurves_zp_tmp1 nistcurves_zp_tmp2"""
+# Library-private code and RW scratch.
+_PRIVATE = """og_common og_src_ld nistcurves_reu_wait_cnt fp_diag_lo fp_diag_hi
+    fp384_diag_lo fp384_diag_hi fp_sqr_extra fp_sqr_pairs fp_tmp1 fp_rev_buf
+    fp_rev_buf_384 fp_inv_u fp_inv_v fp_inv_x1 fp_inv_x2 fp384_inv_u
+    fp384_inv_v fp384_inv_x1 fp384_inv_x2 fp384_r1 fp384_r2 fp384_r3
+    fp384_red_tmp fp384_tmp1 fp384_tmp2 fp384_tmp3 fp384_tmp4
+    ec_t1 ec_t2 ec_t3 ec_t4 ec_t5 ec_t6 ec_jj_tmp ec_sc_byte ec_sc_mask
+    ec384_t1 ec384_t2 ec384_t3 ec384_t4 ec384_t5 ec384_t6 ec384_jj_tmp
+    ec384_precomp_i ec384_sc_byte ec384_sc_half ec384_sc_mask ec384_sc_nibble
+    cm_k cm_k_384 ec_aff2g_256_x ec_aff2g_256_y
+    ecdsa_r ecdsa_s ecdsa_h ecdsa_qx ecdsa_qy ecdsa_w ecdsa_u1 ecdsa_u2
+    ecdsa_u1_be ecdsa_u2_be ecdsa_u1g_jac
+    ecdsa384_r ecdsa384_s ecdsa384_h ecdsa384_qx ecdsa384_qy ecdsa384_w
+    ecdsa384_u1 ecdsa384_u2 ecdsa384_u1_be ecdsa384_u2_be ecdsa384_u1g_jac
+    ecdsa384_msg_struct_ptr"""
+_ANCHORS = " ".join(f"ec_anchor{i}{c}_{xy}" for i in range(1, 9)
+                    for c in ("", "_384") for xy in ("x", "y"))
+# The deprecated bare precalc triples; the header declares the prefixed forms.
+_BARE_PRECALC = " ".join(
+    f"LIB_PRECALC_{t}_{f}"
+    for t in ("sqtab", "reu_mul", "lim_lee_comb_p256", "lim_lee_comb_p384")
+    for f in ("SIZE", "REGION", "SHARED"))
+HEADER_INTERNAL_EXPORTS = frozenset(
+    " ".join((_HW_CONSTANTS, _ZP_SLOTS, _PRIVATE, _ANCHORS,
+              _BARE_PRECALC)).split())
 
 # A consumer TU: includes the shipped header, emits the 2-byte PRG load
 # address the example cfg expects, and REFERENCES every name the header
@@ -2196,7 +2323,7 @@ def referencing_header_stub(td, incdir, defines):
     return header_stub_for(declared), None, declared
 
 
-def _header_link(td, incdir, cfg, archive, defines):
+def _header_link(td, incdir, cfg, archive, defines, labels=None):
     """Assemble the referencing header stub (+ defines) against `incdir`,
     link vs `archive`.
 
@@ -2241,7 +2368,9 @@ def _header_link(td, incdir, cfg, archive, defines):
         return arc, aout, None, "", (f"header declares c64-sha2 names {foreign}")
     extra = ([str(sha2_standin(td))]
              if Path(archive).name in SHA2_WRAPPER_ARCHIVES else [])
-    lrc, lout = sh(["ld65", "-C", str(cfg), "-o", str(td / "hdr_consumer.prg"),
+    ln = ["-Ln", str(labels)] if labels else []
+    lrc, lout = sh(["ld65", "-C", str(cfg), *ln,
+                    "-o", str(td / "hdr_consumer.prg"),
                     str(obj), *extra, str(archive)])
     return arc, aout, lrc, lout, None
 
@@ -2434,6 +2563,7 @@ def packaging_check(failures, archives):
                             f"model: {unmodelled}")
             print(f"  HEADER FAIL: unmodelled import directives {unmodelled}")
         driven = set()
+        all_exports, all_declared = set(), set()
 
         arc, aout, lrc, lout, perr = _header_link(td, LIBDIR, src_cfg, archive, [])
         if perr:
@@ -2480,6 +2610,25 @@ def packaging_check(failures, archives):
             note_examined(1, "header archive row")
             declared = header_declared_imports(td, LIBDIR, dargs)[0] or set()
             driven |= declared
+            # The other direction, population from the ARCHIVE: every public
+            # export must be declared to this archive's consumer.
+            exports = set()
+            for mod in archives.get(aname, []):
+                exports |= od65_names(BUILD / (mod + ".o"), "--dump-exports")
+            note_examined(len(exports), "archive export")
+            all_exports |= exports
+            all_declared |= declared
+            hidden = sorted(exports - declared - HEADER_INTERNAL_EXPORTS)
+            if not exports:
+                failures.append(f"header [{aname}]: no export read from the "
+                                "archive's members -- nothing to compare")
+                print(f"  HEADER FAIL [{aname}]: no exports read")
+            elif hidden:
+                failures.append(
+                    f"header [{aname}]: archive exports {hidden} but the header "
+                    "declares none of them under its switch set, and they are "
+                    "not in HEADER_INTERNAL_EXPORTS")
+                print(f"  HEADER FAIL [{aname}]: exported but undeclared: {hidden}")
             warns = _ld65_warnings(lout)
             if perr:
                 failures.append(f"header [{aname}]: probe cannot vouch: {perr}")
@@ -2510,6 +2659,15 @@ def packaging_check(failures, archives):
         # A name reachable only under a consumer -D switch is unproven here;
         # give that switch set its own header row rather than let it pass as
         # a printed footnote.
+        stale_internal = sorted(
+            (HEADER_INTERNAL_EXPORTS - all_exports)
+            | (HEADER_INTERNAL_EXPORTS & all_declared))
+        if stale_internal:
+            failures.append(f"header: HEADER_INTERNAL_EXPORTS entries "
+                            f"{stale_internal} are exported by no archive or "
+                            "are declared by the header -- shrink the list")
+            print(f"  HEADER FAIL: stale internal-export entries {stale_internal}")
+
         undriven = sorted(all_names - driven)
         if undriven:
             failures.append(f"header: {undriven} are declared by the header "
@@ -2520,6 +2678,75 @@ def packaging_check(failures, archives):
         else:
             print(f"  header names driven by an archive row: {len(driven)} of "
                   f"{len(all_names)}")
+
+        # The roster below must be the header's own set of `.ifndef X` blocks
+        # that import X: a guard added without an entry would never be driven,
+        # so a missing `.else` on it would go unseen (t4-archives-a-7).
+        guarded = set()
+        for gm in re.finditer(
+                r"^\s*\.ifndef\s+(\w+)[^\n]*\n(.*?)^\s*\.(?:else|endif)\b",
+                _src_text(LIBDIR / "nistcurves.inc"), re.M | re.S):
+            if re.search(rf"^\s*\.import(?:zp)?\s+{gm.group(1)}\b",
+                         gm.group(2), re.M):
+                guarded.add(gm.group(1))
+        note_examined(len(guarded), "guarded import")
+        if guarded != set(HEADER_GUARDED_SYMS):
+            failures.append(
+                f"header: .ifndef-guarded imports not in HEADER_GUARDED_SYMS "
+                f"{sorted(guarded - set(HEADER_GUARDED_SYMS))}, listed but not "
+                f"guarded {sorted(set(HEADER_GUARDED_SYMS) - guarded)}")
+            print(f"  GUARD FAIL: roster and header disagree: unlisted "
+                  f"{sorted(guarded - set(HEADER_GUARDED_SYMS))}, not guarded "
+                  f"{sorted(set(HEADER_GUARDED_SYMS) - guarded)}")
+
+        # (4c) The §8.2 knob pins (t5-archives-b-3): consumer INPUT, so they
+        # are `.ifdef` agreement asserts rather than guarded imports. The
+        # STAGE addresses are labels, so their real value is read from the
+        # plain link's own label file.
+        lbl = td / "hdr_labels.txt"
+        arc, aout, lrc, lout, perr = _header_link(td, LIBDIR, src_cfg, archive,
+                                                  [], labels=lbl)
+        addrs = ({n: int(a, 16) for a, n in re.findall(
+            r"^al ([0-9A-Fa-f]+) \.(\S+)$", lbl.read_text(), re.M)}
+            if lrc == 0 and lbl.exists() else {})
+        for knob, real, step in (
+                ("LIB_SHARED_REU_MUL_STAGE_LO",
+                 addrs.get("nistcurves_mul_dma_lo"), 0x100),
+                ("LIB_SHARED_REU_MUL_STAGE_HI",
+                 addrs.get("nistcurves_mul_dma_hi"), 0x100),
+                ("LIB_SHARED_REU_MUL_BANK", od65_value(
+                    obj_paths, "LIB_NISTCURVES_SHARED_REU_MUL_BANK"), 1)):
+            if real is None:
+                failures.append(f"header: {knob}: the archive's value is "
+                                "unreadable, so the pin was not driven")
+                print(f"  KNOB PIN FAIL [{knob}]: no archive value")
+                continue
+            for value, want_link in ((real, True), (real ^ step, False)):
+                arc, aout, lrc, lout, perr = _header_link(
+                    td, LIBDIR, src_cfg, archive, ["-D", f"{knob}={value}"])
+                note_examined(1, "knob pin row")
+                if perr or arc != 0:
+                    bad = (perr or aout).strip()[:300]
+                    failures.append(f"header: -D {knob}={value} does not "
+                                    f"assemble: {bad}")
+                    print(f"  KNOB PIN FAIL [{knob}={value}]: assemble: {bad}")
+                elif want_link and lrc != 0:
+                    failures.append(f"header: -D {knob}={value} (the archive's "
+                                    f"own value) fails to link: {lout.strip()[:300]}")
+                    print(f"  KNOB PIN FAIL [{knob}={value}]: matching value rejected")
+                elif not want_link and lrc == 0:
+                    failures.append(f"header: -D {knob}={value} links clean "
+                                    f"against an archive at {real} -- the §8.2 "
+                                    "agreement assert is missing")
+                    print(f"  KNOB PIN FAIL [{knob}={value}]: wrong value linked "
+                          "clean -- the agreement assert is missing")
+                elif not want_link and f"{knob} disagrees" not in lout:
+                    failures.append(f"header: -D {knob}={value} failed to link, "
+                                    f"but not on its pin: {lout.strip()[:300]}")
+                    print(f"  KNOB PIN FAIL [{knob}={value}]: wrong reason")
+                elif not want_link:
+                    print(f"  knob pin OK [{knob}]: {real} links, {value} trips "
+                          "the lderror")
 
         # (4) Guarded symbols: right value assembles AND links; wrong value
         # assembles but MUST be rejected at link by the .else assert.
@@ -5686,24 +5913,32 @@ def archive_contract_check(failures, archives, name):
             print("  FOOTPRINT FAIL: RESIDENT/COLD not both exported")
         resident = od65_value(obj_paths, "LIB_NISTCURVES_RESIDENT_BYTES")
         cold = od65_value(obj_paths, "LIB_NISTCURVES_COLD_BYTES")
-        if resident is not None and cold is not None and resident < measured - cold:
-            # RESIDENT alone is what a consumer sizing a resident-only
-            # region binds to; pinning only the sum leaves it unchecked.
-            failures.append(
-                f"{name}: §5 RESIDENT_BYTES understates -- {resident} declared, "
-                f"but measured {measured} minus COLD {cold} needs {measured - cold}")
-            print(f"  FOOTPRINT FAIL: RESIDENT {resident} < measured-minus-COLD {measured - cold}")
-        elif declared < measured:
-            failures.append(
-                f"{name}: §5 footprint understates -- RESIDENT+COLD = {declared} "
-                f"but the archive's code+rodata measures {measured} "
-                f"(short by {measured - declared}; §5 requires safe-direction)")
-            print(f"  FOOTPRINT FAIL: declared {declared} < measured {measured}")
-        else:
-            slack = declared - measured
-            pct = (slack / measured * 100) if measured else 0.0
-            print(f"  footprint OK (RESIDENT+COLD {declared} >= measured "
-                  f"{measured}, +{slack} B / {pct:.1f}%)")
+        mcold = measured_cold(mods)
+        note_examined(1, "cold-set measurement")
+        if have_both:
+            # Each half against its OWN measurement, never against the other:
+            # a consumer sizes a resident region from one and an overlay from
+            # the other.
+            short = False
+            if cold < mcold:
+                short = True
+                failures.append(
+                    f"{name}: §5 COLD_BYTES understates -- {cold} declared, "
+                    f"the cold members measure {mcold}")
+                print(f"  FOOTPRINT FAIL: COLD {cold} < measured cold {mcold}")
+            if resident < measured - mcold:
+                short = True
+                failures.append(
+                    f"{name}: §5 RESIDENT_BYTES understates -- {resident} "
+                    f"declared, but the code+rodata outside the cold set "
+                    f"measures {measured - mcold}")
+                print(f"  FOOTPRINT FAIL: RESIDENT {resident} < measured "
+                      f"resident {measured - mcold}")
+            if not short:
+                slack = declared - measured
+                pct = (slack / measured * 100) if measured else 0.0
+                print(f"  footprint OK (RESIDENT {resident} >= {measured - mcold}, "
+                      f"COLD {cold} >= {mcold}; sum +{slack} B / {pct:.1f}%)")
 
     # (b) dummy-link smoke tests (see SMOKE / CONSUMER_GAPS).
     if name not in SMOKE:
@@ -5764,6 +5999,15 @@ def archive_population_check(failures, archives):
         print("  POPULATION FAIL: no archives parsed")
         return
     bad = False
+    every = set().union(*(set(v) for v in MANIFEST_VALUES.values()))
+    for aname, row in sorted(MANIFEST_VALUES.items()):
+        short = sorted(every - set(row))
+        if short:
+            failures.append(f"archive population: MANIFEST_VALUES[{aname!r}] "
+                            f"does not pin {short}, so those equates are "
+                            "compared with nothing for that archive")
+            print(f"  POPULATION FAIL: MANIFEST_VALUES[{aname}] lacks {short}")
+            bad = True
     for tname, table, subset in (
             ("KNOWN_EXTERNAL", KNOWN_EXTERNAL, False), ("SMOKE", SMOKE, False),
             ("MUST_EXPORT", MUST_EXPORT, False),
@@ -6118,22 +6362,29 @@ def leg_registry_check(failures, registered):
 
 @leg
 def cfg_placement_check(failures):
-    """(c) src/c64.cfg placement invariant -- see cfg_bss_before_emitting."""
-    m, offenders = cfg_bss_before_emitting()
-    if m is not None:
-        note_examined(len(re.findall(r"^\s*[A-Za-z_]\w*\s*:.*load\s*=\s*MAIN",
-                                     m.group(1), re.M)), "MAIN segment")
-    print("\n=== src/c64.cfg placement ===")
-    if m is None:
-        failures.append("c64.cfg: could not parse SEGMENTS block")
-        print("  PARSE FAIL: SEGMENTS block not found")
-    elif offenders:
-        for bss, after in offenders:
-            failures.append(f"c64.cfg: {bss} is type=bss ahead of file-emitting {after}")
-            print(f"  CFG FAIL: {bss} is `type = bss` and precedes {after}, which emits bytes")
-            print("            -> image ends up shorter than its span; everything after loads low")
-    else:
-        print("  placement OK (no bss segment precedes a file-emitting one)")
+    """(c) cfg placement invariant -- see cfg_bss_before_emitting. Both the
+    library's own src/c64.cfg and the example cfg consumers copy."""
+    for path in (CFG, REPO / "cfg" / "nistcurves-example.cfg"):
+        rel = path.relative_to(REPO)
+        examined, offenders = cfg_bss_before_emitting(path)
+        print(f"\n=== {rel} placement ===")
+        if not examined:
+            failures.append(f"{rel}: could not parse a MAIN segment out of the "
+                            "SEGMENTS block")
+            print("  PARSE FAIL: SEGMENTS block not found or empty")
+            continue
+        note_examined(examined, "MAIN segment")
+        if offenders:
+            for bss, after in offenders:
+                failures.append(f"{rel}: {bss} is type=bss ahead of "
+                                f"file-emitting {after}")
+                print(f"  CFG FAIL: {bss} is `type = bss` and precedes {after}, "
+                      "which emits bytes")
+                print("            -> image ends up shorter than its span; "
+                      "everything after loads low")
+        else:
+            print(f"  placement OK ({examined} MAIN segments; no bss one "
+                  "precedes a file-emitting one)")
 
 
 def main():
