@@ -9,9 +9,8 @@ Oracle model (see tools/vectors/README.md for the full invariant):
   1. Curve/field constants (P384 etc.) come from `tools.vectors.constants`
      sourced verbatim from NIST FIPS 186-5. They are NOT redefined in this
      file.
-  2. Random operands come from `secrets.token_bytes()` (OS CSPRNG); the
-     default run has NO fixed seed. `--seed N` is still available for
-     reproducing specific failures.
+  2. The default run has NO fixed seed: it draws one from the OS CSPRNG and
+     prints it. `--seed N` replays that run.
   3. NIST-derived KAT anchors come from `tools/vectors/nist_p384_kat.rsp`.
      These (x, y) points satisfy y^2 = x^3 - 3x + b mod p and exercise
      fp_mod_sqr / fp_mod_mul / fp_mod_add / fp_mod_sub against
@@ -20,7 +19,10 @@ Oracle model (see tools/vectors/README.md for the full invariant):
      independent oracle.
 
 Usage:
-    python3 tools/test_fp384.py [--seed S] [--verbose]
+    python3 tools/test_fp384.py [--seed S] [--verbose] [--full] [--slow-inv]
+
+    C64_PRG_NAME / C64_LABELS_NAME select another build under build/
+    (pair with C64_SKIP_BUILD=1; C64_INIT_TIMEOUT, C64_NO_REU as usual).
 """
 
 import os
@@ -43,22 +45,20 @@ from vectors import (  # type: ignore
 )
 
 PROJECT_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-PRG_PATH = os.path.join(PROJECT_ROOT, "build", "nist-curves.prg")
-LABELS_PATH = os.path.join(PROJECT_ROOT, "build", "labels.txt")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from audit_common import (  # noqa: E402
+    LABELS_PATH, PRG_PATH, check_dst_bounds, exit_status, init_timeout,
+    reject_unknown_args, vice_reu_args, warn_if_vice_running,
+)
 
 VERBOSE = False
 RANDOM_CASES = 20
 
-
-def _warn_if_vice_running():
-    import subprocess, sys
-    try:
-        res = subprocess.run(["pgrep", "-c", "x64sc"], capture_output=True, text=True, timeout=2)
-        n = int(res.stdout.strip() or "0")
-        if n > 0:
-            print(f"WARNING: {n} other x64sc instance(s) already running - wall-clock timings may be unreliable.", file=sys.stderr)
-    except Exception:
-        pass  # preflight must never block test execution
+# Squaring whose diagonal carry ripples past an $FF byte, i.e. takes the
+# loop-back branch of @diag_prop in fp_sqr_384. Random operands miss it in
+# about 9% of runs. Here the low diagonal (0x81^2) carries into byte 2, which
+# the doubled cross term (2*0x81*0xFE = 0xFFFC at byte 1) left at $FF.
+SQR_RIPPLE = 0xFE81
 
 
 # ============================================================================
@@ -467,6 +467,7 @@ def test_fp_sqr(transport, labels, rng):
         ("0xFF", 0xFF), ("max", (1 << 384) - 1),
         ("NIST KAT #1 Gx", GX384),
         ("NIST KAT #2 Gy", GY384),
+        ("diag-carry ripple", SQR_RIPPLE),
     ]
     for i in range(RANDOM_CASES):
         cases.append((f"rand#{i}", rng.rand_384bit()))
@@ -678,6 +679,7 @@ def test_fp_mod_sqr(transport, labels, rng):
         ("0", 0), ("1", 1), ("3", 3), ("7", 7),
         ("NIST KAT #1 Gx", GX384),
         ("NIST KAT #2 Gy", GY384),
+        ("diag-carry ripple", SQR_RIPPLE),
     ]
     for i in range(RANDOM_CASES):
         cases.append((f"rand#{i}", rng.rand_field_elem()))
@@ -780,6 +782,8 @@ def run_tests(transport, labels, rng):
         ("fp_mul_384",    lambda: test_fp_mul(transport, labels, rng)),
         ("fp_sqr_384 (+cross-check vs fp_mul_384)",
          lambda: test_fp_sqr(transport, labels, rng)),
+        ("destination bounds (384)",
+         lambda: check_dst_bounds(transport, labels, 48, P384, "_384")),
         ("fp_mod_add_384",    lambda: test_fp_mod_add(transport, labels, rng)),
         ("fp_mod_sub_384",    lambda: test_fp_mod_sub(transport, labels, rng)),
         ("fp_mod_reduce384",  lambda: test_fp_mod_reduce(transport, labels, rng)),
@@ -801,6 +805,10 @@ def run_tests(transport, labels, rng):
             continue
         try:
             p, f = test_fn()
+            if p + f == 0:
+                total_skipped += 1
+                print("  SKIP: group ran zero rows")
+                continue
             total_passed += p
             total_failed += f
             status = "OK" if f == 0 else "FAIL"
@@ -819,26 +827,25 @@ def run_tests(transport, labels, rng):
 
 def main():
     global VERBOSE
-    _warn_if_vice_running()
+    warn_if_vice_running()
     os.chdir(PROJECT_ROOT)
 
     seed = None
     args = sys.argv[1:]
+    reject_unknown_args(args, __doc__, ("--verbose", "--full", "--slow-inv"), ("--seed",))
     i = 0
     while i < len(args):
-        if args[i] == "--seed" and i + 1 < len(args):
+        if args[i] == "--seed":
             seed = int(args[i + 1])
             i += 2
-        elif args[i] == "--verbose":
+            continue
+        if args[i] == "--verbose":
             VERBOSE = True
-            i += 1
-        else:
-            i += 1
+        i += 1
 
     if seed is None:
-        print("Random source: secrets.token_bytes (unseeded, per-run CSPRNG)")
-    else:
-        print(f"Random source: random.Random(seed={seed}) [REPRODUCIBLE]")
+        seed = secrets.randbits(64)
+    print(f"Random source: random.Random(seed={seed}) (reproduce with --seed {seed})")
     rng = RandomSource(seed=seed)
 
     if not os.environ.get("C64_SKIP_BUILD"):
@@ -852,7 +859,7 @@ def main():
     if not os.path.exists(PRG_PATH):
         print(f"FATAL: {PRG_PATH} not found after build")
         sys.exit(1)
-    print(f"Built: {PRG_PATH}")
+    print(f"PRG under test: {PRG_PATH}")
 
     labels = Labels.from_file(LABELS_PATH)
 
@@ -866,7 +873,6 @@ def main():
         "ec_n384",
         "fp384_tmp1", "fp384_tmp2", "fp384_tmp3", "fp384_tmp4",
         "fp384_wide", "fp384_r0", "ec_p384",
-        "sqtab_init", "reu_mul_init",
     ]
     missing = [n for n in required if labels.address(n) is None]
     if missing:
@@ -875,7 +881,7 @@ def main():
     print(f"Labels loaded: {len(required)} required labels verified")
 
     config = ViceConfig(prg_path=PRG_PATH, warp=True, ntsc=True, sound=False,
-                        extra_args=["-reu", "-reusize", "512"])
+                        extra_args=vice_reu_args())
 
     with ViceInstanceManager(config=config,
                              port_range_start=6511,
@@ -888,7 +894,7 @@ def main():
         print("Waiting for init sentinel...")
         start = time.time()
         sentinel_ok = False
-        while time.time() - start < 600.0:
+        while time.time() - start < init_timeout(600):
             sentinel = read_bytes(transport, 0x02A7, 1)
             if sentinel[0] == 0x42:
                 sentinel_ok = True
@@ -917,8 +923,9 @@ def main():
     total = passed + failed
     print(f"\n{'='*60}")
     print(f"Results: {passed}/{total} passed, {failed} failed, {skipped} skipped")
+    print(f"Seed: {seed}  PRG under test: {PRG_PATH}")
     print(f"{'='*60}")
-    sys.exit(0 if failed == 0 else 1)
+    sys.exit(exit_status(passed, failed, skipped))
 
 
 if __name__ == "__main__":

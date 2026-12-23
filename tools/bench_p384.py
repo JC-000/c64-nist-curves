@@ -7,6 +7,8 @@ the target routine N times between bench_start/bench_stop.
 
 Usage:
     python3 tools/bench_p384.py
+
+    C64_PRG_NAME / C64_LABELS_NAME select another build under build/.
 """
 
 import os
@@ -20,8 +22,11 @@ from c64_test_harness import (
 )
 
 PROJECT_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-PRG_PATH = os.path.join(PROJECT_ROOT, "build", "nist-curves.prg")
-LABELS_PATH = os.path.join(PROJECT_ROOT, "build", "labels.txt")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from audit_common import (  # noqa: E402
+    LABELS_PATH, PRG_PATH, init_timeout, reject_unknown_args, vice_reu_args,
+    warn_if_vice_running,
+)
 
 # Oracle imports: bench refuses to record cycles for routines that fail
 # the single-call correctness gate.
@@ -35,16 +40,6 @@ from tools.vectors import (  # noqa: E402
 NTSC_CYCLES_PER_JIFFY = 17045
 NTSC_CPU_HZ = NTSC_CYCLES_PER_JIFFY * 60
 
-
-def _warn_if_vice_running():
-    import subprocess, sys
-    try:
-        res = subprocess.run(["pgrep", "-c", "x64sc"], capture_output=True, text=True, timeout=2)
-        n = int(res.stdout.strip() or "0")
-        if n > 0:
-            print(f"WARNING: {n} other x64sc instance(s) already running - wall-clock timings may be unreliable.", file=sys.stderr)
-    except Exception:
-        pass  # preflight must never block test execution
 
 TRAMPOLINE_ADDR = 0xC000
 
@@ -350,7 +345,8 @@ BENCH_PLAN = [
 
 
 def main():
-    _warn_if_vice_running()
+    reject_unknown_args(sys.argv[1:], __doc__)
+    warn_if_vice_running()
     os.chdir(PROJECT_ROOT)
 
     if not os.environ.get("C64_SKIP_BUILD"):
@@ -364,7 +360,7 @@ def main():
     if not os.path.exists(PRG_PATH):
         print(f"FATAL: {PRG_PATH} not found after build")
         sys.exit(1)
-    print(f"Built: {PRG_PATH}")
+    print(f"PRG under test: {PRG_PATH}")
 
     labels = Labels.from_file(LABELS_PATH)
 
@@ -386,7 +382,7 @@ def main():
     print(f"Labels loaded: {len(required)} required labels verified")
 
     config = ViceConfig(prg_path=PRG_PATH, warp=True, ntsc=True, sound=False,
-                        extra_args=["-reu", "-reusize", "512"])
+                        extra_args=vice_reu_args())
 
     with ViceInstanceManager(config=config,
                              port_range_start=6511,
@@ -399,7 +395,7 @@ def main():
         print("Waiting for init sentinel...")
         start = time.time()
         sentinel_ok = False
-        while time.time() - start < 600.0:
+        while time.time() - start < init_timeout(600):
             sentinel = read_bytes(transport, 0x02A7, 1)
             if sentinel[0] == 0x42:
                 sentinel_ok = True
@@ -448,6 +444,7 @@ def main():
     bar = "=" * len(title)
     print(bar)
     print(title)
+    print(f"PRG under test: {PRG_PATH}")
     print(bar)
     hdr = f"{'Routine':<24} {'Loops':>6} {'Jiffies':>9} {'Cycles/call':>13} {'ms/call':>12}"
     print(hdr)
@@ -460,6 +457,9 @@ def main():
         print(f"UNVERIFIED ROUTINES ({len(unverified)}): {', '.join(unverified)}")
         print("These routines failed the oracle correctness gate and")
         print("their cycle counts were NOT recorded.")
+        sys.exit(1)
+    if not results:
+        print("ERROR: zero rows ran")
         sys.exit(1)
     sys.exit(0)
 
