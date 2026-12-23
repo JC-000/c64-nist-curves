@@ -81,6 +81,7 @@ LEGS_MAY_EXAMINE_NONE = {}
 LEG_EXAMINED = {}          # leg name -> list of per-invocation {unit: count}
 LEG_ZERO_EXAMINED = []     # leg names whose invocation examined nothing
 _LEG_STACK = []
+ARCHIVES_CONTRACTED = set()   # names archive_contract_check was entered for
 
 
 def note_examined(n, unit):
@@ -111,8 +112,15 @@ def leg(fn):
 
 
 REPO = Path(__file__).resolve().parent.parent
-BUILD = REPO / "build"
-LIBDIR = BUILD / "lib"
+# The build directories the Makefile was run with. make exports a command-line
+# `BUILD_DIR=` / `LIB_DIR=` to its recipes, so `make BUILD_DIR=other
+# check-archives` must examine what it just built, not a stale ./build (scrub
+# c8-build-1). Relative paths are relative to the repo root, as in make.
+BUILD_OVERRIDES = {k: os.environ[k] for k in ("BUILD_DIR", "LIB_DIR")
+                   if os.environ.get(k)}
+BUILD = REPO / BUILD_OVERRIDES.get("BUILD_DIR", "build")
+LIBDIR = (REPO / BUILD_OVERRIDES["LIB_DIR"] if "LIB_DIR" in BUILD_OVERRIDES
+          else BUILD / "lib")
 MAKEFILE = REPO / "Makefile"
 
 # --- Documented contract: deliberate unresolved externals per archive --------
@@ -271,8 +279,10 @@ PRECALC_COMB_SYMS = PRECALC_COMB_P256_SYMS | PRECALC_COMB_P384_SYMS
 # library-prefixed outputs whose values are the values its code reads, so a
 # consumer can assert co-linked libraries agree on placement. Pinned present in
 # every archive that consumes §8.2 -- i.e. every default-profile archive with
-# field arithmetic. Absent from the onchip archives (no REU multiply table),
-# which is checked below.
+# field arithmetic. The onchip archives export them too (reu_config.o ships in
+# them and the header imports them ungated); their claim mask,
+# LIB_NISTCURVES_REU_BANKS_USED, is what says no mul bank is used. Nothing here
+# pins presence or absence on onchip.
 REU_OUTPUT_SYMS = {
     "LIB_NISTCURVES_SHARED_REU_MUL_BANK",
     "LIB_NISTCURVES_SHARED_REU_MUL_OFFSET",
@@ -709,7 +719,8 @@ def sh(cmd):
     """Run a command, return (returncode, stdout+stderr). The outer make's
     MAKE/MAKEFLAGS/MAKELEVEL are stripped so inner makes start clean."""
     env = {k: v for k, v in os.environ.items()
-           if k not in ("MAKE", "MAKEFLAGS", "MAKELEVEL")}
+           if k not in ("MAKE", "MAKEFLAGS", "MAKELEVEL",
+                        "BUILD_DIR", "LIB_DIR")}
     p = subprocess.run(cmd, capture_output=True, text=True, env=env)
     return p.returncode, p.stdout + p.stderr
 
@@ -728,13 +739,11 @@ def od65_value(objs, sym):
     constituent objects, which is how this tool resolves archives anyway.
     """
     for obj in objs:
-        _, out = sh(["od65", "--dump-exports", str(obj)])
-        m = re.search(
-            r'Name:\s*"' + re.escape(sym) + r'"(?:.|\n)*?Value:\s*0x([0-9A-Fa-f]+)',
-            out,
-        )
-        if m:
-            return int(m.group(1), 16)
+        recs = od65_export_records(obj)
+        # per Index record: a label export has no Value: line, and a search not
+        # bounded to its record returned a LATER symbol's number.
+        if isinstance(recs, dict) and sym in recs:
+            return recs[sym]
     return None
 
 
@@ -958,6 +967,8 @@ def _makefile_text_and_expand():
         else:
             vars_[name] = val
 
+    vars_.update(BUILD_OVERRIDES)   # command line beats the Makefile
+
     def expand(s, depth=0):
         if depth > 20:
             raise RuntimeError(f"variable expansion too deep: {s!r}")
@@ -1057,7 +1068,7 @@ def parse_makefile_object_rules():
                 f"object rule for {obj}.o has {len(ca_lines)} ca65 lines in its "
                 f"recipe; the arm's -D set cannot be read unambiguously and a "
                 f"wrong read is silently the DEFAULT arm: {recipe!r}")
-        defines = tuple(re.findall(r"-D\s+(\S+)", ca_lines[0]))
+        defines = tuple(re.findall(r"(?<!\S)-D\s*(\S+)", ca_lines[0]))
         rules[obj] = (m.group("src"), defines)
     # RECONCILIATION. Everything above is regex against a hand-written
     # Makefile, and its failure mode is a smaller roster, silently. Every
@@ -1157,6 +1168,23 @@ def parse_makefile_archives():
             raise RuntimeError(f"ar65 recipe for {name} parsed to zero members")
         archives[name] = mods
     return archives
+
+
+def makefile_archive_targets():
+    """Names of every `<something>.a` rule target that lands in $(LIB_DIR),
+    under any spelling of the directory. Independent of the recipe parser's
+    rule pattern, which reads only `$(LIB_DIR)/<name>.a:` heads."""
+    joined, expand, _checked = _makefile_text_and_expand()
+    libdir = os.path.normpath(expand("$(LIB_DIR)"))
+    names = set()
+    for m in re.finditer(r"^([^\t#\n][^=\n#]*?):(?![:=])", joined, re.M):
+        for tok in expand(m.group(1)).split():
+            # (a `$(addprefix ...)` head stays unexpanded; its pieces carry
+            # the function's `(` / `,` and are not rule targets)
+            if (re.fullmatch(r"[^,()$]+\.a", tok)
+                    and os.path.dirname(os.path.normpath(tok)) == libdir):
+                names.add(os.path.basename(tok))
+    return names
 
 
 def link_test(archive_path, imports):
@@ -1742,10 +1770,8 @@ def version_identity_check(failures):
     obj = BUILD / "lib_version.o"
     got = []
     for part in ("MAJOR", "MINOR", "PATCH"):
-        _, out = sh(["od65", "--dump-exports", str(obj)])
-        m = re.search(r'Name:\s*"LIB_NISTCURVES_VERSION_' + part
-                      + r'"(?:.|\n)*?Value:\s*0x([0-9A-Fa-f]+)', out)
-        got.append(str(int(m.group(1), 16)) if m else "?")
+        v = od65_value([obj], "LIB_NISTCURVES_VERSION_" + part)
+        got.append("?" if v is None else str(v))
         note_examined(1, "version component")
     if got != want:
         failures.append(f"version identity: VERSION file {'.'.join(want)} != equates {'.'.join(got)}")
@@ -2440,7 +2466,7 @@ def packaging_check(failures, archives):
     except RuntimeError as e:
         pkg = []
         failures.append(f"packaging: {e}")
-    libdir_rel = str(LIBDIR.relative_to(REPO))
+    libdir_rel = os.path.relpath(LIBDIR, REPO)
     shipped = sorted(set(archives) | {
         p[len(libdir_rel) + 1:] if p.startswith(libdir_rel + "/") else p for p in pkg})
     note_examined(len(shipped), "shipped file")
@@ -2871,15 +2897,9 @@ def gated_link_check(failures, archives):
     by a link, and through v0.14.0 no leg ever performed one: the §3 header
     leg resolves nistcurves.inc against the archives UNGATED only.
 
-    SCOPE, stated exactly, because the obvious overclaim is wrong. This leg
-    proves the LIBRARY is self-consistent under the gate -- it does not prove
-    a consumer's imports of nistcurves.inc resolve under it. ca65 drops an
-    `.import` nothing references, so the HEADER_STUB object carries exactly
-    one import (`__LOADADDR__`, checked with od65), and the header therefore
-    contributes nothing to the link. A gated defect confined to the header --
-    the header still declaring an import of a name the gate deletes -- stays
-    invisible here. Closing that needs a stub that actually references the
-    public surface (the SMOKE lists are the obvious source); it is not closed.
+    SCOPE: the link uses a stub that references every name the header
+    declares under each switch set (issue #170, referencing_header_stub), so
+    a header still declaring a name the gate deletes fails here too.
 
     The gap is not academic, because the object level cannot see it. Each
     object can be individually correct under the gate while the LINK fails:
@@ -3463,8 +3483,7 @@ def footprint_basis_check(failures):
     import tempfile
     print("\n=== §5 footprint basis (od65 sums == real placed sizes) ===")
     # Assemble from source into a scratch dir rather than reading build/*.o:
-    # other legs in this file wipe the tree as a side effect, and a leg that
-    # silently measures whatever objects happen to survive is the ambient-state
+    # a leg that silently measures whatever objects happen to survive is the ambient-state
     # version of the vacuity problem. Deriving the module list from the
     # Makefile also means a new src file cannot quietly escape the check.
     mk = _src_text(REPO / "Makefile")
@@ -4490,16 +4509,35 @@ def abi_step_reason(text, k):
 
 
 def abi_step_removals(text, k):
-    """The names step k -> k+1 declares removed in src/lib_version.s: the
-    union of every `; k -> k+1 removes: a b c` line (none = removes nothing).
+    """name -> [scope, ...] for step k -> k+1's `removes:` lines.
+
+    `; k -> k+1 removes: a b c` declares names gone from EVERY baseline row
+    (archive and mode) that exported them. A partial removal says where:
+    `; k -> k+1 removes: a b [from x.a y.a]`, optionally naming a mode
+    (`default` / `nobare`) inside the brackets. A scope is (archives or None
+    for all, modes or None for all). Without the scope, one line written for
+    one archive's drop waived the same name everywhere for the rest of the
+    cycle.
 
     The declaration is source text written with the change, never read back
     from the build being checked: a list derived from the archives would
     approve whatever they happen to lack (self-comparison)."""
-    names = set()
+    decls = {}
     for m in re.finditer(rf"^;\s*{k}\s*->\s*{k + 1}\s+removes:(.*)$", text, re.M):
-        names |= set(re.findall(r"[A-Za-z_]\w*", m.group(1)))
-    return names
+        body = m.group(1)
+        sm = re.search(r"\[([^\]]*)\]", body)
+        scope = (None, None)
+        if sm:
+            toks = [t for t in re.split(r"[\s,]+", sm.group(1)) if t and t != "from"]
+            arch = frozenset(t for t in toks if t.endswith(".a"))
+            modes = frozenset(t for t in toks if t in ("default", "nobare"))
+            if not toks or set(toks) - arch - modes:
+                raise ValueError(f"unreadable scope in removes line: {sm.group(0)}")
+            scope = (arch or None, modes or None)
+            body = body[:sm.start()] + body[sm.end():]
+        for n in re.findall(r"[A-Za-z_]\w*", body):
+            decls.setdefault(n, []).append(scope)
+    return decls
 
 
 def abi_step_archive_removals(text, k):
@@ -4676,9 +4714,10 @@ def abi_surface_check(failures, archives):
                             f"{ABI_REASON_MIN_WORDS} words>` line in "
                             "src/lib_version.s; a bare arrow is not a reason")
             print(f"  ABI FAIL: unexplained step(s) {missing}")
-        declared, decl_arch = set(), set()
+        declared, decl_arch = {}, set()
         for k in range(base_abi, cur_abi):
-            declared |= abi_step_removals(lv, k)
+            for n, scopes in abi_step_removals(lv, k).items():
+                declared.setdefault(n, []).extend(scopes)
             decl_arch |= abi_step_archive_removals(lv, k)
         for a in sorted(set(gone_archives) - decl_arch):
             failures.append(f"abi surface: {tag} shipped {a}, which is no longer "
@@ -4692,8 +4731,33 @@ def abi_surface_check(failures, archives):
             failures.append(f"abi surface: src/lib_version.s declares archive {a} "
                             f"removed in ABI {base_abi} -> {cur_abi}, but {why}")
             print(f"  ABI FAIL: false archive removal {a}: {why}")
-        undeclared = sorted(set(gone_names) - declared)
-        stale = sorted(declared - set(gone_names))
+        undeclared = sorted(set(gone_names) - set(declared))
+        stale = sorted(set(declared) - set(gone_names))
+        # A declared name is held to its own scope, row by row.
+        for n in sorted(set(declared) & set(gone_names)):
+            had = {(mode, a) for mode, mrows in modes.items()
+                   for a, names in mrows.items() if n in names}
+            gone_at = {tuple(key.split(":", 1))
+                       for key, v in removed.items() if n in v}
+            had = {(m_, a) for m_, a in had
+                   if a not in gone_archives or (m_, a) in gone_at}
+            allowed = {(m_, a) for m_, a in had
+                       for arch, ms in declared[n]
+                       if (arch is None or a in arch) and (ms is None or m_ in ms)}
+            outside = sorted(f"{m_}:{a}" for m_, a in gone_at - allowed)
+            kept = sorted(f"{m_}:{a}" for m_, a in allowed - gone_at)
+            if outside:
+                failures.append(
+                    f"abi surface: {n} is gone from {outside}, outside the scope "
+                    f"its `removes:` line declares")
+                print(f"  ABI FAIL: {n} removed outside its declared scope: {outside}")
+            if kept:
+                failures.append(
+                    f"abi surface: {n} is declared removed from {kept[:6]}"
+                    f"{' ...' if len(kept) > 6 else ''} which still export(s) it "
+                    "-- an unscoped `removes:` means gone everywhere; scope a "
+                    "partial removal as `removes: <names> [from <x.a>]`")
+                print(f"  ABI FAIL: {n} declared removed but still exported by {kept[:6]}")
         if undeclared:
             where = sorted(k for k, v in removed.items() if set(v) & set(undeclared))
             failures.append(
@@ -5377,16 +5441,49 @@ def od65_extraction_canary(failures):
             print(f"  CANARY FAIL [od65_value]: {HARD} unreadable")
         else:
             print(f"  canary OK [od65_value] ({HARD})")
+        # A probe object with the two hard cases no tree object need contain:
+        # a 24-character ZEROPAGE name (no slot name has that length, so the
+        # zp reader was never shown it) and a LABEL export, which od65 prints
+        # with no Value: line -- a reader not bounded to one record returns the
+        # next symbol's number for it (t4-archives-a-5).
+        zphard = "nistcurves_zp_canary_x24"
+        assert len(zphard) == 24, "zp probe symbol is no longer the hard case"
+        with tempfile.TemporaryDirectory() as td:
+            src, obj = Path(td) / "c.s", Path(td) / "c.o"
+            src.write_text(
+                f".exportzp {zphard}\n{zphard} = $42\n"
+                ".export a_canary_const, m_canary_label, z_canary_const\n"
+                "a_canary_const = $1111\nz_canary_const = $2222\n"
+                "m_canary_label:\n\t.byte 0\n")
+            rc, aout = sh(["ca65", "--cpu", "6502", "-o", str(obj), str(src)])
+            zp = None if rc else od65_zp_exports(obj)
+            label = "unassembled" if rc else od65_value([obj], "m_canary_label")
+            const = None if rc else od65_value([obj], "z_canary_const")
+        if label is not None or const != 0x2222:
+            failures.append(f"od65 canary: od65_value() gives {label!r} for a "
+                            f"label export (want None) and {const!r} for a "
+                            "constant (want 8738) -- it reads past its record")
+            print(f"  CANARY FAIL [od65_value]: label={label!r} const={const!r}")
+        else:
+            print("  canary OK [od65_value] (a label export reads as no value)")
+        if zp is None or zp.get(zphard) != 0x42:
+            failures.append(f"od65 canary: od65_zp_exports() does not return "
+                            f"the 24-character {zphard} (got {zp!r})")
+            print(f"  CANARY FAIL [od65_zp_exports]: {zphard} missing: {zp!r}")
+        else:
+            print(f"  canary OK [od65_zp_exports] ({zphard})")
         zpo = BUILD / "zp_config.o"
         zp = od65_zp_exports(zpo) if zpo.exists() else None
-        if zp is None:
+        if not zp:
             failures.append("od65 canary: od65_zp_exports() could not read "
                             "zp_config.o, so the ZP audits' reader is unexercised")
             print("  CANARY FAIL [od65_zp_exports]: unreadable")
         else:
             print(f"  canary OK [od65_zp_exports] ({len(zp)} slots read)")
         exp = od65_export_names(probe_obj)
-        if exp is None or HARD not in exp:
+        # COUNT_MISMATCH first: it is the sentinel a dropped name produces,
+        # and `in` on it raises instead of diagnosing (g5-6).
+        if exp is None or exp is COUNT_MISMATCH or HARD not in exp:
             failures.append("od65 canary: od65_export_names() drops the "
                             f"24-character {HARD} -- the gated-surface and "
                             "zp-alias audits run through it")
@@ -5657,7 +5754,7 @@ def _knob_staleness_legs(failures, kb):
     # stamp passed. Negative-tested by making exactly that edit: with only the
     # ZP legs the check still reported OK; with this leg it fails on the
     # unchanged bare-export surface. Runs before the ZP legs because a knob
-    # change wipes build/*.o, and the ZP legs' final default-build leg is what
+    # change wipes kb/*.o, and the ZP legs' final default-build leg is what
     # leaves zp_config.o current for the incrementality assertion.
     def bare_version_exported():
         return "LIB_VERSION_MAJOR" in od65_names(kb / "lib_version.o",
@@ -5835,11 +5932,32 @@ def run_leg(failures, label, fn, *args):
         return False
 
 
+PRECALC_DOC = REPO / "docs" / "precalc-tables.md"
+
+
+def precalc_doc_values():
+    """table -> {SIZE, REGION, SHARED} from docs/precalc-tables.md, the twin
+    src/precalc_manifest.s claims to be in lock-step with. Independent of the
+    source on purpose: a number read back from the build proves nothing."""
+    out = {}
+    for ln in _src_text(PRECALC_DOC).splitlines():
+        cells = [c.strip() for c in ln.strip().strip("|").split("|")]
+        m = re.fullmatch(r"`(\w+)`", cells[0]) if len(cells) >= 6 else None
+        if m and cells[1].isdigit() and cells[2] in ("RAM", "REU"):
+            out[m.group(1)] = {
+                "SIZE": int(cells[1]),
+                "REGION": {"RAM": 1, "REU": 2}[cells[2]],
+                "SHARED": 1 if cells[5].startswith("Shareable") else 0,
+            }
+    return out
+
+
 @leg
 def archive_contract_check(failures, archives, name):
     """Per-archive legs: (a) closure, (a2) provider pins, (a3) manifest
     values, (a4) footprint measurement, (b) dummy-link smoke rows."""
     archive_path = LIBDIR / name
+    ARCHIVES_CONTRACTED.add(name)
     print(f"=== {name} ===")
     allow = KNOWN_EXTERNAL.get(name)
     if allow is None:
@@ -5888,6 +6006,24 @@ def archive_contract_check(failures, archives, name):
             print(f"  closure OK: 0 unexpected of {len(unresolved)} unresolved; "
                   "allowlist empty (shrink-direction dormant)")
 
+    # (a1) every zero-page slot the archive defines is imported by one of its
+    # own members (t4-a-6): otherwise the §5 ZP claim counts a dead byte, the
+    # issue #90 defect. zp_config* define; zp_aliases* only re-export.
+    slots, used = set(), set()
+    for mod in mods:
+        o = BUILD / (mod + ".o")
+        if mod.startswith("zp_config"):
+            slots |= od65_names(o, "--dump-exports")
+        elif not mod.startswith("zp_aliases"):
+            used |= od65_names(o, "--dump-imports")
+    note_examined(len(slots), "zp slot")
+    if not slots or slots - used:
+        failures.append(f"{name}: zero-page slot(s) claimed that no member "
+                        f"imports: {sorted(slots - used) or '(no slot read)'}")
+        print(f"  ZP FAIL: unused slot(s) {sorted(slots - used)}")
+    else:
+        print(f"  zp use OK (all {len(slots)} claimed slots imported)")
+
     # (a2) SPEC §8.2 provider presence/absence pins (issue #81).
     missing = sorted(MUST_EXPORT.get(name, set()) - exports)
     leaked = sorted(MUST_NOT_EXPORT.get(name, set()) & exports)
@@ -5915,6 +6051,27 @@ def archive_contract_check(failures, archives, name):
             print(f"  VALUE FAIL: {sym} = {got}, expected {want}")
     if MANIFEST_VALUES.get(name):
         print("  manifest value pins OK (§5 equates match the pinned table)")
+
+    # (a3b) §8.4 precalc VALUES. Presence alone passed a 24 KB comb table
+    # advertised as 16 KB, which lets a neighbour's REU data overlap it.
+    doc = precalc_doc_values()
+    wrong = []
+    for sym in sorted(MUST_EXPORT.get(name, set())):
+        pm = re.fullmatch(
+            r"LIB(?:_NISTCURVES)?_PRECALC_(\w+)_(SIZE|REGION|SHARED)", sym)
+        if not pm:
+            continue
+        want = doc.get(pm.group(1), {}).get(pm.group(2))
+        got = od65_value(obj_paths, sym)
+        note_examined(1, "precalc value")
+        if want is None or got != want:
+            wrong.append(f"{sym} = {got}, docs/precalc-tables.md says {want}")
+    if wrong:
+        failures.append(f"{name}: precalc value(s) disagree: {wrong}")
+        print(f"  VALUE FAIL: precalc {wrong}")
+    else:
+        print("  precalc values OK (SIZE/REGION/SHARED match "
+              "docs/precalc-tables.md)")
 
     # (a4) §5 footprint MEASUREMENT (issue #142). The pins above compare
     # the manifest against MANIFEST_VALUES -- a hard-coded copy of the same
@@ -6040,6 +6197,16 @@ def archive_population_check(failures, archives):
         print("  POPULATION FAIL: no archives parsed")
         return
     bad = False
+    heads = makefile_archive_targets()
+    if heads != built:
+        failures.append(
+            f"archive population: the Makefile has rules for archive(s) "
+            f"{sorted(heads - built)} that the recipe parser did not read "
+            f"(parsed but no rule head found: {sorted(built - heads)}), so no "
+            "per-archive leg covers them")
+        print(f"  POPULATION FAIL: rule heads {sorted(heads - built)} unparsed, "
+              f"parsed-without-head {sorted(built - heads)}")
+        bad = True
     every = set().union(*(set(v) for v in MANIFEST_VALUES.values()))
     for aname, row in sorted(MANIFEST_VALUES.items()):
         short = sorted(every - set(row))
@@ -6236,6 +6403,28 @@ def sha2_colink_check(failures, archives):
             failures.append(f"sha2 co-link: NOT EXAMINED: {SHA2_MISSING}")
             print(f"  CO-LINK FAIL: NOT EXAMINED: {SHA2_MISSING}")
             return
+        have = (SHA2_DIR / "VERSION").read_text().strip()
+        pm = re.search(r"pinned to \*\*v([0-9.]+[0-9])\*\*",
+                       _src_text(REPO / "README.md"))
+        note_examined(1, "c64-sha2 version")
+        if not pm or pm.group(1) != have:
+            failures.append(
+                f"sha2 co-link: libs/sha2 is v{have} but README.md pins "
+                f"v{pm.group(1) if pm else '?'} -- run `git submodule update "
+                "--init`, or move the README with the pin")
+            print(f"  CO-LINK FAIL: libs/sha2 v{have} != README pin "
+                  f"v{pm.group(1) if pm else '?'}")
+        link_rc, link_out = sh(["git", "-C", str(REPO), "ls-tree", "HEAD",
+                                "libs/sha2"])
+        lm = re.match(r"160000 commit ([0-9a-f]+)", link_out)
+        if not link_rc and lm:          # no git tree: the VERSION check stands
+            head_rc, head = sh(["git", "-C", str(SHA2_DIR), "rev-parse", "HEAD"])
+            if head_rc or head.strip() != lm.group(1):
+                failures.append(
+                    f"sha2 co-link: libs/sha2 is at {head.strip()[:12]}, the "
+                    f"pinned commit is {lm.group(1)[:12]}")
+                print(f"  CO-LINK FAIL: submodule at {head.strip()[:12]}, pin "
+                      f"{lm.group(1)[:12]}")
         sb = td / "sha2"
         rc, out = sh([MAKE_PROG, "-C", str(SHA2_DIR), f"BUILD_DIR={sb}",
                       "CONTRACT_DEFINES=", "CONTRACT_ZP_DEFINES=",
@@ -6306,7 +6495,7 @@ def sha2_colink_check(failures, archives):
         print(f"  stale nistcurves-p384-sha384.a on the link line: refused in "
               f"{refused} of {linked} links")
         print(f"  co-link OK ({linked} wrapper links: {len(SHA2_WRAPPER_ARCHIVES)} "
-              "archives x fast/compact/full c64-sha2, no duplicate, unresolved "
+              f"archives x fast/compact/full c64-sha2 v{have}, no duplicate, unresolved "
               "name or warning)")
 
 
@@ -6334,6 +6523,8 @@ def _leg_shaped_functions():
     import ast
     tree = ast.parse(Path(__file__).read_text())
     found = {}
+    top = [n.name for n in tree.body if isinstance(n, ast.FunctionDef)]
+    dups = sorted({n for n in top if top.count(n) > 1})
     for node in ast.walk(tree):
         if not isinstance(node, ast.FunctionDef):
             continue
@@ -6364,7 +6555,7 @@ def _leg_shaped_functions():
             decorated = any(isinstance(d, ast.Name) and d.id == "leg"
                             for d in node.decorator_list)
             found[node.name] = decorated
-    return found
+    return found, dups
 
 
 @leg
@@ -6376,7 +6567,13 @@ def leg_registry_check(failures, registered):
     _run_all_legs from the run log, outside any leg, so deleting this leg's
     own registration is caught as well (re-review C)."""
     print("\n=== leg registry (leg-shaped functions vs @leg vs registered) ===")
-    shaped = _leg_shaped_functions()
+    shaped, dups = _leg_shaped_functions()
+    if dups:
+        # every count here is keyed by name, so the later definition replaces
+        # the earlier leg and nothing else notices (g5-5)
+        failures.append(f"leg registry: function(s) {dups} defined more than "
+                        "once -- the earlier definition never runs")
+        print(f"  REGISTRY FAIL: redefined {dups}")
     note_examined(len(shaped), "leg-shaped function")
     undecorated = {n for n, d in shaped.items() if not d}
     missing = sorted(undecorated - set(LEG_REGISTRY_EXEMPT))
@@ -6393,7 +6590,7 @@ def leg_registry_check(failures, registered):
     if not_leg:
         failures.append(f"leg registry: registered {not_leg} carry no @leg")
         print(f"  REGISTRY FAIL: registered but undecorated {not_leg}")
-    if not (missing or stale_exempt or not_leg):
+    if not (missing or stale_exempt or not_leg or dups):
         print(f"  registry OK ({len(LEG_FUNCS)} @leg functions, "
               f"{len(LEG_REGISTRY_EXEMPT)} ratcheted exemptions, "
               f"{len(shaped)} leg-shaped functions scanned)")
@@ -6443,6 +6640,8 @@ def main():
         print("usage: check_archives.py [--make PROG]", file=sys.stderr)
         return 2
     print(f"[make] {shutil.which(MAKE_PROG) or MAKE_PROG}")
+    print(f"[build] objects in {BUILD}, archives in {LIBDIR}")
+    os.chdir(REPO)          # several legs name sources as src/...
     return _run_all_legs()
 
 
@@ -6484,9 +6683,8 @@ def _run_all_legs():
         ("APP_OWNED buffer ownership", app_owned_buffer_ownership_check, (failures,)),
         ("c64-sha2 dependency surface", sha2_surface_check, (failures, archives)),
         ("c64-sha2 co-link", sha2_colink_check, (failures, archives)),
-        # Runs last by design: its knob-change legs wipe build/*.o via the
-        # Makefile stamp, and the final default-build leg restores only the
-        # object it exercises.
+        # Last because it is the slowest; its knob changes build in a
+        # throwaway BUILD_DIR, so no other leg depends on the order.
         ("knob staleness + §6.2 ZP override", defines_staleness_check, (failures,)),
     ]
     registered = {fn.__name__ for _, fn, _ in legs} | {"leg_registry_check"}
@@ -6513,6 +6711,13 @@ def _run_all_legs():
     if never:
         failures.append(f"run log: @leg functions {never} never ran -- a "
                         "registration or a sub-leg call was dropped")
+    # Per-archive coverage by NAME: "entered" above is satisfied by one archive.
+    skipped = sorted(set(archives) - ARCHIVES_CONTRACTED)
+    print(f"per-archive: {len(set(archives) & ARCHIVES_CONTRACTED)} of "
+          f"{len(archives)} archives contract-checked")
+    if skipped:
+        failures.append(f"run log: no archive contract leg ran for {skipped}")
+        print(f"  RUN LOG FAIL: no contract leg for {skipped}")
     # Zero-examination guard (re-review E2).
     zero = sorted(set(LEG_ZERO_EXAMINED) - set(LEGS_MAY_EXAMINE_NONE))
     stale_none = sorted(n for n in LEGS_MAY_EXAMINE_NONE
