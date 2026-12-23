@@ -30,10 +30,11 @@ Oracle model (same shape as tools/vectors/README.md):
      and `cryptography.verify` must agree with the column (a
      disagreement is a hard failure, not a warning -- the vectors are
      verbatim NIST; if the oracle and NIST differ something is broken).
-     The fast-mode subset is balanced (`select_cavp_subset`): one
-     vector of every Result class present comes first, so e.g. the
-     P-384 fast subset always carries an `F (1 - Message changed)`
-     vector; `--full` runs every vector in the file.
+     The fast-mode subset is balanced (`select_cavp_complement`, the
+     five vectors test_ecdsa_adversarial.py does not run): one vector of
+     every Result class present comes first, so e.g. the P-384 fast
+     subset always carries an `F (1 - Message changed)` vector; `--full`
+     runs every vector in the file.
 
 Usage:
     python3 tools/test_ecdsa_verify.py           # 5 CAVP vectors/curve
@@ -74,21 +75,14 @@ LABELS_PATH = os.path.join(PROJECT_ROOT, "build",
 
 sys.path.insert(0, PROJECT_ROOT)
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from audit_common import (  # noqa: E402
+    exit_status, reject_unknown_args, warn_if_vice_running,
+)
 from tools.vectors import (  # noqa: E402
     P256_N, P384_N,
     P256_P, P256_B, P384_P, P384_B,
 )
-
-
-def _warn_if_vice_running():
-    import subprocess, sys
-    try:
-        res = subprocess.run(["pgrep", "-c", "x64sc"], capture_output=True, text=True, timeout=2)
-        n = int(res.stdout.strip() or "0")
-        if n > 0:
-            print(f"WARNING: {n} other x64sc instance(s) already running - wall-clock timings may be unreliable.", file=sys.stderr)
-    except Exception:
-        pass  # preflight must never block test execution
 
 
 # ----------------------------------------------------------------------------
@@ -430,6 +424,36 @@ def run_q_validation_tests(transport, labels, curve, vec, byte_len, hash_name):
     return passed, failed
 
 
+def run_u1_zero_tests(transport, labels, curve, byte_len):
+    """h = 0 gives u1 = 0, so R = u2*Q alone: the only rows that reach the
+    u1*G = infinity join (and, on ECDSA_NO_COMB, a zero scalar through the
+    ladder)."""
+    passed = failed = 0
+    n = {"p256": P256_N, "p384": P384_N}[curve]
+    curve_obj = {"p256": ec.SECP256R1(), "p384": ec.SECP384R1()}[curve]
+    c64 = {"p256": c64_verify_256, "p384": c64_verify_384}[curve]
+    d = 2 + secrets.randbelow(n - 3)
+    k = 2 + secrets.randbelow(n - 3)
+    q = ec.derive_private_key(d, curve_obj).public_key().public_numbers()
+    r = ec.derive_private_key(k, curve_obj).public_key().public_numbers().x % n
+    s = pow(k, -1, n) * r * d % n
+    h = bytes(byte_len)
+    for rr, expected_c, tag in ((r, 0, "valid"), (r % (n - 1) + 1, 1, "r+1")):
+        if oracle_verify(curve, rr, s, h, q.x, q.y) != (expected_c == 0):
+            print(f"  FAIL [{curve}] u1=0 {tag}: oracle disagrees (test bug)")
+            failed += 1
+            continue
+        got_c = c64(transport, labels, rr, s, h, q.x, q.y)
+        if got_c == expected_c:
+            print(f"  PASS [{curve}] u1=0 {tag}: C={got_c}")
+            passed += 1
+        else:
+            print(f"  FAIL [{curve}] u1=0 {tag}: want C={expected_c}, got "
+                  f"C={got_c}; d={d:#x} k={k:#x}")
+            failed += 1
+    return passed, failed
+
+
 _CAVP_RESULT_RE = re.compile(r"^([PF])\s*\(\s*(\d+)\s*(?:-\s*(.*?))?\s*\)\s*$")
 
 
@@ -472,13 +496,23 @@ def select_cavp_subset(vectors, n_max):
     return (head + tail)[:n_max]
 
 
+def select_cavp_complement(vectors, n_max):
+    """Balanced subset disjoint from select_cavp_subset(vectors, n_max), which
+    is what test_ecdsa_adversarial.py runs in fast mode, so the two suites
+    together cover twice as many CAVP vectors in the same time."""
+    if n_max is None or n_max >= len(vectors):
+        return list(vectors)
+    other = select_cavp_subset(vectors, n_max)
+    return select_cavp_subset([v for v in vectors if v not in other], n_max)
+
+
 def run_cavp_tests(transport, labels, curve, hash_alg, path, section, n_max):
     """NIST CAVP SigVer vectors for one curve/hash pair.
 
     Each vector's Result column is parsed (`parse_cavp_result`) and the
     parsed verdict is what the C64 is held to; the `cryptography` oracle
     must agree with the column for every vector in the file (hard fail
-    otherwise). Fast mode runs `select_cavp_subset(vectors, n_max)`."""
+    otherwise). Fast mode runs `select_cavp_complement(vectors, n_max)`."""
     passed = failed = 0
     vectors = load_sigver_vectors(path, section)
     if not vectors:
@@ -497,7 +531,7 @@ def run_cavp_tests(transport, labels, curve, hash_alg, path, section, n_max):
     if failed:
         return passed, failed
 
-    subset = select_cavp_subset(vectors, n_max)
+    subset = select_cavp_complement(vectors, n_max)
     classes = sorted({parse_cavp_result(v["raw_result"])[0] for v in vectors})
     covered = sorted({parse_cavp_result(v["raw_result"])[0] for v in subset})
     if covered != classes:
@@ -668,12 +702,16 @@ def run_tests(transport, labels, run_full):
         ("P-384 issue #66 Q validation (4 negatives)",
          lambda: run_q_validation_tests(transport, labels, "p384",
                                         RFC6979_P384, 48, "sha384")),
-        (f"P-256 NIST CAVP SigVer ({n_cavp or "all"} vectors, Result asserted)",
+        ("P-256 u1 = 0 (h = 0: 1 positive + 1 negative)",
+         lambda: run_u1_zero_tests(transport, labels, "p256", 32)),
+        ("P-384 u1 = 0 (h = 0: 1 positive + 1 negative)",
+         lambda: run_u1_zero_tests(transport, labels, "p384", 48)),
+        (f"P-256 NIST CAVP SigVer ({n_cavp or 'all'} vectors, Result asserted)",
          lambda: run_cavp_tests(
              transport, labels, "p256", hashlib.sha256,
              os.path.join(PROJECT_ROOT, "tools/vectors/nist_p256_sigver.rsp"),
              "P-256,SHA-256", n_cavp)),
-        (f"P-384 NIST CAVP SigVer ({n_cavp or "all"} vectors, Result asserted)",
+        (f"P-384 NIST CAVP SigVer ({n_cavp or 'all'} vectors, Result asserted)",
          lambda: run_cavp_tests(
              transport, labels, "p384", hashlib.sha384,
              os.path.join(PROJECT_ROOT, "tools/vectors/nist_p384_sigver.rsp"),
@@ -686,6 +724,9 @@ def run_tests(transport, labels, run_full):
         print(f"\n--- {name} ---")
         try:
             p, f = fn()
+            if p + f == 0:
+                print("  ERROR: group ran zero rows")
+                f = 1
             total_p += p; total_f += f
             status = "OK" if f == 0 else "FAIL"
             print(f"  {status}: {p}/{p+f} passed")
@@ -697,7 +738,8 @@ def run_tests(transport, labels, run_full):
 
 
 def main():
-    _warn_if_vice_running()
+    warn_if_vice_running()
+    reject_unknown_args(sys.argv[1:], __doc__, ("--full",))
     run_full = "--full" in sys.argv[1:]
 
     os.chdir(PROJECT_ROOT)
@@ -714,7 +756,7 @@ def main():
     if not os.path.exists(PRG_PATH):
         print(f"FATAL: {PRG_PATH} not found after build")
         sys.exit(1)
-    print(f"Built: {PRG_PATH}")
+    print(f"PRG under test: {PRG_PATH}")
 
     labels = Labels.from_file(LABELS_PATH)
     required = [
@@ -795,8 +837,9 @@ def main():
     print(f"\n{'='*60}")
     print(f"Results: {passed}/{total} passed, {failed} failed")
     print(f"Mode: {'full' if run_full else 'fast'}")
+    print(f"PRG under test: {PRG_PATH}")
     print(f"{'='*60}")
-    sys.exit(0 if failed == 0 else 1)
+    sys.exit(exit_status(passed, failed))
 
 
 if __name__ == "__main__":
