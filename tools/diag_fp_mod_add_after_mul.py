@@ -33,9 +33,10 @@ sys.path.insert(0, os.path.join(PROJECT_ROOT, "tools"))
 
 from c64_test_harness import (  # noqa: E402
     Labels, ViceConfig, ViceInstanceManager,
-    read_bytes, write_bytes, jsr, wait_for_text,
+    read_bytes, write_bytes, jsr,
 )
 from vectors import P256  # noqa: E402
+from diag_fp_mul import wait_for_init  # noqa: E402
 
 PRG_PATH = os.path.join(PROJECT_ROOT, "build", "nist-curves.prg")
 LABELS_PATH = os.path.join(PROJECT_ROOT, "build", "labels.txt")
@@ -107,26 +108,31 @@ def main():
         inst = mgr.acquire()
         print(f"VICE PID={inst.pid}, port={inst.port}")
         transport = inst.transport
-        wait_for_text(transport, "READY.", timeout=600.0, verbose=False)
+        print("Waiting for init sentinel...")
+        if not wait_for_init(transport):
+            print("FATAL: init sentinel not set within timeout")
+            mgr.release(inst)
+            sys.exit(1)
         write_bytes(transport, 0x0339, bytes([0x4C, 0x39, 0x03]))
-        print("Init tables...")
-        jsr(transport, labels["sqtab_init"], timeout=30.0)
-        jsr(transport, labels["reu_mul_init"], timeout=300.0)
-        print("Tables ready.")
 
         set_ptr(transport, labels["fp_misc"], labels["ec_p256"])
 
         # Run an fp_mul and fp_sqr first to dirty REU/fp_wide -- mirrors the
         # test order where fp_sqr runs immediately before fp_mod_add tests.
         print("\nDirtying REU state via fp_mul/fp_sqr (5 random ops)...")
-        for _ in range(5):
+        failures = 0
+        for n in range(5):
             x = int.from_bytes(bytes(rng.getrandbits(8) for _ in range(32)), "little")
             y = int.from_bytes(bytes(rng.getrandbits(8) for _ in range(32)), "little")
-            fp_mul(transport, labels, x, y)
-            fp_sqr(transport, labels, x)
+            if fp_mul(transport, labels, x, y) != x * y:
+                failures += 1
+                print(f"  dirty #{n}: FAIL fp_mul({x:#x}, {y:#x})")
+            if fp_sqr(transport, labels, x) != x * x:
+                failures += 1
+                print(f"  dirty #{n}: FAIL fp_sqr({x:#x})")
+        mul_failures = failures
         print("REU dirty.\n")
 
-        failures = 0
         for i in range(n_cases):
             while True:
                 a = int.from_bytes(bytes(rng.getrandbits(8) for _ in range(32)), "little")
@@ -157,7 +163,8 @@ def main():
 
         mgr.release(inst)
 
-    print(f"\n{failures}/{n_cases} cases failed")
+    print(f"\n{failures - mul_failures}/{n_cases} cases failed, "
+          f"{mul_failures}/10 fp_mul/fp_sqr products wrong")
     sys.exit(0 if failures == 0 else 1)
 
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """diag_fp_mul.py -- isolation timing for fp_mul under VICE.
 
-Boots the standalone PRG, initializes sqtab + reu tables, then JSRs
-fp_mul N times with fixed inputs, recording per-call wall-clock between
+Boots the standalone PRG, waits for its $02A7 init sentinel, then JSRs
+fp_mul N times with fixed inputs, checking each product against Python's, recording per-call wall-clock between
 JSR and the breakpoint hitting back. If timing is uniformly fast the
 "timeouts" we see in test_fp256 are not from fp_mul itself; if bimodal
 (fast + occasional hang/long), it's a state-residue bug.
@@ -10,6 +10,9 @@ JSR and the breakpoint hitting back. If timing is uniformly fast the
 Also captures the VICE pid so the parent can spot-check whether VICE is
 still alive after a timeout (read_memory still works -> harness lost an
 event; VICE dead -> C64-side hang).
+
+Exit status: 0 every product was right; 1 boot timeout, a call that failed,
+or a wrong product.
 """
 from __future__ import annotations
 
@@ -24,7 +27,7 @@ sys.path.insert(0, os.path.join(PROJECT_ROOT, "tools"))
 
 from c64_test_harness import (
     Labels, ViceConfig, ViceInstanceManager,
-    read_bytes, write_bytes, jsr, wait_for_text,
+    read_bytes, write_bytes, jsr,
 )
 
 PRG_PATH = os.path.join(PROJECT_ROOT, "build", "nist-curves.prg")
@@ -36,6 +39,18 @@ OPERAND_B = 0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5
 
 def set_ptr(transport, zp_addr, target):
     write_bytes(transport, zp_addr, bytes([target & 0xFF, (target >> 8) & 0xFF]))
+
+
+def wait_for_init(transport, timeout=600.0):
+    """Poll the $02A7 sentinel main.s writes after all init.  True once seen.
+    A binmon read pauses the CPU, so resume after every miss."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if read_bytes(transport, 0x02A7, 1)[0] == 0x42:
+            return True
+        transport.resume()
+        time.sleep(0.5)
+    return False
 
 
 def main():
@@ -63,22 +78,13 @@ def main():
 
         transport = inst.transport
 
-        grid = wait_for_text(transport, "READY.", timeout=600.0, verbose=False)
-        if grid is None:
-            print("FATAL: VICE did not reach READY")
+        if not wait_for_init(transport):
+            print("FATAL: init sentinel not set within timeout")
             mgr.release(inst)
             sys.exit(1)
-        print(f"READY at t={time.monotonic()-t_start:.1f}s")
+        print(f"Init complete at t={time.monotonic()-t_start:.1f}s")
 
         write_bytes(transport, 0x0339, bytes([0x4C, 0x39, 0x03]))
-
-        t_init0 = time.monotonic()
-        jsr(transport, labels["sqtab_init"], timeout=30.0)
-        print(f"sqtab_init done: {time.monotonic()-t_init0:.1f}s")
-
-        t_init1 = time.monotonic()
-        jsr(transport, labels["reu_mul_init"], timeout=300.0)
-        print(f"reu_mul_init done: {time.monotonic()-t_init1:.1f}s")
 
         # Stage operands
         a_bytes = OPERAND_A.to_bytes(32, "little")
@@ -88,6 +94,7 @@ def main():
         set_ptr(transport, labels["fp_src1"], labels["fp_tmp1"])
         set_ptr(transport, labels["fp_src2"], labels["fp_tmp2"])
 
+        expected = (OPERAND_A * OPERAND_B).to_bytes(64, "little")
         timings = []
         first_result = None
         any_failure = False
@@ -100,13 +107,19 @@ def main():
                 timings.append(dt)
                 if first_result is None:
                     first_result = bytes(read_bytes(transport, labels["fp_wide"], 64))
+                    correct = (first_result == expected)
                     print(f"  iter#{i:02d} dt={dt*1000:.1f}ms first_result_hash="
-                          f"{hash(first_result) & 0xffffffff:08x}")
+                          f"{hash(first_result) & 0xffffffff:08x} "
+                          f"correct={correct}")
+                    if not correct:
+                        any_failure = True
                 else:
                     cur = bytes(read_bytes(transport, labels["fp_wide"], 64))
                     same = (cur == first_result)
-                    print(f"  iter#{i:02d} dt={dt*1000:.1f}ms same_result={same}")
-                    if not same:
+                    correct = (cur == expected)
+                    print(f"  iter#{i:02d} dt={dt*1000:.1f}ms same_result={same} "
+                          f"correct={correct}")
+                    if not same or not correct:
                         any_failure = True
             except Exception as e:
                 dt = time.monotonic() - t0
