@@ -92,7 +92,9 @@ byte-identical to the one built before these changes.
   bus-trace delta is printed for a capture that dropped packets.
 - **VICE and REU benches:** output buffers are poisoned before the oracle
   gate, `fp_mod_add:wrap` / `fp_mod_sub:borrow` rows time the correction arm,
-  and `bench_reu_mult.py` exits 1 on a wrong product.
+  and `bench_reu_mult.py` exits 1 on a wrong product. `fp_mod_add:nocarry`
+  rows (VICE and Ultimate benches) take the carry-free reduce route, and
+  `make check-bench-tools` now drives the VICE benches' gates too.
 - **REU settle probe (`test_reu_mul_u64.py`):** a ladder on which nothing
   failed now reads `ANCHORING: INCONCLUSIVE`; a wrong host read or a DMA
   timeout is a FAIL; new exit status 6 (device not restored) and 7

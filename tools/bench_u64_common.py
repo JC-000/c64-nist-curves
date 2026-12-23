@@ -1157,6 +1157,7 @@ def self_test() -> int:
             fakes.rescale_legs(check, client, prg_path)
             fakes.gate_legs(check, client, prg_path)
             fakes.arm_legs(check, client, prg_path)
+            fakes.vice_gate_legs(check)
             fakes.debug_stream_legs(check, client, prg_path)
             fakes.reu_mult_legs(check, prg_path)
             fakes.diag_legs(check, client, prg_path)

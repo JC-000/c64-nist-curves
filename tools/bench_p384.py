@@ -350,6 +350,14 @@ def setup_field_wrap(transport, labels):
     write_bytes(transport, labels["fp384_tmp2"], int_to_le_bytes(P384_P - 2, 48))
 
 
+def setup_field_nocarry(transport, labels):
+    """p <= A + B with no carry out: the other route into the subtract-p
+    arm, through fp_cmp."""
+    setup_field_ab(transport, labels)
+    write_bytes(transport, labels["fp384_tmp1"], int_to_le_bytes(P384_P - 1, 48))
+    write_bytes(transport, labels["fp384_tmp2"], int_to_le_bytes(1, 48))
+
+
 def setup_field_borrow(transport, labels):
     """B - A with A > B: fp_mod_sub takes its add-p arm."""
     setup_field_ab(transport, labels)
@@ -360,6 +368,11 @@ def setup_field_borrow(transport, labels):
 def verify_fp_mod_add_wrap_384(transport, labels):
     got = _read_le(transport, labels["fp384_tmp3"], 48)
     return got == P384_P - 3
+
+
+def verify_fp_mod_add_nocarry_384(transport, labels):
+    got = _read_le(transport, labels["fp384_tmp3"], 48)
+    return got == 0
 
 
 def verify_fp_mod_sub_borrow_384(transport, labels):
@@ -378,6 +391,7 @@ BENCH_PLAN = [
     ("fp_sqr_384",            10, setup_field_a,       verify_fp_sqr_384,       180.0),
     ("fp_mod_add_384",       100, setup_field_ab,      verify_fp_mod_add_384,    30.0),
     ("fp_mod_add_384:wrap", 100, setup_field_wrap, verify_fp_mod_add_wrap_384, 30.0),
+    ("fp_mod_add_384:nocarry", 100, setup_field_nocarry, verify_fp_mod_add_nocarry_384, 30.0),
     ("fp_mod_sub_384",       100, setup_field_ab,      verify_fp_mod_sub_384,    30.0),
     ("fp_mod_sub_384:borrow", 100, setup_field_borrow, verify_fp_mod_sub_borrow_384, 30.0),
     ("fp_mod_reduce384",      10, setup_reduce,        verify_fp_mod_reduce_384, 60.0),

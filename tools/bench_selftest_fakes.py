@@ -492,25 +492,37 @@ def gate_legs(check, client_factory, prg_path):
               not stale, f"stale={stale}")
 
 
+def _correction_arms(p, n):
+    """(op, route, predicate) for every way into add's and sub's correction.
+    fp_mod_add reduces on a carry out, and separately on a carry-free sum
+    that is still >= p."""
+    top = 1 << (8 * n)
+    return (("fp_mod_add", "carry-out", lambda a, b: a + b >= top),
+            ("fp_mod_add", "no-carry", lambda a, b: p <= a + b < top),
+            ("fp_mod_sub", "borrow", lambda a, b: a < b))
+
+
+def _operands(machine, n):
+    return [machine._get(machine._get(machine.labels[z], 2), n)
+            for z in ("fp_src1", "fp_src2")]
+
+
 def arm_legs(check, client_factory, prg_path):
-    """Some row must take the modular correction arm of add and of sub."""
+    """Some row must take each modular correction route of add and of sub."""
     from tools.vectors import P256_P, P384_P
     for tool, p, n, suffix in (("bench_p256_u64", P256_P, 32, ""),
                                ("bench_p384_u64", P384_P, 48, "_384")):
         m = importlib.import_module(tool)
-        for op, takes_arm in (("fp_mod_add", lambda a, b: a + b >= p),
-                              ("fp_mod_sub", lambda a, b: a < b)):
+        for op, route, takes in _correction_arms(p, n):
             hits = []
             for r in m.BENCH_PLAN:
                 if r[0].split(":")[0] != op + suffix:
                     continue
                 machine = FakeMachine()
                 r[2](machine, machine.labels)
-                a, b = (machine._get(machine._get(machine.labels[z], 2), n)
-                        for z in ("fp_src1", "fp_src2"))
-                if takes_arm(a, b):
+                if takes(*_operands(machine, n)):
                     hits.append(r[0])
-            check(f"{tool}: a {op}{suffix} row takes the correction arm",
+            check(f"{tool}: a {op}{suffix} row takes the {route} route",
                   bool(hits), f"hits={hits}")
             if hits:
                 rc, out = drive(tool, FakeMachine(), client_factory(),
@@ -518,6 +530,82 @@ def arm_legs(check, client_factory, prg_path):
                                 prg_path=prg_path)
                 check(f"{tool}: {hits[0]} gates and times cleanly",
                       rc in (0, None), f"rc={rc!r}")
+
+
+def vice_gate_legs(check):
+    """The VICE benches' plans and gates, driven through their own
+    bench_routine() on a FakeMachine."""
+    from tools.vectors import P256_P, P384_P
+    for tool, p, n, suffix, reduce_row in (
+            ("bench_p256", P256_P, 32, "", "fp_mod_reduce256"),
+            ("bench_p384", P384_P, 48, "_384", "fp_mod_reduce384")):
+        m = importlib.import_module(tool)
+        rows = {r[0]: r for r in m.BENCH_PLAN}
+
+        def run(machine, row, computes=True):
+            """True if the row's gate accepted the output."""
+            name, loops, setup, verify, timeout = rows[row]
+            label = name.split(":")[0]
+
+            def jsr(t, addr, timeout=None):
+                if computes and addr == machine.labels[label]:
+                    machine._result(label, garbage=False)
+
+            with _patched(m, jsr=jsr,
+                          write_bytes=lambda t, a, d: t.write_memory(a, d),
+                          read_bytes=lambda t, a, k: t.read_memory(a, k)):
+                try:
+                    m.bench_routine(machine, machine.labels, name, loops,
+                                    setup_fn=setup, verify_fn=verify)
+                except RuntimeError:
+                    return False
+            return True
+
+        stale = []
+        for name, _loops, setup, verify, _timeout in m.BENCH_PLAN:
+            machine = FakeMachine()
+            written, read = set(), set()
+
+            def write(t, addr, data):
+                written.update(range(addr, addr + len(data)))
+                machine.mem[addr:addr + len(data)] = data
+
+            def rd(t, addr, length):
+                read.update(range(addr, addr + length))
+                return machine.read_memory(addr, length)
+
+            with _patched(m, write_bytes=write, read_bytes=rd):
+                setup(machine, machine.labels)
+                verify(machine, machine.labels)
+            if not read or read - written:
+                stale.append(name)
+        check(f"{tool}: every row's setup poisons what its gate reads",
+              not stale, f"stale={stale}")
+
+        machine = FakeMachine()
+        mul = "fp_mod_mul" + suffix
+        first = run(machine, reduce_row)
+        check(f"{tool}: {mul} that writes nothing is UNVERIFIED",
+              first and not run(machine, mul, computes=False))
+
+        for op, route, takes in _correction_arms(p, n):
+            hits = []
+            for name, _loops, setup, _verify, _timeout in m.BENCH_PLAN:
+                if name.split(":")[0] != op + suffix:
+                    continue
+                machine = FakeMachine()
+                with _patched(m, write_bytes=lambda t, a, d:
+                              t.write_memory(a, d)):
+                    setup(machine, machine.labels)
+                if takes(*_operands(machine, n)):
+                    hits.append(name)
+            check(f"{tool}: a {op}{suffix} row takes the {route} route",
+                  bool(hits), f"hits={hits}")
+            for hit in hits:
+                check(f"{tool}: {hit} gate accepts the right result",
+                      run(FakeMachine(), hit))
+                check(f"{tool}: {hit} gate rejects no output",
+                      not run(FakeMachine(), hit, computes=False))
 
 
 def debug_stream_legs(check, client_factory, prg_path):
