@@ -99,8 +99,8 @@ Block 12 -- no marker at all, false link-time assert: linking is the default
 .assert LIB_NISTCURVES_ABI_VERSION = 98, lderror, "never true either"
 ```
 
-Block 13 -- imports a label only data_test.o exports, which is in no archive
-(must FAIL).
+Block 13 -- imports a label that only an object in no archive exports: the
+orphan check_negative.py puts into build/ (must FAIL).
 
 ```asm
 .import fp_tmp2

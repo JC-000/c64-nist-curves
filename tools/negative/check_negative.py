@@ -8,7 +8,9 @@ archive first.
 Legs
 ----
 docs   -- check_doc_snippets.py over doc_fixture.md: exit 1, the exact reason
-          per failing block, and the summary counts.
+          per failing block, and the summary counts. The leg first puts an
+          object that is in no archive into build/, so block 13 can tell
+          resolving against archive members from resolving against build/*.o.
 empty  -- over empty_fixture.md: fails for having no assembly block.
 shim   -- shimbin/od65 drops one export name from the object it is aimed at,
           logs that it did, and leaves every other object alone.
@@ -18,6 +20,7 @@ driver -- run_od65_fault.sh over a stub check-archives: exit 0 only when a
           fault was injected and the check went red with the message the
           gated-surface leg prints for that arm and mode.
 """
+import contextlib
 import os
 import re
 import shutil
@@ -53,10 +56,37 @@ def fail(leg, msg):
     failures.append(f"[{leg}] {msg}")
 
 
+#: The label block 13 of doc_fixture.md imports; no archive member exports it.
+ORPHAN_LABEL = "fp_tmp2"
+
+
 def snippets(doc):
     return subprocess.run(
         [sys.executable, str(ROOT / "tools" / "check_doc_snippets.py"),
-         "--doc", str(doc)], capture_output=True, text=True, cwd=ROOT)
+         "--doc", str(doc), "--build-dir", "build"],
+        capture_output=True, text=True, cwd=ROOT)
+
+
+@contextlib.contextmanager
+def orphan_object():
+    """An object in build/ that exports ORPHAN_LABEL and that no archive
+    holds. A clean build of the archives leaves none behind, and without one
+    block 13 fails whatever the checker resolves against."""
+    obj = ROOT / "build" / "negative_orphan.o"
+    with tempfile.TemporaryDirectory() as td:
+        src = Path(td) / "orphan.s"
+        src.write_text(f".export {ORPHAN_LABEL}\n{ORPHAN_LABEL}:\n")
+        subprocess.run(["ca65", "--cpu", "6502", "-o", str(obj), str(src)],
+                       check=True)
+    try:
+        dump = subprocess.run(["od65", "--dump-exports", str(obj)], check=True,
+                              capture_output=True, text=True).stdout
+        if f'"{ORPHAN_LABEL}"' not in dump:
+            fail("docs", f"{obj.name} does not export {ORPHAN_LABEL}: "
+                         "block 13 would examine nothing")
+        yield
+    finally:
+        obj.unlink()
 
 
 def block_lines(doc):
@@ -75,7 +105,8 @@ def block_lines(doc):
 def docs_leg():
     n0 = len(failures)
     doc = HERE / "doc_fixture.md"
-    r = snippets(doc)
+    with orphan_object():
+        r = snippets(doc)
     where = block_lines(doc)
     got = [(where.get(int(line)), why) for line, why in re.findall(
         r"^  \S+:(\d+) \(\w+\) -- (.*)$", r.stdout, re.M)]
