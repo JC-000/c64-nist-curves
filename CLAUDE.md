@@ -97,7 +97,9 @@ Three later releases matter here:
     `; k -> k+1 (issue #NNN or vX.Y.Z) <4+ words>` reason line in
     `src/lib_version.s` (a bare arrow does not count), and any removed name
     that no `; k -> k+1 removes: <names>` line lists (or a listed name that
-    is still exported). Without that list the first removal of a cycle
+    is still exported). An unscoped line means gone from every baseline row
+    that had the name; a partial removal is written `removes: <names>
+    [from <x.a> ... (default|nobare)]`. Without that list the first removal of a cycle
     moved the counter and every later one rode through on it. A dropped
     archive is declared by a `; k -> k+1 removes-archive: <x.a>` line; of
     its names, only those no remaining archive exports belong in `removes:`.
@@ -315,7 +317,9 @@ through the single `$(ASSEMBLE)` variable, which writes
 `--create-dep build/<obj>.o.d`; the `.d` files are `-include`d, and every
 object also depends on the Makefile. **A new ca65 recipe must use
 `$(ASSEMBLE)`**, not a raw `$(CA65)` line — a raw line silently drops that
-object's header edges (`make check-inc-deps` catches it). Before #178 no
+object's header edges (`make check-inc-deps` catches it). **A new rule that
+writes an object, archive, PRG or packaged file runs `$(BEGIN_OUT)` first and
+`$(END_OUT)` last**, so a killed build's half-written output is rebuilt. Before #178 no
 recipe named its `.include`d headers, so editing one left `make` / `make lib-*`
 saying "Nothing to be done" over a stale artifact. **The `CONTRACT_DEFINES`
 knob stamp is compared at parse time and never written there**: on a
@@ -383,14 +387,15 @@ python3 tools/bench_p384.py          # P-384 primitive benchmarks (oracle-gated)
 python3 tools/bench_p256_u64.py      # P-256 on Ultimate 64 Elite (16/48 MHz turbo)
 python3 tools/bench_p384_u64.py      # P-384 on Ultimate 64 Elite (16/48 MHz turbo)
 python3 tools/test_ecdsa_verify.py   # ECDSA verify (both curves, RFC 6979 + CAVP SigVer)
-python3 tools/test_ecdsa_adversarial.py  # adversarial ECDSA verify: Q-gate h=0 construction, range/h>=n/u1=0/R=inf/cofactor/malleability, CAVP reason codes asserted (hazmat oracle; --strict fails red-known rows)
-python3 tools/test_prims_adversarial.py  # adversarial field/point/SHA-384: fp_cmp/is_zero flags, point-add degeneracies, comb + var-base k edges, SHA chaining (against the linked c64-sha2); fp_mod_inv(0/modulus) + j2a(Z=0/p) assert the issue #132 C=1/zero-output guard (--strict fails any red-known row)
+python3 tools/test_ecdsa_adversarial.py  # adversarial ECDSA verify: Q-gate h=0 construction, range/h>=n/u1=0/R=inf/cofactor/malleability, on-curve gate, planted comb slots, REU register residue, struct page crossing, CAVP reason codes asserted (hazmat oracle; --strict fails red-known rows)
+python3 tools/test_prims_adversarial.py  # adversarial field/point/SHA-384: fp_cmp/is_zero flags, point-add degeneracies, comb + var-base k edges, planted comb slots, REU register residue, SHA chaining (against the linked c64-sha2); fp_mod_inv(0/modulus) + j2a(Z=0/p) assert the issue #132 C=1/zero-output guard (--strict fails any red-known row)
 python3 tools/bench_ecdsa_u64.py     # ECDSA verify + variable-base scalar_mul on U64E
 python3 tools/test_reu_mul_u64.py    # SPEC v0.13.0 §8.2 REU DMA settle probe on U64 hardware
                                      #   (issue #130, c64-lib-contract#144). Needs U64_HOST and
                                      #   takes the DeviceLock; reboots the device and rewrites its
                                      #   REU enable/size + turbo, restoring the values observed at
-                                     #   startup in a finally block. Settle lengths are POKED into
+                                     #   startup in a finally block (exit 6 if it cannot; the
+                                     #   docstring lists every exit status). Settle lengths are POKED into
                                      #   nistcurves_reu_dma_wait (12..84 cy) rather than rebuilt --
                                      #   the LIB_NISTCURVES_REU_SETTLE_ITER knob only reaches
                                      #   43..106 cy (34 + 9*ITER) and may not straddle the floor.
@@ -399,7 +404,8 @@ python3 tools/test_reu_mul_u64.py    # SPEC v0.13.0 §8.2 REU DMA settle probe o
 python3 tools/bench_reu_mult.py      # REU multiply-table cost decomposition (row-fetch DMA vs mul_8x8 vs fp_mul; VICE, ~4 min; not CI-gating)
 make check-archives                  # archive linkability contract ratchet (no VICE; pins API.md §8.4.1)
 make check-docs                      # assemble the copy-pasteable snippets in API.md / README.md /
-                                     #   CLAUDE.md and resolve their imports against real exports,
+                                     #   CLAUDE.md, resolve their imports against the members of
+                                     #   nistcurves.a and link them against it,
                                      #   and fail on any line-number citation in the files `make lib`
                                      #   ships (build/lib: cite by file + label; issue #192)
                                      #   (no VICE; opt-in, never a prerequisite of `all`)
@@ -410,8 +416,9 @@ make check-harness-routing           # every device write in tools/ routes throu
                                      #   managed layer (`transport.write_memory`) and never below it —
                                      #   see "Device traffic: the harness is the only route" below
                                      #   (no VICE, no device, no network)
-make check-bench-tools               # drives the real main() of bench_p256/p384/ecdsa_u64 and
-                                     #   test_reu_mul_u64 against fake C64U / U64E / flaky-probe
+make check-bench-tools               # drives the real main() of bench_p256/p384/ecdsa_u64,
+                                     #   test_reu_mul_u64, diag_verify384_turbo and debug_u64_hang
+                                     #   against fake C64U / U64E / flaky-probe
                                      #   clients; fails if a device-foreign speed can reach a reboot
                                      #   or upload (no VICE, no device; opt-in; pass
                                      #   PYTHON=<harness venv python> if python3 lacks the harness)
@@ -420,6 +427,10 @@ make check-reu-probe                 # test_reu_mul_u64.py --self-test against a
 make check-negative                  # tools/negative/: fixtures that must fail, with asserted outcomes;
                                      #   includes two full check-archives runs that must go red (slow;
                                      #   NEGATIVE_GOALS=check for the fixtures alone). No VICE; opt-in
+make check-knobs                     # every placement knob is honoured by the built artifact or
+                                     #   rejected, at non-default values (REU comb offsets and banks,
+                                     #   staging pages, ZP overrides, the example cfg; needs libs/sha2;
+                                     #   no VICE; opt-in)
 make check-inc-deps                  # every object reassembles when an .include'd header or the Makefile changes; clean/dry-run side effects; knob invalidation down every flag route (issues #178/#180; no VICE, temp copy, opt-in)
                                      #   tests the make named by $(MAKE) only: run it under both make 3.81 and gmake 4.x
 make nocomb-prg                      # ECDSA_NO_COMB variant test PRG (issue #61); test with:
@@ -436,12 +447,15 @@ Each test/bench is a single Python entrypoint — there is no pytest
 runner. To narrow scope: `--seed N` reproduces a specific failure
 (default unseeded via `secrets`); `--full` on the point tests expands
 3→10 random samples per routine and exercises all 25 CAVP KATs;
-`--verbose` is supported by most. To run a single routine in
+`--verbose` is supported by most. An unknown argument exits 2, and a
+skipped group or a run with no tests exits non-zero. The VICE suites and
+benches test the PRG named by `C64_PRG_NAME` / `C64_LABELS_NAME` (under
+`build/`) and print it. To run a single routine in
 isolation, edit the test file's `main()` selection or run the
 matching standalone diag tool (e.g. `tools/diag_verify384_turbo.py`,
 `tools/test_inv_fast.py`, `tools/ct_mul_brute_check.py`).
 
-U64E benches require `U64_HOST=<ip>` env var (and optionally
+U64E benches and diag tools require `U64_HOST=<ip>` env var (and optionally
 `U64_PASSWORD=<pw>`). Set `BENCH_DEBUG_STREAM=1` on `bench_ecdsa_u64.py`
 to enable the cycle-accurate UDP :11002 bus-trace cross-check
 (stream destination must be configured on the U64E). Hardware benches
@@ -572,7 +586,8 @@ release at all; the Ultimate line is fixed from 3.15. So:
   `set_turbo_mhz` validates with — after connect and **before any
   reboot**, and all three bench tools (`bench_ecdsa_u64.py` too, whose
   default is `16,48`) plus `test_reu_mul_u64.py` (its `--speeds` and
-  `--boot-mhz`) route their speeds through it, so a generation-foreign
+  `--boot-mhz`) route their speeds through it, as do
+  `diag_verify384_turbo.py` and `debug_u64_hang.py`, so a generation-foreign
   entry fails up front, not mid-sweep. Before this, the 17-entry schema
   superset `ALL_SPEEDS` was the default: on the C64U it crashed at 5
   after five reboots and five uploads (observed); on the U64E it would
@@ -641,7 +656,7 @@ archive contract.
 | ecdsa384_msg.s | `ecdsa_verify_with_message_384` — one-shot SHA-384-then-verify wrapper. The only object that needs c64-sha2, and it needs exactly seven names: `sha384_init` / `_update` / `_final` / `_digest`, ZP `sha2_src` / `sha2_len`, and `sha512_update` (API.md §8.4.1). It never calls the last one. **Do not drop that import as unused:** it is what makes a stale `nistcurves-p384-sha384.a` between our archive and c64-sha2 on the link line fail instead of hashing from the wrong slots. Keep it in its own TU: `ecdsa_verify_384` must link with no SHA library. |
 | data_reu_wait.s | The SPEC §8.2 DMA completion-confirm **mechanism**: `nistcurves_reu_wait_cnt` (2 B spin/settle counter), sticky `nistcurves_reu_dma_timeout`, and — since issue #155 — the `nistcurves_reu_dma_wait` entry point itself, in `LIB_NISTCURVES_MUL_CODE`. It held the state *alone* between #149 and #155; the routine joined it because leaving it in `mul_8x8.s` made every field-op link pull that member. Split out of data_shared.s by issue #149 and kept out by SPEC 1.2.0 §6.1 member isolation — this is library-private plumbing, the mul buffers next door are an APP_OWNED surface, and sharing one TU meant referencing the settle state pulled the member in and duplicated the consumer's own buffer definitions. That cost c64-https every shipped configuration on v0.12.0 (`ld65: Duplicate external identifier: 'nistcurves_mul_dma_hi'`). **Do not merge them back**; `make check-archives` links an APP_OWNED stand-in against three archives to keep it that way. |
 | data_shared.s | Cross-curve RW state: `nistcurves_mul_cached_a`, `nistcurves_mul_src2_buf`. The page-aligned `nistcurves_mul_dma_lo` / `_hi` DMA targets moved to `data_mul_stage.s` (issue #149) and their bare aliases to `mul_aliases.s` (§6.1) — which are also the §8.2 staging buffers, so a consumer's `LIB_SHARED_REU_MUL_STAGE_LO`/`_HI` relocates them here rather than merely renaming an exported number (§6.5 rename window — `mul_` is registered to c64-x25519 in the §2 registry; bare `mul_*` names remain as same-address aliases, export-gated under `-D LIB_NO_BARE_EXPORTS=1`, removed at next MAJOR). |
-| data_p256.s | P-256 field / point / ECDSA scratch (fp_*, ec_*, ecdsa_*) actually referenced on the verify path — trimmed to 1312 B by issue #54. |
+| data_p256.s | P-256 field / point / ECDSA scratch (fp_*, ec_*, ecdsa_*) actually referenced on the verify path — trimmed to 1312 B by issue #54; 1314 B since `fp_diag_lo/hi`. |
 | data_p256_invref.s | `fp_tmp1`, the inv256.s (Fermat-reference) scratch. Rides with inv256.o: full archive + standalone PRG only, excluded from `lib-p256-verify`. |
 | data_p256_limlee.s | P-256 Lim-Lee anchor RAM (`ec_aff2g_256_x/y`, `ec_anchor{1..8}_x/y`, `cm_k`). Excluded from `lib-p256-verify`. |
 | data_p384.s | P-384 field / point / ECDSA scratch (fp384_*, ec384_*, ecdsa384_*). |
@@ -747,8 +762,8 @@ gets stale otherwise).
   approach (Toom-3, fused combine, or a DMA-batched fetch that amortizes
   across multiple rows).
 - **CMO98 / Fay relative Jacobian doubling** (Wave 4d reverted for P-256;
-  Wave 5c analysis confirmed unprofitable for P-384 — see
-  `.research/wave5c_p384.txt`). CMO98's advertised "4M + 4S" J^m doubling
+  Wave 5c analysis confirmed unprofitable for P-384; that analysis file was
+  never committed). CMO98's advertised "4M + 4S" J^m doubling
   is measured against plain Jacobian doubling at 4M + 6S. But both
   ec_point_double (P-256) and ec_point_double_384 (P-384) already use
   the a=-3 short-Weierstrass trick ((X-Z^2)(X+Z^2) = X^2 - Z^4), which
@@ -783,7 +798,7 @@ gets stale otherwise).
   load-bearing for the compound-caller workload; the random-input primitive
   audit was blind to that. Task #16 A/B confirmed: reverting just Part 1
   does not restore point ops; Part 2 alone accounts for the full regression.
-  See `.research/wave8a.txt` for the full A/B data. Do not re-remove the
+  (The full A/B data file was never committed.) Do not re-remove the
   `beq` without a refined fast-path (e.g. a mini-body that only advances
   the loop counter) that preserves the sparse-input skip, and only after
   A/B-benching compound callers in addition to primitives.
@@ -884,7 +899,7 @@ consumption by TLS callers (planned `c64-https` integration path).
   slower and is unnecessary for TLS. The library does NOT provide one;
   do not repurpose these routines for ECDSA *signing*.
 - **Building blocks:** verify composes `ec_scalar_mul` (fixed-base
-  `u1 * G`), `ec_scalar_mul_var` (variable-base `u2 * Q`), `ec_point_add`,
+  `u1 * G`), `ec_scalar_mul_var` (variable-base `u2 * Q`), `ec_point_add_jj`,
   `fp_mod_inv` (mod n for `w = s^-1`), and `fp_mod_mul_n` (mod-n multiply
   for `u1 = h*w`, `u2 = r*w`). All of those remain callable directly for
   consumers who want to drive the LE primitives without the BE wrapper.
