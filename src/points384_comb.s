@@ -51,28 +51,15 @@
 .import nistcurves_reu_dma_wait    ; SPEC v0.13.0 §8.2 (issue #130)
 
 ; --- REU layout contract (SPEC §3) ---
-; SPEC §3/§6.2 consumer override (issue #143). CONTRACT_DEFINES reaches
-; EVERY TU, so under `-D LIB_NISTCURVES_REU_BANK_COMB=<v>` ca65 defines the symbol here too and an
-; unconditional `.import` of the same name is "Symbol ... is already defined"
-; -- i.e. the documented override does not assemble at all. Guarding makes
-; both arms work: no override -> import reu_config.s's exported default;
-; override -> use the -D value, which is the same value reu_config.s exports,
-; because the one -D reaches both TUs. Same shape as src/nistcurves_sqtab_base.inc's
-; "included, not imported" note.
-.ifndef LIB_NISTCURVES_REU_BANK_COMB
-.import LIB_NISTCURVES_REU_BANK_COMB
-.endif
-; SPEC §3/§6.2 consumer override (issue #143). CONTRACT_DEFINES reaches
-; EVERY TU, so under `-D LIB_NISTCURVES_REU_OFFSET_COMB_P384=<v>` ca65 defines the symbol here too and an
-; unconditional `.import` of the same name is "Symbol ... is already defined"
-; -- i.e. the documented override does not assemble at all. Guarding makes
-; both arms work: no override -> import reu_config.s's exported default;
-; override -> use the -D value, which is the same value reu_config.s exports,
-; because the one -D reaches both TUs. Same shape as src/nistcurves_sqtab_base.inc's
-; "included, not imported" note.
-.ifndef LIB_NISTCURVES_REU_OFFSET_COMB_P384
-.import LIB_NISTCURVES_REU_OFFSET_COMB_P384
-.endif
+; Included, not imported, same as points256_comb.s: assemble-time constants,
+; so the disjointness assert below fails the build rather than a later link.
+.include "reu_banks.inc"
+NISTCURVES_ASSERT_COMB_BANK
+
+; Both combs live in one bank and only a build carrying this object carries
+; both, so the pair is checked here: an overlap means ec_precompute_384
+; overwrites the P-256 table.
+.assert (LIB_NISTCURVES_REU_OFFSET_COMB_P256 + $4000 <= LIB_NISTCURVES_REU_OFFSET_COMB_P384) .or (LIB_NISTCURVES_REU_OFFSET_COMB_P384 + $6000 <= LIB_NISTCURVES_REU_OFFSET_COMB_P256), error, "REU comb tables overlap: move LIB_NISTCURVES_REU_OFFSET_COMB_P256 (16 KB) or _P384 (24 KB)"
 
 ; =============================================================================
 ; Wave 7a: Lim-Lee 8-way fixed-base comb for P-384 (h=8, a=48).
