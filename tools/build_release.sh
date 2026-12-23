@@ -194,6 +194,7 @@ git archive \
   tools/test_ecdsa_verify.py tools/diag_verify384_turbo.py tools/vectors \
   tools/audit_common.py tools/bench_selftest_fakes.py tools/check_knobs.py \
   tools/negative tools/debug_u64_hang.py \
+  tools/bench_p256.py tools/bench_p384.py \
   README.md API.md docs/precalc-tables.md CHANGELOG.md CLAUDE.md VERSION \
   "$NOTES" \
   | gzip -n -9 > "$TMP/$OUT"
