@@ -686,6 +686,78 @@ def reu_mult_legs(check, prg_path):
               f"rc={rc!r}")
 
 
+class _PastTheCheck(Exception):
+    """Raised by the first thing a diag main() does after its reboot."""
+
+
+def _drive_diag(modname, argv, client, prg_path):
+    """Run a diag tool's REAL main() against `client`; only the device seams
+    are replaced, and the run is stopped just after reboot_and_prepare.
+    Returns (exit code or exception, client.events)."""
+    import bench_u64_common as common
+    m = importlib.import_module(modname)
+    transport = common._FakeTransport(client)
+
+    def stop(*a, **k):
+        raise _PastTheCheck()
+
+    patches = {
+        "PRG_PATH": prg_path,
+        "LABELS_PATH": prg_path,
+        "Labels": common._FakeLabels,
+        "load_symbol_map": lambda path: {},
+        "probe_u64": lambda host, **kw: common._Obj(reachable=True),
+        "_local_ip": lambda host: "127.0.0.1",
+        "acquire_device_lock_or_exit":
+            lambda host, **kw: common._Obj(release=lambda: None),
+        "Ultimate64Client": lambda **kw: client,
+        "Ultimate64Transport": lambda **kw: transport,
+        "snapshot_state": lambda c: None,
+        "restore_state": lambda c, s: None,
+        "run_isolated_verify384": stop,
+        "park_main_loop": stop,
+    }
+    saved = {k: getattr(m, k) for k in patches if hasattr(m, k)}
+    saved_argv, saved_host = sys.argv, os.environ.get("U64_HOST")
+    for k in saved:
+        setattr(m, k, patches[k])
+    sys.argv = [modname + ".py"] + argv
+    os.environ["U64_HOST"] = "fake.invalid"
+    result = 0
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            m.main()
+    except SystemExit as e:
+        result = e.code
+    except Exception as e:
+        result = e
+    finally:
+        for k, v in saved.items():
+            setattr(m, k, v)
+        sys.argv = saved_argv
+        if saved_host is None:
+            os.environ.pop("U64_HOST", None)
+        else:
+            os.environ["U64_HOST"] = saved_host
+    return result, list(client.events)
+
+
+def diag_legs(check, client, prg_path):
+    """t8 finding 8b: the diag tools take a MHz argument and reboot too."""
+    for tool, argv, flag in (
+            ("diag_verify384_turbo", [], "--target-mhz"),
+            ("debug_u64_hang", ["fp_mul"], "--mhz")):
+        rc, ev = _drive_diag(tool, argv + [flag, "5"], client(), prg_path)
+        writes = [e[0] for e in ev if e[0] in ("set", "reboot", "run_prg")]
+        check(f"{tool}.main(): C64U {flag} 5 exits 2 before any config "
+              f"write/reboot/upload", rc == 2 and not writes,
+              f"rc={rc!r} writes={writes}")
+        rc, ev = _drive_diag(tool, argv + [flag, "16"], client(), prg_path)
+        check(f"{tool}.main(): C64U {flag} 16 gets past the check to a reboot",
+              isinstance(rc, _PastTheCheck) and ("reboot",) in ev,
+              f"rc={rc!r}")
+
+
 def other_self_tests(check):
     """The other two offline self-tests had no make target (t8 finding 8)."""
     here = os.path.dirname(os.path.abspath(__file__))

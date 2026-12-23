@@ -1159,6 +1159,7 @@ def self_test() -> int:
             fakes.arm_legs(check, client, prg_path)
             fakes.debug_stream_legs(check, client, prg_path)
             fakes.reu_mult_legs(check, prg_path)
+            fakes.diag_legs(check, client, prg_path)
             fakes.other_self_tests(check)
 
             reu = "test_reu_mul_u64"
