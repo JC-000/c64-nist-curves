@@ -1272,6 +1272,8 @@ ec_point_add_jj_384:
 ; Input:  ec_scalar_ptr -> 48-byte BE scalar
 ;         ec_base384_x, ec_base384_y -> 48-byte LE affine base point
 ; Output: ec384_p3 (Jacobian, 144 B)
+; NOT constant-time: public scalars only (API.md §7). A copy of the scalar is
+; left in RAM (var384_k) after the call.
 ; NOT re-entrant. Serialize with all other field/point ops.
 ; 144-byte Jacobian copies use the countdown-from-144/BNE pattern because
 ; LDY #143 / BPL never branches on the first iteration (bit 7 of $8F set).

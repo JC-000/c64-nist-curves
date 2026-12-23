@@ -571,8 +571,8 @@
 ;                          entirely. No provider obligation at all.
 ;
 ; This library is the worked example of the ambiguity: our
-; SHARED_REU_MUL_INIT deferral build and our FP_ONCHIP_MUL profile build
-; BOTH export LIB_NISTCURVES_SHARED_PRIMITIVES = $0005, while the first
+; SHARED_REU_MUL_INIT + SHARED_REU_MUL_FETCH deferral build and our
+; FP_ONCHIP_MUL profile build BOTH export LIB_NISTCURVES_SHARED_PRIMITIVES = $0005, while the first
 ; requires a §8.2 provider in the link and the second requires none.
 ;
 ; The consumes bit is set iff this build configuration consumes the
@@ -588,7 +588,9 @@
 ;   build config                      | PRIMITIVES | CONSUMES
 ;   ----------------------------------+------------+----------
 ;   default, standalone               |   $0007    |  $0007
-;   default + SHARED_REU_MUL_INIT     |   $0005    |  $0007
+;   default + SHARED_REU_MUL_INIT     |            |
+;           + SHARED_REU_MUL_FETCH    |   $0005    |  $0007
+;   (the two switches move together: either one alone stops the build)
 ;   FP_ONCHIP_MUL                     |   $0005    |  $0005
 ;
 ; §8.1 sqtab and §8.3 ct_mul_8x8 are consumed unconditionally, so neither

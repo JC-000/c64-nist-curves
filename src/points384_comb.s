@@ -480,6 +480,8 @@ ec_precompute_384:
 ;
 ; Cost: 48 doublings + ~48 mixed adds (vs 96 doublings + ~90 adds for h=4).
 ; REQUIRES: ec_precompute_384 must have been called first.
+; NOT constant-time: public scalars only (API.md §7). A copy of the scalar is
+; left in RAM (cm_k_384) after the call.
 ; =============================================================================
 ec_scalar_mul_384:
         ; --- Defensive REU register init (issue #33-class defence;

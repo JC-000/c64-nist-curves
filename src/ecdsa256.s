@@ -339,8 +339,9 @@ ecdsa_verify_256:
         sta fp_src1
         lda #>ecdsa_s
         sta fp_src1+1
-        ; fp_mod_inv also touches fp_dst (preserved by internal push/pop).
-        ; Point fp_dst somewhere safe; it is restored on return.
+        ; fp_mod_inv does NOT preserve fp_dst (API.md, fp_mod_inv row): it
+        ; comes back pointing at GCD scratch, so the copy below reloads it.
+        ; The result is in fp_r0, not (fp_dst).
         lda #<ecdsa_w
         sta fp_dst
         lda #>ecdsa_w

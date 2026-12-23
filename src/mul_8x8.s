@@ -8,7 +8,7 @@
 ; Identity: a*b = floor((a+b)^2/4) - floor((a-b)^2/4)
 ;
 ; SPEC §8.1 placement contract: the consumer supplies the base via
-;   `ca65 -D LIB_SHARED_SQTAB_BASE=$<addr>` so multiple
+;   `ca65 -D LIB_SHARED_SQTAB_BASE=0x<addr>` so multiple
 ;   sqtab-using libraries linked into the same PRG agree on one base.
 ;   The standalone library build defaults to $9c00 (page-aligned,
 ;   below BASIC ROM at $A000 which the library banks out anyway).
@@ -48,7 +48,7 @@
 .segment "LIB_NISTCURVES_MUL_CODE"
 
 ; --- Quarter-square table base (SPEC §8.1) ---
-; Consumer override via `ca65 -D LIB_SHARED_SQTAB_BASE=$<addr>`.
+; Consumer override via `ca65 -D LIB_SHARED_SQTAB_BASE=0x<addr>`.
 ; Default $9c00 was chosen on 2026-05-17 (see Known issues note) so the
 ; standalone library build links cleanly without an override.
 .include "nistcurves_sqtab_base.inc"   ; single shared default (SPEC v0.10.2 §6.7 rule)
@@ -360,6 +360,10 @@ ct_sign_mask:   .byte 0
 ; Clobbers: A and all flags; nistcurves_mul_cached_a (see below); and, via
 ;           `jsr nistcurves_reu_dma_wait`, nistcurves_reu_wait_cnt plus
 ;           nistcurves_reu_dma_timeout on spin expiry.
+; Requires: the persistent REU descriptor state reu_mul_init leaves behind.
+;           This body writes only $DF05, $DF06 and $DF01, so $DF02/$DF03,
+;           $DF04, $DF07/$DF08 and $DF0A must still hold those values. A caller
+;           that has run its own DMA restores them first (API.md §3).
 ;
 ; The entry convention is A, and that is a CHANGE. Through v0.13.0 this body
 ; opened `lda nistcurves_mul_cached_a` and ignored A entirely, so the row index

@@ -1286,6 +1286,8 @@ ec_point_add_jj:
 ; Input:  ec_scalar_ptr -> 32-byte BE scalar
 ;         ec_base_x, ec_base_y -> 32-byte LE affine base point
 ; Output: ec_p3 (Jacobian, 96 B)
+; NOT constant-time: public scalars only (API.md §7). A copy of the scalar is
+; left in RAM (var_k) after the call.
 ; NOT re-entrant. Serialize with all other field/point ops.
 ; =============================================================================
 ec_scalar_mul_var:

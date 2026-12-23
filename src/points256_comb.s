@@ -580,6 +580,8 @@ ec_precompute_256:
 ;
 ; Result in ec_p3 (Jacobian).
 ; REQUIRES: ec_precompute_256 must have been called first.
+; NOT constant-time: public scalars only (API.md §7). A copy of the scalar is
+; left in RAM (cm_k) after the call.
 ; =============================================================================
 ec_scalar_mul:
         ; --- Defensive REU register init (issue #33-class defence;

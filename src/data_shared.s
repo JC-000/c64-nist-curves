@@ -11,9 +11,9 @@
 ; Contents:
 ;   mul_cached_a / mul_src2_buf - operand cache for the 4x-unrolled inner
 ;       multiply loop. Shared between P-256 and P-384 fp_mul / fp_sqr.
-;   mul_dma_lo / mul_dma_hi     - 256-byte REU DMA target pages for the
-;       per-row multiply-table fetch. Must remain page-aligned; placed in
-;       LIB_NISTCURVES_TABLES which has align = $100 in c64.cfg.
+;
+; The 256-byte REU DMA target pages (nistcurves_mul_dma_lo / _hi) are NOT here:
+; they are in data_mul_stage.s (see the end of this file).
 ;
 ; All buffers are LITTLE-ENDIAN (byte 0 = LSB) where applicable, matching
 ; 6502 ADC carry propagation.
@@ -22,8 +22,8 @@
 .segment "LIB_NISTCURVES_BSS"
 
 ; --- fe_mul optimization buffers ---
-; NOT RE-ENTRANT. The buffers below (mul_cached_a, mul_src2_buf, mul_dma_lo,
-; mul_dma_hi) plus the fp_src1/fp_src2/fp_dst zero-page slots are SHARED
+; NOT RE-ENTRANT. The buffers below (mul_cached_a, mul_src2_buf), the DMA
+; target pages in data_mul_stage.s (mul_dma_lo, mul_dma_hi) plus the fp_src1/fp_src2/fp_dst zero-page slots are SHARED
 ; between all P-256 and P-384 field operations. Sequential calls across
 ; curves are fine, but the host program MUST NOT interleave them - e.g.
 ; calling fp_mod_mul_384 from an IRQ handler while fp_mod_mul is running
@@ -56,7 +56,7 @@ nistcurves_mul_src2_buf:
 ; The SPEC §8.2 DMA completion-confirm state (nistcurves_reu_wait_cnt /
 ; nistcurves_reu_dma_timeout) used to live here. Issue #149 moved it to
 ; src/data_reu_wait.s: it is library-private plumbing, whereas the
-; mul_dma_lo/hi buffers below are an APP_OWNED surface a consumer may define
+; mul_dma_lo/hi buffers (data_mul_stage.s) are an APP_OWNED surface a consumer may define
 ; itself. Sharing one TU meant referencing the settle state pulled this member
 ; into the link and duplicated those buffer definitions. Do not merge them back.
 

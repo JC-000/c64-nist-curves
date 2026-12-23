@@ -546,6 +546,9 @@ NISTCURVES_PIN_OVERRIDE _nc_ovr_settle, LIB_NISTCURVES_REU_SETTLE_ITER, "LIB_NIS
 ; that want to drive the fetch themselves — the library's own fp_mul / fp_sqr
 ; inline their three-register-write fetch instead, which is why this symbol is
 ; classified COLD in the §5 footprint.
+; It writes only $DF05, $DF06 and $DF01: $DF02/$DF03, $DF04, $DF07/$DF08 and
+; $DF0A must still hold what reu_mul_init left there, so restore them first if
+; you have run DMA of your own (API.md §3).
 .import reu_fetch_mul_row
 .endif
 
@@ -622,6 +625,9 @@ NISTCURVES_PIN_OVERRIDE _nc_ovr_settle, LIB_NISTCURVES_REU_SETTLE_ITER, "LIB_NIS
 ; affine, Z2 implicitly 1); `ec_point_add_jj` is full Jacobian+Jacobian and
 ; handles infinity and P1 = -P2 natively. Pick by operand shape.
 .import ec_point_double, ec_point_add, ec_point_add_jj
+; Both scalar multiplies (this one and the comb) are NOT constant-time: public
+; scalars only (API.md §7), never a private key or nonce. Each leaves a copy of
+; the scalar in RAM (internal scratch here, cm_k for the comb).
 .import ec_scalar_mul_var        ; variable-base ladder
 .import ec_jacobian_to_affine    ; C=1 + zeroed output if Z = 0
 
@@ -670,6 +676,8 @@ NISTCURVES_PIN_OVERRIDE _nc_ovr_settle, LIB_NISTCURVES_REU_SETTLE_ITER, "LIB_NIS
 .import fp_reverse48
 
 .import ec_point_double_384, ec_point_add_384, ec_point_add_jj_384
+; Same caveat as the P-256 scalar multiplies: public scalars only (API.md §7),
+; and a copy of the scalar stays in RAM (cm_k_384 for the comb).
 .import ec_scalar_mul_var_384
 .import ec_jacobian_to_affine_384
 
