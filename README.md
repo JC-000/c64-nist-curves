@@ -54,7 +54,7 @@ API.md §8.4.2.
 ## Build & Test
 
 Test/bench tooling requires Python ≥ 3.10 with the `c64-test-harness`
-package installed (`pip install c64-test-harness` or equivalent);
+and `cryptography` packages installed in the same interpreter;
 whichever `python3` runs the commands below must be that interpreter,
 not just any `python3` on `PATH`.
 

@@ -370,8 +370,8 @@ branch if they are ever wanted again — do not resurrect them into
 
 ## Test
 
-Requires Python >= 3.10 with `c64-test-harness` installed on whichever
-`python3` runs these — not necessarily the default `python3` on PATH.
+Requires Python >= 3.10 with `c64-test-harness` and `cryptography`
+installed on whichever `python3` runs these — not necessarily the default `python3` on PATH.
 
 ```sh
 python3 tools/test_fp256.py          # P-256 field arithmetic tests (field KAT + random)
