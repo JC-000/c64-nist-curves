@@ -6,8 +6,9 @@ equate.  A knob no code reads passes that (LIB_NISTCURVES_REU_OFFSET_COMB_P256
 did).  These legs look at the built artifact instead -- linked PRG bytes and
 ld65 label files -- always at NON-default values:
 
-  comb offsets   the table-address routines are lifted out of the linked PRG and
-                 executed for all 256 indices
+  comb offsets   the stash and fetch routines of both curves are lifted out of
+                 the linked PRG and executed for all 256 indices up to the REU
+                 execute, and the offset and bank registers are compared
   rejections     layouts that overlap or truncate must FAIL the build, with the
                  intended diagnostic; boundary-adjacent ones must still build
   staging pages  one-sided and sqtab-overlapping LIB_SHARED_REU_MUL_STAGE_* fail
@@ -60,11 +61,13 @@ class Build:
                      f"CONTRACT_ZP_DEFINES={zp}"]
 
     def make(self, *targets):
-        return sh([MAKE, "-C", REPO, *self.args,
+        # -s: no echoed recipe lines, so a diagnostic match cannot be
+        # satisfied by the command line that carried the -D.
+        return sh([MAKE, "-s", "-C", REPO, *self.args,
                    *(f"{self.dir}/{t}" if "." in t else t for t in targets)])
 
 
-# --- a 6502 just large enough for the two comb address routines --------------
+# --- a 6502 just large enough for the comb stash / fetch routines ------------
 
 def labels(path):
     out = {}
@@ -75,14 +78,23 @@ def labels(path):
     return out
 
 
-def run_routine(mem, pc):
-    a, c = 0, 0
-    for _ in range(200):
+REU_COMMAND = 0xDF01
+
+
+def run_to_execute(mem, pc, a=0):
+    """Run from `pc` until the routine writes the REU command register."""
+    c, stack = 0, []
+    for _ in range(300):
         op = mem[pc]
         imm = mem[pc + 1]
         absa = mem[pc + 1] | (mem[pc + 2] << 8)
-        if op == 0x60:                                  # rts
-            return
+        if op == 0x20:                                  # jsr
+            stack.append(pc + 3)
+            pc = absa
+        elif op == 0x60:                                # rts
+            if not stack:
+                raise RuntimeError("routine returned without an REU execute")
+            pc = stack.pop()
         elif op == 0xAD:
             a, pc = mem[absa], pc + 3
         elif op == 0xA5:
@@ -91,6 +103,8 @@ def run_routine(mem, pc):
             a, pc = imm, pc + 2
         elif op == 0x8D:
             mem[absa], pc = a, pc + 3
+            if absa == REU_COMMAND:
+                return
         elif op == 0x85:
             mem[imm], pc = a, pc + 2
         elif op == 0x18:
@@ -108,7 +122,7 @@ def run_routine(mem, pc):
             pc += 3 if op == 0x6D else 2
         else:
             raise RuntimeError(f"opcode ${op:02X} at ${pc:04X} not modelled")
-    raise RuntimeError("routine did not return")
+    raise RuntimeError("routine did not reach the REU execute")
 
 
 def load_prg(build):
@@ -119,20 +133,21 @@ def load_prg(build):
     return mem, labels(build.dir / "labels.txt")
 
 
-def comb_offsets(build, curve):
-    """{index: (offset, bank-or-None)} as computed by the linked code."""
+COMB_ROUTINES = {256: ("sm256_reu_stash_affine", "sm256_reu_fetch_affine"),
+                 384: ("sm384w_stash_p2", "sm384w_fetch_to_p2")}
+
+
+def comb_registers(build, routine):
+    """{index: (offset, bank)} as the linked routine programs the REU."""
     mem, sym = load_prg(build)
     out = {}
     for idx in range(256):
-        if curve == 256:
-            mem[sym["sm256_reu_idx"]] = idx
-            run_routine(mem, sym["sm256_calc_offset_64"])
-            out[idx] = (mem[sym["sm256_reu_off_lo"]]
-                        | (mem[sym["sm256_reu_off_hi"]] << 8), None)
-        else:
+        for reg in (0xDF01, 0xDF04, 0xDF05, 0xDF06):
+            mem[reg] = 0xEE
+        if "ec384_precomp_i" in sym:            # sm384w_stash_p2 takes it here
             mem[sym["ec384_precomp_i"]] = idx
-            run_routine(mem, sym["sm384w_calc_reu_offset"])
-            out[idx] = (mem[0xDF04] | (mem[0xDF05] << 8), mem[0xDF06])
+        run_to_execute(mem, sym[routine], a=idx)
+        out[idx] = (mem[0xDF04] | (mem[0xDF05] << 8), mem[0xDF06])
     return out
 
 
@@ -158,18 +173,22 @@ def leg_comb_offsets(td):
             continue
         prgs[name] = (b.dir / "nist-curves.prg").read_bytes()
         for curve, base, size in ((256, b256, 64), (384, b384, 96)):
-            got = comb_offsets(b, curve)
-            bad = [(i, got[i][0], base + i * size) for i in range(256)
-                   if got[i][0] != base + i * size]
-            if bad:
-                i, g, w = bad[0]
-                fail(f"comb [{name}] P-{curve}: {len(bad)}/256 slots wrong; "
-                     f"slot {i} is at ${g:04X}, knob says ${w:04X}")
-            else:
-                ok(f"[{name}] P-{curve}: 256 slots at ${base:04X}+{size}*i")
-        banks = {v[1] for v in comb_offsets(b, 384).values()}
-        if banks != {bank}:
-            fail(f"comb [{name}]: bank register gets {banks}, knob says {bank}")
+            for routine in COMB_ROUTINES[curve]:
+                got = comb_registers(b, routine)
+                bad = [(i, got[i][0]) for i in range(256)
+                       if got[i][0] != base + i * size]
+                banks = {v[1] for v in got.values()}
+                if bad:
+                    i, g = bad[0]
+                    fail(f"comb [{name}] {routine}: {len(bad)}/256 slots wrong; "
+                         f"slot {i} is at ${g:04X}, knob says "
+                         f"${base + i * size:04X}")
+                elif banks != {bank}:
+                    fail(f"comb [{name}] {routine}: bank register gets {banks}, "
+                         f"knob says {bank}")
+                else:
+                    ok(f"[{name}] {routine}: 256 slots at ${base:04X}+{size}*i, "
+                       f"bank {bank}")
     # x1-mirror-3: a placement knob that changes no linked byte is decorative.
     for knob, val in (("LIB_NISTCURVES_REU_BANK_MUL", "0x07"),
                       ("LIB_NISTCURVES_REU_BANK_COMB", "0x09"),
@@ -190,7 +209,10 @@ def expect(td, name, target, defines, want_error, zp=""):
     """want_error None => must build; else must fail naming want_error."""
     b = Build(td, name, defines, zp)
     rc, out = b.make(target)
-    what = f"{target} {defines or zp}"
+    judge(f"{target} {defines or zp}", rc, out, want_error)
+
+
+def judge(what, rc, out, want_error):
     if want_error is None:
         if rc:
             fail(f"must build but failed: {what}: {out.strip()[-400:]}")
@@ -209,8 +231,6 @@ def leg_reu_layout(td):
     print("\n=== REU layouts that overlap or truncate are rejected ===")
     p256 = "-D LIB_NISTCURVES_REU_OFFSET_COMB_P256="
     p384 = "-D LIB_NISTCURVES_REU_OFFSET_COMB_P384="
-    comb = "-D LIB_NISTCURVES_REU_BANK_COMB="
-    mul = "-D LIB_SHARED_REU_MUL_BANK="
     cases = [
         ("lib", p384 + "0x4080", "OFFSET_COMB_P384 must be page-aligned"),
         ("lib", p256 + "0x8001", "OFFSET_COMB_P256 must be page-aligned"),
@@ -223,14 +243,6 @@ def leg_reu_layout(td):
         ("lib", p384 + "0xA000", None),
         ("lib", p256 + "0xC000", None),
         ("lib", p256 + "0xA000", None),
-        ("lib", comb + "0x00", "comb bank overlaps the multiply-table banks"),
-        ("lib", comb + "0x01", "comb bank overlaps the multiply-table banks"),
-        ("lib", mul + "0x02", "comb bank overlaps the multiply-table banks"),
-        ("lib", comb + "0x07 " + mul + "0x06",
-         "comb bank overlaps the multiply-table banks"),
-        ("lib", comb + "0x08 " + mul + "0x06", None),
-        # onchip archives use no multiply table: comb in bank 0 is legitimate
-        ("lib-onchip", comb + "0x00", None),
     ]
     for i, (target, defs, want) in enumerate(cases):
         expect(td, f"reu{i}", target, defs, want)
@@ -245,7 +257,8 @@ def leg_stage(td):
         return f"{lo}0x{x:04X} {hi}0x{x + 0x100:04X}"
 
     cases = [
-        (hi + "0x5100", "LIB_SHARED_REU_MUL_STAGE_HI"),
+        (hi + "0x5100",
+         "Symbol 'LIB_SHARED_REU_MUL_STAGE_HI' is already defined"),
         (lo + "0x5000", "LIB_SHARED_REU_MUL_STAGE_HI"),
         (pair(0x9C00), "staging pages overlap the sqtab window"),
         (pair(0x9B00), "staging pages overlap the sqtab window"),
@@ -257,6 +270,51 @@ def leg_stage(td):
     ]
     for i, (defs, want) in enumerate(cases):
         expect(td, f"stage{i}", "data_mul_stage.o", defs, want)
+
+
+def leg_comb_bank(td):
+    print("\n=== comb bank vs multiply-table banks, as a consumer links it ===")
+    comb = "-D LIB_NISTCURVES_REU_BANK_COMB="
+    mul = "-D LIB_SHARED_REU_MUL_BANK="
+    clash = "comb bank overlaps the multiply-table banks"
+    both = ("ec_scalar_mul", "ec_scalar_mul_384")
+    cases = [
+        # (make target, archive, entry points, defines, want_error)
+        ("lib", "nistcurves.a", both, comb + "0x00", clash),
+        ("lib", "nistcurves.a", both, comb + "0x01", clash),
+        ("lib", "nistcurves.a", both, mul + "0x02", clash),
+        ("lib", "nistcurves.a", both, comb + "0x07 " + mul + "0x06", clash),
+        ("lib", "nistcurves.a", ("ec_scalar_mul_384",), mul + "0x01", clash),
+        ("lib", "nistcurves.a", both, comb + "0x08 " + mul + "0x06", None),
+        ("lib-p256-comb", "nistcurves-p256-comb.a", ("ec_scalar_mul",),
+         mul + "0x01", clash),
+        # onchip archives use no multiply table: comb in bank 0 is legitimate
+        ("lib-onchip", "nistcurves-onchip.a", both, comb + "0x00", None),
+        ("lib-p256-comb-onchip", "nistcurves-p256-comb-onchip.a",
+         ("ec_scalar_mul",), comb + "0x00", None),
+        # archives with no comb: the multiply table may sit anywhere
+        ("lib-p256-verify", "nistcurves-p256-verify.a", ("ecdsa_verify_256",),
+         mul + "0x01", None),
+        ("lib-p256-verify", "nistcurves-p256-verify.a", ("ecdsa_verify_256",),
+         mul + "0x02", None),
+        ("lib-p384-verify", "nistcurves-p384-verify.a", ("ecdsa_verify_384",),
+         mul + "0x01", None),
+        ("lib-p384-curve", "nistcurves-p384-curve.a", ("ecdsa_verify_384",),
+         mul + "0x02", None),
+    ]
+    for i, (target, archive, entries, defs, want) in enumerate(cases):
+        what = f"{target} + consumer of {','.join(entries)}: {defs}"
+        b = Build(td, f"bank{i}", defs)
+        rc, out = b.make(target)
+        if not rc:
+            src = "".join(f".import {e}\n" for e in entries)
+            src += '.segment "CODE"\n'
+            src += "".join(f"\tjsr {e}\n" for e in entries) + "\trts\n"
+            rc, out, _ = link(td, f"bank{i}_link", src, b.dir / "lib" / archive)
+        judge(what, rc, out, want)
+    b = Build(td, "bankprg", comb + "0x00")
+    rc, out = b.make("nist-curves.prg")
+    judge(f"nist-curves.prg {comb}0x00", rc, out, clash)
 
 
 def link(td, name, src, archive, extra=()):
@@ -310,16 +368,26 @@ def leg_example_cfg(td):
     if rc:
         fail(f"cfg: build failed: {out.strip()[-400:]}")
         return
-    size = 48
+    m = re.search(r'^\s*ZP:\s+file = "",\s+start = \$([0-9A-Fa-f]+),\s+'
+                  r'size = \$([0-9A-Fa-f]+)', CFG.read_text(), re.M)
+    if not m:
+        fail("cfg: cannot read the ZP memory area from the example cfg")
+        return
+    start, size = int(m.group(1), 16), int(m.group(2), 16)
     src = "".join(f".importzp {s}\n" for s in SLOTS)
     src += '.exportzp consumer_zp\n.segment "ZEROPAGE"\n'
     src += f'consumer_zp:\t.res {size}\n.segment "CODE"\n'
     src += "".join(f"\tlda {s}\n" for s in SLOTS) + "\tlda consumer_zp\n\trts\n"
     rc, out, sym = link(td, "cfg_link", src, b.dir / "lib" / "nistcurves.a")
     if rc:
-        fail(f"cfg: {size}-byte ZEROPAGE consumer does not link: {out.strip()[-300:]}")
+        fail(f"cfg: a ZEROPAGE consumer filling the {size}-byte area does not "
+             f"link: {out.strip()[-300:]}")
         return
-    mine = set(range(sym["consumer_zp"], sym["consumer_zp"] + size))
+    if sym["consumer_zp"] != start:
+        fail(f"cfg: consumer landed at ${sym['consumer_zp']:02X}, area starts "
+             f"at ${start:02X}")
+        return
+    mine = set(range(start, start + size))      # every byte the area offers
     hits = [f"{s} (${sym[s]:02X})" for s, n in SLOTS.items()
             if mine & set(range(sym[s], sym[s] + n))]
     if mine & set(range(0x80, 0x88)):
@@ -334,8 +402,10 @@ def leg_example_cfg(td):
 def leg_zp(td):
     print("\n=== ZP overrides: legacy bare names and overlaps are rejected ===")
     for i, bare in enumerate(("zp_tmp1", "zp_tmp2", "zp_ptr1", "zp_ptr2")):
-        expect(td, f"bare{i}", "zp_config.o", "", bare, zp=f"-D {bare}=0x40")
+        expect(td, f"bare{i}", "zp_config.o", "",
+               f"Symbol '{bare}' is already defined", zp=f"-D {bare}=0x40")
     overlap = "ZP slots overlap"
+    outside = "outside $02..$FF"
     arms = ("zp_config", "zp_config_p256verify", "zp_config_p384verify",
             "zp_config_p384curve", "zp_config_p256comb")
     for i, arm in enumerate(arms):
@@ -351,12 +421,21 @@ def leg_zp(td):
         ("zp_config_p256verify", "-D fp_src1=0xFB", None),
         ("zp_config_p256comb", "-D fp_src1=0x02", None),
         ("zp_config_p256comb", "-D fp_src1=0xFB", overlap),
+        # a slot may not wrap past $FF or sit on the 6510 port ($00/$01)
+        ("zp_config", "-D nistcurves_zp_ptr2=0xFF -D fp_src1=0x00", outside),
+        ("zp_config", "-D nistcurves_zp_ptr2=0xFF", outside),
+        ("zp_config", "-D fp_src1=0x00", outside),
+        ("zp_config", "-D fp_carry=0x01", outside),
+        ("zp_config", "-D fp_carry=0xFF", None),
+        ("zp_config", "-D nistcurves_zp_ptr2=0xFE", None),
+        ("zp_config_p256verify", "-D nistcurves_zp_ptr2=0xFF", outside),
+        ("zp_config_p256comb", "-D ec_scalar_ptr=0xFF", outside),
     ]
     for i, (arm, zp, want) in enumerate(cases):
         expect(td, f"zpc{i}", f"{arm}.o", "", want, zp=zp)
 
 
-LEGS = (leg_comb_offsets, leg_reu_layout, leg_stage, leg_ct_mul,
+LEGS = (leg_comb_offsets, leg_reu_layout, leg_comb_bank, leg_stage, leg_ct_mul,
         leg_example_cfg, leg_zp)
 
 

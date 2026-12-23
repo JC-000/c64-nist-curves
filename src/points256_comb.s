@@ -57,6 +57,7 @@
 ; code and reu_config.s's export together, and the offset add below can be
 ; omitted when the offset is $0000.
 .include "reu_banks.inc"
+NISTCURVES_ASSERT_COMB_BANK
 
 
 ; =============================================================================

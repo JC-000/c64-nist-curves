@@ -54,6 +54,7 @@
 ; Included, not imported, same as points256_comb.s: assemble-time constants,
 ; so the disjointness assert below fails the build rather than a later link.
 .include "reu_banks.inc"
+NISTCURVES_ASSERT_COMB_BANK
 
 ; Both combs live in one bank and only a build carrying this object carries
 ; both, so the pair is checked here: an overlap means ec_precompute_384

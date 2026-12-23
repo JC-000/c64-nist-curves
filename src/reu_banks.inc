@@ -89,8 +89,8 @@ REU_BANKS_INC_INCLUDED = 1
 ; bank named by LIB_NISTCURVES_REU_BANK_COMB.
 ;   P-256: 256 entries x 64 B = $4000     P-384: 256 entries x 96 B = $6000
 ; Disjointness of the two tables is asserted in src/points384_comb.s (only a
-; build that carries the P-384 comb carries both), and of the comb bank from
-; the multiply-table banks in src/reu_mul_init.s (DMA profile only).
+; build that carries the P-384 comb carries both). The comb bank against the
+; multiply-table banks is NISTCURVES_ASSERT_COMB_BANK, below.
 .assert (LIB_NISTCURVES_REU_OFFSET_COMB_P256 & $00ff) = 0, error, "LIB_NISTCURVES_REU_OFFSET_COMB_P256 must be page-aligned (the code adds only its high byte)"
 .assert (LIB_NISTCURVES_REU_OFFSET_COMB_P384 & $00ff) = 0, error, "LIB_NISTCURVES_REU_OFFSET_COMB_P384 must be page-aligned (the code adds only its high byte)"
 .assert LIB_NISTCURVES_REU_OFFSET_COMB_P256 <= $10000 - $4000, error, "P-256 comb table (16 KB) runs past the end of its REU bank: LIB_NISTCURVES_REU_OFFSET_COMB_P256 must be <= $C000"
@@ -103,5 +103,20 @@ REU_BANKS_INC_INCLUDED = 1
 ; should. lib_manifest.s ORs the terms its variant actually claims.
 LIB_NISTCURVES_REU_MASK_MUL  = (1 .shl LIB_NISTCURVES_REU_BANK_MUL) | (1 .shl (LIB_NISTCURVES_REU_BANK_MUL + 1))
 LIB_NISTCURVES_REU_MASK_COMB = (1 .shl LIB_NISTCURVES_REU_BANK_COMB)
+
+; --- Comb bank clear of the multiply-table banks ---
+; Invoked by the two comb TUs only, so archives without a comb are never
+; constrained. The comb objects are shared by both profiles, and the
+; FP_ONCHIP_MUL profile uses no multiply table (comb in bank 0 is legitimate
+; there), so on an overlap the verdict is left to the link: the manifest's
+; CONSUMES mask carries reu_mul ($0002) in exactly the DMA-profile builds,
+; app-owned included. Nothing is imported or asserted when the banks are
+; disjoint.
+.macro NISTCURVES_ASSERT_COMB_BANK
+  .if (LIB_NISTCURVES_REU_MASK_MUL & LIB_NISTCURVES_REU_MASK_COMB) <> 0
+    .import LIB_NISTCURVES_SHARED_CONSUMES
+    .assert (LIB_NISTCURVES_SHARED_CONSUMES & $0002) = 0, lderror, "REU comb bank overlaps the multiply-table banks: LIB_NISTCURVES_REU_BANK_COMB must differ from LIB_NISTCURVES_REU_BANK_MUL and BANK_MUL+1"
+  .endif
+.endmacro
 
 .endif

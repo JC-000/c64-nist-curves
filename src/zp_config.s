@@ -96,7 +96,9 @@ zp_tmp2 = nistcurves_zp_tmp2
 zp_ptr1 = nistcurves_zp_ptr1
 zp_ptr2 = nistcurves_zp_ptr2
 
-; --- Claimed slots must not overlap ---
+; --- Claimed slots must stay in zero page and must not overlap ---
+; $00/$01 are the 6510 port, and a 2-byte pointer at $FF has its high byte at
+; $00.
 ; Only the slots an arm claims (exports, below) are compared: a slot no object
 ; in that archive uses is free for the consumer to reuse.
 .macro zp_apart n1, s1, n2, s2
@@ -109,9 +111,10 @@ zp_ptr2 = nistcurves_zp_ptr2
     zp_one n1,s1, n3,s3, n4,s4, n5,s5, n6,s6, n7,s7, n8,s8, n9,s9, n10,s10, n11,s11, n12,s12
   .endif
 .endmacro
-; Every pair of the list.
+; Every slot of the list in range, and every pair apart.
 .macro zp_disjoint n1,s1, n2,s2, n3,s3, n4,s4, n5,s5, n6,s6, n7,s7, n8,s8, n9,s9, n10,s10, n11,s11, n12,s12
-  .ifnblank n2
+  .ifnblank n1
+    .assert (n1 >= $02) .and (n1 + s1 <= $100), error, .concat("ZP slot outside $02..$FF: ", .string(n1))
     zp_one n1,s1, n2,s2, n3,s3, n4,s4, n5,s5, n6,s6, n7,s7, n8,s8, n9,s9, n10,s10, n11,s11, n12,s12
     zp_disjoint n2,s2, n3,s3, n4,s4, n5,s5, n6,s6, n7,s7, n8,s8, n9,s9, n10,s10, n11,s11, n12,s12
   .endif

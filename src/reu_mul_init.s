@@ -49,13 +49,8 @@
 ;   standalone, or the consumer's shared-primitives implementation
 ;   when SHARED_REU_MUL_INIT is defined.
 ; =============================================================================
-; The multiply table takes LIB_NISTCURVES_REU_BANK_MUL and the bank above it;
-; the comb tables must not be in either. Asserted here because this object is
-; in the DMA-profile archives only: the FP_ONCHIP_MUL archives use no multiply
-; table, so a consumer may put the comb in bank 0 there. (Not reached by
-; nistcurves-app-owned.a, which omits this object.)
+; Included, not imported (issue #143): a consumer `-D` reaches every TU.
 .include "reu_banks.inc"
-.assert (LIB_NISTCURVES_REU_MASK_MUL & LIB_NISTCURVES_REU_MASK_COMB) = 0, error, "REU comb bank overlaps the multiply-table banks: LIB_NISTCURVES_REU_BANK_COMB must differ from LIB_NISTCURVES_REU_BANK_MUL and BANK_MUL+1"
 
 ; SPEC §8.2 deferral obligation: a provider that replaces this body must also
 ; leave the REU descriptor latches as @init_done below does -- C64 address =
