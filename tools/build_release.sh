@@ -46,8 +46,9 @@
 # tag, in a throwaway clone: the file list below matches this tree only.
 # Nothing is written to c64-nist-curves-<tag>.tar.gz or its sidecar until the
 # whole build has succeeded, so a failed run leaves earlier files alone.
-# A build from this list also fails if the tarball lacks a file that its
-# Makefile or API.md names, or a tools/ module that a shipped script imports.
+# A build from this list also fails if the tarball lacks any file the tag
+# tracks under src/ or cfg/, a root doc or VERSION, a tools/docs/cfg file that
+# its Makefile or API.md names, or a tools/ module a shipped script imports.
 #
 # The MODULES list in the Makefile is the authoritative source — if
 # you add a new src/*.s file, add it both to MODULES (Makefile:19)
@@ -174,9 +175,10 @@ git archive \
   "$NOTES" \
   | gzip -n -9 > "$TMP/$OUT"
 
-# Completeness: everything the shipped Makefile and API.md name, and every
-# tools/ module a shipped script imports, must be in the tarball (if the tag
-# has it at all -- prose also names files of other repositories).
+# Completeness: the sources and root files, everything the shipped Makefile and
+# API.md name, and every tools/ module a shipped script imports, must be in the
+# tarball (a named file only if the tag has it at all -- prose also names files
+# of other repositories).
 mkdir "$TMP/x"
 tar -xzf "$TMP/$OUT" -C "$TMP/x"
 ROOT="$TMP/x/$PREFIX"
@@ -185,6 +187,15 @@ REFS=$(cat "${ROOT}Makefile" "${ROOT}API.md" |
 MODS=$(grep -rhE --include='*.py' '^[[:space:]]*(from|import) +[A-Za-z_]' "${ROOT}tools" |
   awk '{print $2}' | tr -d ',' | sed 's/^tools\.//' | tr . / | sort -u)
 MISSING=""
+# Sources are named without a path or extension (MODULES, .include, the
+# linker's -C), so take them from the tag: everything tracked under src/ and
+# cfg/, plus the root files the shipped checks read.
+for f in $(git ls-tree -r --name-only "$TAG" -- src cfg) \
+    Makefile README.md API.md CLAUDE.md CHANGELOG.md VERSION "$NOTES"; do
+  if [[ ! -e "$ROOT$f" ]]; then
+    MISSING="$MISSING $f"
+  fi
+done
 for f in $REFS; do
   if git cat-file -e "${TAG}:$f" 2>/dev/null && [[ ! -e "$ROOT$f" ]]; then
     MISSING="$MISSING $f"

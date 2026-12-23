@@ -210,13 +210,21 @@ SHA2_BUILD = $(BUILD_DIR)/sha2
 SHA2_LIB   = $(SHA2_BUILD)/lib/sha2-sha512.a
 SHA2_DEPS  = $(wildcard $(SHA2_DIR)/Makefile $(SHA2_DIR)/src/*.s $(SHA2_DIR)/src/*.inc)
 SHA2_MAKE := $(MAKE)
-# Relative to SHA2_DIR when BUILD_DIR is relative: the sub-make uses it in
-# target names, which cannot hold the spaces an absolute checkout path may.
-SHA2_OUT = $(if $(filter /%,$(BUILD_DIR)),$(SHA2_BUILD),../../$(SHA2_BUILD))
+# Absolute, except when the checkout path has a space: the sub-make uses it in
+# target names, which cannot hold one. It is then relative to SHA2_DIR, and
+# `../../` is right only if SHA2_DIR is physically two levels below this tree
+# (`make -C` through a symlink lands elsewhere, and its sub-make would delete
+# and write files there), so the recipe checks that before doing anything.
+SHA2_OUT = $(if $(filter /%,$(BUILD_DIR)),$(SHA2_BUILD),$(if $(filter 1,$(words $(CURDIR))),$(abspath $(SHA2_BUILD)),../../$(SHA2_BUILD)))
 
 # `touch`: the sub-make leaves the archive alone when none of ITS inputs
 # changed, and an untouched archive would relink the PRGs on every run.
 $(SHA2_LIB): $(SHA2_DEPS) Makefile
+	@case '$(SHA2_OUT)' in ../*) \
+	  [ "$$(cd -P $(SHA2_DIR) && cd -P ../.. && pwd -P)" = "$$(pwd -P)" ] || { \
+	    echo "error: this checkout's path contains a space, so SHA2_DIR ($(SHA2_DIR)) must be a real directory two levels below it, not a symlink or a path elsewhere" >&2; \
+	    exit 1; };; \
+	esac
 	@mkdir -p $(BUILD_DIR)
 	@if [ -e $(BUILD_DIR)/sha2.partial ]; then rm -rf $(SHA2_BUILD); fi
 	@touch $(BUILD_DIR)/sha2.partial
