@@ -37,6 +37,12 @@ non-empty (an empty population passes every "for all" vacuously):
   (`all`, the three variant PRGs, all eleven `lib*` archives) plus every
   `$(BUILD_DIR)/<name>.o` named anywhere in the Makefile, mapped to its
   source by reading the ca65 command line `make -n -B` prints for it.
+* artifacts -- every `build/**.a` / `build/**.prg` that make's database
+  (`make -p`) lists as a target, c64-sha2's own tree excepted.  Each must
+  be linked or archived by a public target, so a rule added to the Makefile
+  and to nothing else turns leg 0 red.
+* copies   -- every `cp <src> build/...` line of the public targets; every
+  non-archive file under build/lib must come from one.
 
 Legs
 ----
@@ -54,6 +60,11 @@ Legs
                    includes it, directly or transitively.
 3b. makefile-dep -- `make -n -W Makefile` reassembles every object: the
                    recipe flags live there.
+3c. link-cfg    -- `make -n -W <cfg>` relinks every PRG linked with it.
+    members      -- `make -n -W src/<x>.s` re-archives / relinks every
+                    archive and PRG whose command line names an object built
+                    from that source.
+    copies       -- `make -n -W <src>` re-copies every packaged file.
 4. corrupt-d    -- `make clean` succeeds over a planted garbage .d.
    clean        -- after building every PRG and archive, `make clean`
                    leaves no *.o, *.d, *.prg, labels*.txt, *.dbg or lib/,
@@ -144,13 +155,19 @@ PUBLIC_TARGETS = [
 # Pinned here, not parsed from the Makefile: a goal that started to depend on
 # a knob-dependent output (and so on `knobs-changed`) must turn a leg red.
 NON_BUILD_PINNED = {"clean", "dist", "check-harness-routing", "check-release-notes",
-                    "check-release-state", "check-inc-deps"}
+                    "check-release-state", "check-inc-deps", "check-bench-tools"}
 
 INCLUDE_RE =re.compile(r'^\s*\.include\s+"([^"]+)"', re.IGNORECASE)
 # The ca65 recipe line for one object: `... -o build/X.o src/Y.s`
 CA65_LINE_RE = re.compile(
     r'^ca65\b.*\s-o\s+(' + BUILD + r'/[^\s]+\.o)\s+(' + SRC + r'/[^\s]+\.s)\s*$')
 OBJ_TOKEN_RE = re.compile(r'\$\(BUILD_DIR\)/([A-Za-z0-9_]+)\.o\b')
+# c64-sha2 builds under build/sha2 with its own Makefile: leg 5k's subject.
+ARTIFACT_RE = re.compile(r'^' + BUILD + r'/(?!sha2/)\S+\.(?:a|prg)$')
+AR65_LINE_RE = re.compile(r'^ar65\s+a\s+(\S+\.a)\s+(.+)$')
+LD65_LINE_RE = re.compile(r'^ld65\b.*?\s-o\s+(\S+\.prg)\s+(.+)$')
+LDCFG_RE = re.compile(r'(?:^|\s)-C\s+(\S+)')
+CP_LINE_RE = re.compile(r'^cp\s+(\S+)\s+(' + BUILD + r'/\S+)$')
 
 failures: list[str] = []
 
@@ -253,6 +270,54 @@ def discover_includes(work: Path) -> dict[str, set[str]]:
     return result
 
 
+def link_lines(output: str) -> dict[str, tuple[list[str], str | None]]:
+    """artifact -> (member objects, linker cfg) from the ar65 / ld65 lines."""
+    out: dict[str, tuple[list[str], str | None]] = {}
+    for line in output.splitlines():
+        line = line.strip()
+        m = AR65_LINE_RE.match(line) or LD65_LINE_RE.match(line)
+        if not m:
+            continue
+        cfg = LDCFG_RE.search(m.group(2))
+        objs = [w for w in m.group(2).split()
+                if w.startswith(BUILD + "/") and w.endswith(".o")]
+        out[m.group(1)] = (objs, cfg.group(1) if cfg else None)
+    return out
+
+
+def cp_lines(output: str) -> dict[str, str]:
+    """packaged copy -> its source, from the cp lines."""
+    return {m.group(2): m.group(1) for line in output.splitlines()
+            if (m := CP_LINE_RE.match(line.strip()))}
+
+
+def database(work: Path) -> dict[str, set[str]]:
+    """target -> its own normal prerequisites, from make's database. A goal
+    that builds nothing under -q: nothing runs."""
+    db = make(work, "-p", "-q", "check-release-state", "CONTRACT_DEFINES=-D DET=1").stdout
+    files = db.split("\n# Files\n", 1)[-1].split("\n# files hash-table stats", 1)[0]
+    direct: dict[str, set[str]] = {}
+    not_target = False
+    for ln in files.splitlines():
+        if ln.startswith("# Not a target"):
+            not_target = True
+            continue
+        m = re.match(r"^([^#\s:][^:=]*?):{1,2}(?!=)\s*(.*)$", ln)
+        if not m:
+            continue
+        if not not_target:
+            normal = m.group(2).split("|", 1)[0].split()
+            for tgt in m.group(1).split():
+                direct.setdefault(tgt, set()).update(normal)
+        not_target = False
+    return direct
+
+
+def built_artifacts(bdir: Path, work: Path) -> set[str]:
+    return {str(p.relative_to(work)) for pat in ("*.a", "*.prg") for p in bdir.rglob(pat)
+            if ARTIFACT_RE.match(str(p.relative_to(work)))}
+
+
 def snapshot(d: Path) -> dict[str, tuple[int, int, bytes]]:
     snap = {}
     for p in sorted(d.rglob("*")):
@@ -352,8 +417,28 @@ def run(work: Path, spell: tuple[str, str]) -> int:
 
     objs = sorted(obj_src)
 
+    # ---- leg 0, artifacts: DERIVED from the Makefile, never listed here ----
+    artifacts = sorted(t for t in database(work) if ARTIFACT_RE.match(t))
+    public = make(work, "-n", "-B", *PUBLIC_TARGETS).stdout
+    links, copies = link_lines(public), cp_lines(public)
+    n_a = sum(1 for a in artifacts if a.endswith(".a"))
+    n_p = len(artifacts) - n_a
+    print(f"[population] {n_a} archive(s) + {n_p} PRG(s) in make's database, "
+          f"{len(links)} link line(s), {len(copies)} packaging copy line(s)")
+    if not n_a or not n_p or not links or not copies:
+        fail("population", "an artifact / link / copy population is empty -- the "
+             "database or command-line parse examined nothing")
+    stray = sorted(set(artifacts) - set(links))
+    if stray:
+        fail("population", f"{len(stray)} archive/PRG target(s) in the Makefile that no "
+             f"public target builds: {', '.join(stray)} -- add each to a PUBLIC_TARGETS "
+             f"goal here and to the knob-forced list in the Makefile")
+    unlisted = sorted(set(links) - set(artifacts))
+    if unlisted:
+        fail("population", f"linked but not found in make's database: {', '.join(unlisted)}")
+
     # ---- leg 1: precondition --------------------------------------------
-    build = make(work, *PUBLIC_TARGETS, *objs)
+    build = make(work, *PUBLIC_TARGETS, *artifacts, *objs)
     if build.returncode != 0:
         fail("precondition", f"full build failed:\n{build.stdout[-2000:]}\n{build.stderr[-2000:]}")
         return report()
@@ -399,6 +484,51 @@ def run(work: Path, spell: tuple[str, str]) -> int:
              f"up to date (e.g. {', '.join(missing[:5])})")
     else:
         print(f"[makefile-dep] PASS: touching Makefile reassembles all {len(objs)} object(s)")
+
+    # ---- leg 3c: the edges BELOW the object ------------------------------
+    # An object that reassembles is not enough: the PRG, the archive and the
+    # packaged copy are what ship (the issue #178 symptom one level down).
+    n0 = len(failures)
+    cfg_prgs = {a: cfg for a, (_, cfg) in links.items() if cfg}
+    if not cfg_prgs:
+        fail("link-cfg", "no ld65 line names a -C config -- examined nothing")
+    for prg, cfg in sorted(cfg_prgs.items()):
+        if prg not in link_lines(make(work, "-n", "-W", cfg, prg).stdout):
+            fail("link-cfg", f"touching {cfg} does not relink {prg}")
+    if len(failures) == n0:
+        print(f"[link-cfg] PASS: touching the linker config relinks {len(cfg_prgs)} PRG(s)")
+
+    n0 = len(failures)
+    outs_by_src: dict[str, set[str]] = {}
+    for art, (members, _) in links.items():
+        if not members:
+            fail("members", f"{art}'s command line names no member object")
+        for o in members:
+            if o not in obj_src:
+                fail("members", f"{art} links {o}, which no ca65 line builds")
+            else:
+                outs_by_src.setdefault(obj_src[o], set()).add(art)
+    for src, outs in sorted(outs_by_src.items()):
+        redone = link_lines(make(work, "-n", "-W", src, *sorted(outs)).stdout)
+        missing = sorted(outs - set(redone))
+        if missing:
+            fail("members", f"touching {src} leaves {len(missing)}/{len(outs)} artifact(s) "
+                 f"holding its object stale: {', '.join(missing)}")
+    if len(failures) == n0:
+        print(f"[members] PASS: {sum(map(len, outs_by_src.values()))} source->artifact "
+              f"edge(s) over {len(outs_by_src)} source(s)")
+
+    n0 = len(failures)
+    packaged = {str(p.relative_to(work)) for p in (work / BUILD / "lib").rglob("*")
+                if p.is_file() and p.suffix != ".a"}
+    uncopied = sorted(packaged - set(copies))
+    if not packaged or uncopied:
+        fail("copies", f"{len(packaged)} packaged file(s); no cp line for {uncopied}")
+    for dst, src in sorted(copies.items()):
+        if dst not in cp_lines(make(work, "-n", "-W", src, dst).stdout):
+            fail("copies", f"touching {src} does not re-copy {dst}: the shipped copy goes stale")
+    if len(failures) == n0:
+        print(f"[copies] PASS: {len(copies)} packaged copies follow their source")
 
     # ---- leg 4: clean ----------------------------------------------------
     bdir = work / BUILD
@@ -521,6 +651,16 @@ def run(work: Path, spell: tuple[str, str]) -> int:
                      f"(e.g. {', '.join(missing[:5])})")
         if flag == "-q" and r.returncode == 0:
             fail("dry-run", "`make -q` with changed knobs answered up to date")
+
+    # The other direction: a goal the Makefile exempts but this list does not
+    # name would be exempt without ever being probed.
+    m = re.search(r"^NON_BUILD_GOALS\s*:?=((?:.*\\\n)*.*)$", makefile, re.M)
+    declared = set(m.group(1).replace("\\", " ").split()) if m else set()
+    if not declared:
+        fail("nonbuild", "NON_BUILD_GOALS not found in the Makefile -- nothing compared")
+    elif declared - NON_BUILD_PINNED:
+        fail("nonbuild", f"NON_BUILD_GOALS names goal(s) this check never probes: "
+             f"{', '.join(sorted(declared - NON_BUILD_PINNED))} -- add to NON_BUILD_PINNED")
 
     # Every goal that builds nothing must leave build/ alone under changed
     # knobs. PINNED here, not read from the Makefile's NON_BUILD_GOALS: a
@@ -747,15 +887,15 @@ def run(work: Path, spell: tuple[str, str]) -> int:
     # name stops matching *_OBJS / *_OBJECTS) is named here exactly, instead
     # of surfacing only as a -j4 race.
     wipe = f"rm -f {BUILD}/*.o "
-    full = make(work, *PUBLIC_TARGETS)
+    full = make(work, *PUBLIC_TARGETS, *artifacts)
     if full.returncode != 0:
         fail("force-coverage", f"full build failed: {full.stderr.strip()[-300:]}")
-    targets = sorted(need_all) + [str(a.relative_to(work)) for a in sorted(
-        (bdir / "lib").glob("*.a"))] + [str(p.relative_to(work)) for p in sorted(bdir.glob("*.prg"))]
-    if len([t for t in targets if t.endswith(".a")]) != 11 or \
-            len([t for t in targets if t.endswith(".prg")]) != 4:
-        fail("force-coverage", f"expected 11 archives + 4 PRGs present, found "
-             f"{[t for t in targets if not t.endswith('.o')]}")
+    targets = sorted(need_all) + artifacts
+    on_disk = built_artifacts(bdir, work)
+    if on_disk != set(artifacts):
+        fail("force-coverage", f"built artifacts differ from the derived set: only on "
+             f"disk {sorted(on_disk - set(artifacts))}, only derived "
+             f"{sorted(set(artifacts) - on_disk)}")
     unforced = [t for t in targets
                 if not any(ln.startswith(wipe) for ln in
                            make(work, "-n", t, "CONTRACT_DEFINES=-D DET=1").stdout.splitlines())]
@@ -773,17 +913,9 @@ def run(work: Path, spell: tuple[str, str]) -> int:
     # make's database (a non-building goal under -q: nothing runs) and require
     # `knobs-changed` among each target's own prerequisites.
     before_db = snapshot(bdir)
-    db = make(work, "-p", "-q", "check-release-state", "CONTRACT_DEFINES=-D DET=1").stdout
+    direct = database(work)
     if snapshot(bdir) != before_db:
         fail("force-direct", "`make -p -q` mutated build/")
-    files = db.split("\n# Files\n", 1)[-1].split("\n# files hash-table stats", 1)[0]
-    direct: dict[str, set[str]] = {}
-    for ln in files.splitlines():
-        m = re.match(r"^([^#\s:][^:=]*?):{1,2}(?!=)\s*(.*)$", ln)
-        if m:
-            normal = m.group(2).split("|", 1)[0].split()
-            for tgt in m.group(1).split():
-                direct.setdefault(tgt, set()).update(normal)
     absent = [t for t in targets if t not in direct]
     no_direct = [t for t in targets if t in direct and "knobs-changed" not in direct[t]]
     if absent:
@@ -871,17 +1003,14 @@ def run(work: Path, spell: tuple[str, str]) -> int:
     # With changed knobs, `make -q <artifact>` must answer "stale" (exit 1)
     # for every archive and PRG, so a consumer's `make -q x || make lib`
     # cannot keep a stale archive. Control: unchanged knobs answer 0.
-    full = make(work, *PUBLIC_TARGETS)
+    full = make(work, *PUBLIC_TARGETS, *artifacts)
     if full.returncode != 0:
         fail("q-paths", f"full build before -q probe failed: {full.stderr[-500:]}")
-    arts = sorted((bdir / "lib").glob("*.a")) + sorted(bdir.glob("*.prg"))
-    n_a = sum(1 for a in arts if a.suffix == ".a")
-    n_p = sum(1 for a in arts if a.suffix == ".prg")
-    if n_a != 11 or n_p != 4:
-        fail("q-paths", f"expected 11 archives + 4 PRGs, found {n_a} + {n_p}")
+    absent_arts = sorted(set(artifacts) - built_artifacts(bdir, work))
+    if absent_arts:
+        fail("q-paths", f"derived artifact(s) not built: {absent_arts}")
     q_bad = 0
-    for a in arts:
-        rel = str(a.relative_to(work))
+    for rel in artifacts:
         c = make(work, "-q", rel).returncode
         s = make(work, "-q", rel, "CONTRACT_DEFINES=-D LIB_Q_PATH_PROBE=1").returncode
         if c != 0 or s != 1:
@@ -894,7 +1023,7 @@ def run(work: Path, spell: tuple[str, str]) -> int:
     pkg_q = {str(p.relative_to(work)):
              make(work, "-q", str(p.relative_to(work)),
                   "CONTRACT_DEFINES=-D LIB_Q_PATH_PROBE=1").returncode for p in pkg}
-    if not q_bad and arts:
+    if not q_bad and artifacts:
         print(f"[q-paths] PASS: {n_a} archive(s) + {n_p} PRG(s) answer -q 0 unchanged / "
               f"1 with changed knobs; packaging copies (knob-independent, verbatim) "
               f"answer {pkg_q}")

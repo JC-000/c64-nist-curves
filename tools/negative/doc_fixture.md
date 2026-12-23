@@ -64,3 +64,58 @@ Block 8 -- stale `.import` line that ca65 drops, naming a dead symbol
 .segment "CODE"
         rts
 ```
+
+Block 9 -- `link=` naming an archive that is not built (must FAIL).
+
+<!-- check-docs: link="nistcurves-nonexistent.a" -->
+```asm
+.segment "CODE"
+        rts
+```
+
+Block 10 -- `link=` to a real archive with a link-time assert that fires
+(must FAIL: does not link).
+
+<!-- check-docs: link="nistcurves.a" -->
+```asm
+.import LIB_NISTCURVES_ABI_VERSION
+.assert LIB_NISTCURVES_ABI_VERSION = 99, lderror, "never true"
+```
+
+Block 11 -- `link=` that succeeds (must PASS, counted as linked).
+
+<!-- check-docs: link="nistcurves.a" -->
+```asm
+.import fp_mul
+.segment "CODE"
+        jsr fp_mul
+```
+
+Block 12 -- no marker at all, false link-time assert: linking is the default
+(must FAIL: does not link).
+
+```asm
+.import LIB_NISTCURVES_ABI_VERSION
+.assert LIB_NISTCURVES_ABI_VERSION = 98, lderror, "never true either"
+```
+
+Block 13 -- imports a label only data_test.o exports, which is in no archive
+(must FAIL).
+
+```asm
+.import fp_tmp2
+.segment "CODE"
+        lda fp_tmp2
+```
+
+Block 14 -- a tilde fence is a fence (must FAIL: does not assemble).
+
+~~~asm
+.segment "CODE"
+        frobnicate #2
+~~~
+
+Block 15 -- never closed (must FAIL). Keep it last in this file.
+
+```sh
+make
