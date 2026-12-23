@@ -612,7 +612,12 @@ def run_state_cases(suite, transport, labels, curve, rng):
     forged = build_be_struct(rf, sf, hf, qx, qy, nb)
     addr = labels[c["struct"]]
     slot = CombSlot(transport, labels, curve)
-    for lab, bad_y in [("Y=0", 0), ("Y=p", p)]:
+    bad_ys = [("Y=0", 0), ("Y=p", p)]
+    if os.environ.get("C64_NO_REU"):
+        # No REU, so no comb table to plant in (REU-less no-comb onchip PRG).
+        suite.note("  SKIP 9-comb-slot planting: C64_NO_REU is set")
+        bad_ys = []
+    for lab, bad_y in bad_ys:
         label = f"planted T[1] {lab}: u1*G = O forgery -> C=1"
         if not suite.wanted(f"{sec}/9-comb-slot", label):
             continue
