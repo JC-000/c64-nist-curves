@@ -81,13 +81,13 @@ nistcurves_reu_dma_timeout:
 ;     2.16x the measured 48 MHz floor (>= 49 cy, U64E fw 3.15) and
 ;     it is a FLOOR in a second sense too: it omits the caller's own
 ;     instructions between this `rts` and its next REU register write, and
-;     it measures execute -> next REGISTER WRITE, which is NOT the axis on
-;     which the hazard has actually been observed (that is execute -> first
-;     read of the landing buffer; see src/reu_dma_done.inc).
-;     covering a 1 us floor at 64 MHz (~65 cy) should the settle turn out
+;     it measures execute -> next REGISTER WRITE. No measurement says whether that write or the
+;     first landing-buffer read is the sensitive access (contract#144; src/reu_dma_done.inc).
+;     The default also covers a 1 us floor at 64 MHz (~65 cy) should the settle turn out
 ;     to be time-anchored -- 64 MHz is UNBRACKETED as of SPEC v0.13.0; a
 ;     consumer claiming that clock raises the knob (`ca65 -D`) until the
 ;     bracket exists.
+;
 ; Not gated: the routine is library-private plumbing, not part of the §8.2
 ;   provider surface, and every REU-touching archive (including the
 ;   comb-onchip pair, which still DMAs the anchor table) needs it.

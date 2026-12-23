@@ -854,7 +854,7 @@ fp_mod_sqr_384:
 ; Binary extended GCD, 48-byte version.
 ; Returns C=0 with the inverse in fp384_r0. If (fp_src1) == 0 or == (fp_misc)
 ; -- residue class 0, no inverse -- returns C=1 with fp384_r0 := 0 instead
-; of hanging (issue #132). Clobbers fp_src1/fp_src2; fp_dst is preserved.
+; of hanging (issue #132). Clobbers fp_src1/fp_src2, and fp_dst unless input is 0/1/mod.
 ; =============================================================================
 fp_mod_inv_384:
         lda fp_dst
