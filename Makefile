@@ -941,9 +941,11 @@ check-archives: lib lib-app-owned lib-p256-verify lib-p384-verify lib-p384-curve
 # APP_OWNED external -- each having survived many readings. Only executing a
 # snippet catches it. Opt-in like check-archives; deliberately NOT a
 # prerequisite of `all`, so a doc edit can never change the PRG build.
-# Needs build/*.o for import resolution, hence $(OBJECTS). Not $(PRG): linking
-# it would need the c64-sha2 submodule, which the doc check does not use.
-check-docs: $(OBJECTS) lib
+# Imports resolve against the members of the shipped archive, not build/*.o (an
+# object orphaned by a removed TU must not satisfy a snippet; c8-build-2, pinned
+# by block 13 of tools/negative/doc_fixture.md). No $(PRG): linking it would need
+# the c64-sha2 submodule, which the doc check does not use.
+check-docs: lib
 	python3 tools/check_doc_snippets.py
 	python3 tools/check_release_notes.py
 	python3 tools/check_shipped_citations.py $(LIB_DIR)
