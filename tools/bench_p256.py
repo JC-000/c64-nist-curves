@@ -27,6 +27,7 @@ from audit_common import (  # noqa: E402
     LABELS_PATH, PRG_PATH, init_timeout, reject_unknown_args, vice_reu_args,
     warn_if_vice_running,
 )
+from bench_u64_common import poison  # noqa: E402
 
 # Oracle imports: bench refuses to record cycles for a routine whose
 # single-call output does not match the external reference.
@@ -123,7 +124,7 @@ def bench_routine(transport, labels, routine_label, loops, setup_fn=None,
     raises RuntimeError -- bench refuses to record cycles for an
     unverified routine.
     """
-    routine_addr = labels[routine_label]
+    routine_addr = labels[routine_label.split(":")[0]]
     trampoline = build_loop_trampoline(routine_addr, loops)
 
     # --- correctness gate -------------------------------------------------
@@ -166,8 +167,18 @@ def bench_routine(transport, labels, routine_label, loops, setup_fn=None,
 # Per-routine setup functions
 # ----------------------------------------------------------------------------
 
+def _poison_outputs(transport, labels):
+    """Every buffer a gate reads, before the inputs are staged: a gate must
+    not pass on what an earlier row left there."""
+    poison(transport, labels["fp_tmp3"], 32)
+    poison(transport, labels["fp_wide"], 64)
+    poison(transport, labels["fp_r0"], 32)
+    poison(transport, labels["ec_p3"], 32, 3)
+
+
 def setup_field_ab(transport, labels):
     """Load fp_tmp1 = A, fp_tmp2 = B, set src1/src2/dst to tmp1/tmp2/tmp3."""
+    _poison_outputs(transport, labels)
     write_bytes(transport, labels["fp_tmp1"], int_to_le_bytes(OPERAND_A, 32))
     write_bytes(transport, labels["fp_tmp2"], int_to_le_bytes(OPERAND_B, 32))
     set_ptr(transport, labels["fp_src1"], labels["fp_tmp1"])
@@ -177,6 +188,7 @@ def setup_field_ab(transport, labels):
 
 def setup_field_a(transport, labels):
     """Load fp_tmp1 = A; set src1 -> fp_tmp1 (for sqr and inv)."""
+    _poison_outputs(transport, labels)
     write_bytes(transport, labels["fp_tmp1"], int_to_le_bytes(OPERAND_A, 32))
     set_ptr(transport, labels["fp_src1"], labels["fp_tmp1"])
     set_ptr(transport, labels["fp_dst"], labels["fp_tmp3"])
@@ -184,6 +196,7 @@ def setup_field_a(transport, labels):
 
 def setup_reduce(transport, labels):
     """Load fp_wide with a 512-bit value that will exercise Solinas reduction."""
+    _poison_outputs(transport, labels)
     wide = (OPERAND_A * OPERAND_B) & ((1 << 512) - 1)
     write_bytes(transport, labels["fp_wide"], int_to_le_bytes(wide, 64))
 
@@ -192,6 +205,7 @@ def setup_point_double(transport, labels):
     """Load ec_p1 with a valid Jacobian point (G, Z=1).
     ec_p1 layout: X (32 bytes), Y (32 bytes), Z (32 bytes), all little-endian.
     """
+    _poison_outputs(transport, labels)
     ec_p1 = labels["ec_p1"]
     write_bytes(transport, ec_p1 + 0,  int_to_le_bytes(GX, 32))
     write_bytes(transport, ec_p1 + 32, int_to_le_bytes(GY, 32))
@@ -232,6 +246,7 @@ def _lift_to_jacobian_p256(k, z):
 
 def setup_point_add_jj(transport, labels):
     """Both ec_p1 and ec_p2 as full Jacobian with non-trivial Z."""
+    _poison_outputs(transport, labels)
     jx1, jy1, jz1 = _lift_to_jacobian_p256(JJ_K1, JJ_Z1)
     jx2, jy2, jz2 = _lift_to_jacobian_p256(JJ_K2, JJ_Z2)
     ec_p1 = labels["ec_p1"]
@@ -258,6 +273,7 @@ MODN_B %= P256_N
 
 def setup_fp_mod_mul_n(transport, labels):
     """Stage fp_src1 = MODN_A, fp_src2 = MODN_B, fp_dst = fp_tmp3."""
+    _poison_outputs(transport, labels)
     write_bytes(transport, labels["fp_tmp1"], int_to_le_bytes(MODN_A, 32))
     write_bytes(transport, labels["fp_tmp2"], int_to_le_bytes(MODN_B, 32))
     set_ptr(transport, labels["fp_src1"], labels["fp_tmp1"])
@@ -385,9 +401,34 @@ def setup_scalar_mul(transport, labels):
     not disturbed by reu_mul_init (which only writes bank 0), so it remains
     valid here.
     """
+    _poison_outputs(transport, labels)
     k_be = SCALAR_MUL_K.to_bytes(32, "big")
     write_bytes(transport, SCALAR_MUL_BUF, k_be)
     set_ptr(transport, labels["ec_scalar_ptr"], SCALAR_MUL_BUF)
+
+
+def setup_field_wrap(transport, labels):
+    """A + B >= p: fp_mod_add takes its subtract-p arm."""
+    setup_field_ab(transport, labels)
+    write_bytes(transport, labels["fp_tmp1"], int_to_le_bytes(P256 - 1, 32))
+    write_bytes(transport, labels["fp_tmp2"], int_to_le_bytes(P256 - 2, 32))
+
+
+def setup_field_borrow(transport, labels):
+    """B - A with A > B: fp_mod_sub takes its add-p arm."""
+    setup_field_ab(transport, labels)
+    write_bytes(transport, labels["fp_tmp1"], int_to_le_bytes(OPERAND_B, 32))
+    write_bytes(transport, labels["fp_tmp2"], int_to_le_bytes(OPERAND_A, 32))
+
+
+def verify_fp_mod_add_wrap(transport, labels):
+    got = _read_le(transport, labels["fp_tmp3"], 32)
+    return got == P256 - 3
+
+
+def verify_fp_mod_sub_borrow(transport, labels):
+    got = _read_le(transport, labels["fp_tmp3"], 32)
+    return got == (OPERAND_B - OPERAND_A) % P256
 
 
 # ----------------------------------------------------------------------------
@@ -401,7 +442,9 @@ BENCH_PLAN = [
     ("fp_mul",            20, setup_field_ab,     verify_fp_mul,        120.0),
     ("fp_sqr",            20, setup_field_a,      verify_fp_sqr,        120.0),
     ("fp_mod_add",       100, setup_field_ab,     verify_fp_mod_add,     30.0),
+    ("fp_mod_add:wrap", 100, setup_field_wrap, verify_fp_mod_add_wrap, 30.0),
     ("fp_mod_sub",       100, setup_field_ab,     verify_fp_mod_sub,     30.0),
+    ("fp_mod_sub:borrow", 100, setup_field_borrow, verify_fp_mod_sub_borrow, 30.0),
     ("fp_mod_reduce256",  20, setup_reduce,       verify_fp_mod_reduce,  60.0),
     ("fp_mod_mul",        10, setup_field_ab,     verify_fp_mod_mul,    120.0),
     ("fp_mod_sqr",        10, setup_field_a,      verify_fp_mod_sqr,    120.0),
@@ -447,7 +490,7 @@ def main():
         "ec_scalar_ptr",
     ]
     # Routines to be benchmarked must exist.
-    required += [name for (name, _l, _s, _v, _t) in BENCH_PLAN]
+    required += [name.split(":")[0] for (name, _l, _s, _v, _t) in BENCH_PLAN]
 
     missing = [n for n in required if labels.address(n) is None]
     if missing:
