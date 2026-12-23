@@ -24,6 +24,7 @@ from bench_u64_common import (  # noqa: E402
     get_turbo_mhz, set_turbo_mhz, set_reu, snapshot_state, restore_state,
     Labels,
     reboot_and_prepare, run_one_routine, park_main_loop,
+    poison, short_reason, row_mark, line_tags, report_status,
     set_ptr, write_le, read_le,
     acquire_device_lock_or_exit, liveness_probe,
 )
@@ -48,7 +49,16 @@ SCALAR_MUL_K = P384_ORDER - 7
 SCALAR_MUL_BUF = 0x033C
 
 
+def _poison_outputs(t, l):
+    """Every buffer a gate reads, before the inputs are staged."""
+    poison(t, l["fp384_tmp3"], 48)
+    poison(t, l["fp384_wide"], 96)
+    poison(t, l["fp384_r0"], 48)
+    poison(t, l["ec384_p3"], 48, 3)
+
+
 def setup_field_ab(t, l):
+    _poison_outputs(t, l)
     write_le(t, l["fp384_tmp1"], OPERAND_A, 48)
     write_le(t, l["fp384_tmp2"], OPERAND_B, 48)
     set_ptr(t, l["fp_src1"], l["fp384_tmp1"])
@@ -57,17 +67,20 @@ def setup_field_ab(t, l):
 
 
 def setup_field_a(t, l):
+    _poison_outputs(t, l)
     write_le(t, l["fp384_tmp1"], OPERAND_A, 48)
     set_ptr(t, l["fp_src1"], l["fp384_tmp1"])
     set_ptr(t, l["fp_dst"], l["fp384_tmp3"])
 
 
 def setup_reduce(t, l):
+    _poison_outputs(t, l)
     wide = (OPERAND_A * OPERAND_B) & ((1 << 768) - 1)
     write_le(t, l["fp384_wide"], wide, 96)
 
 
 def setup_point_double(t, l):
+    _poison_outputs(t, l)
     ec = l["ec384_p1"]
     write_le(t, ec + 0, GX, 48)
     write_le(t, ec + 48, GY, 48)
@@ -98,6 +111,7 @@ def _lift_to_jacobian_p384(k, z):
 
 
 def setup_point_add_jj_384(t, l):
+    _poison_outputs(t, l)
     jx1, jy1, jz1 = _lift_to_jacobian_p384(JJ_K1_384, JJ_Z1_384)
     jx2, jy2, jz2 = _lift_to_jacobian_p384(JJ_K2_384, JJ_Z2_384)
     ec_p1 = l["ec384_p1"]
@@ -117,6 +131,7 @@ MODN_B_384 = OPERAND_B % P384_N
 
 
 def setup_fp_mod_mul_n_384(t, l):
+    _poison_outputs(t, l)
     write_le(t, l["fp384_tmp1"], MODN_A_384, 48)
     write_le(t, l["fp384_tmp2"], MODN_B_384, 48)
     set_ptr(t, l["fp_src1"], l["fp384_tmp1"])
@@ -125,9 +140,24 @@ def setup_fp_mod_mul_n_384(t, l):
 
 
 def setup_scalar_mul(t, l):
+    _poison_outputs(t, l)
     k_be = SCALAR_MUL_K.to_bytes(48, "big")
     t.write_memory(SCALAR_MUL_BUF, k_be)
     set_ptr(t, l["ec_scalar_ptr"], SCALAR_MUL_BUF)
+
+
+def setup_field_wrap(t, l):
+    """A + B >= p: fp_mod_add takes its subtract-p arm."""
+    setup_field_ab(t, l)
+    write_le(t, l["fp384_tmp1"], P384_P - 1, 48)
+    write_le(t, l["fp384_tmp2"], P384_P - 2, 48)
+
+
+def setup_field_borrow(t, l):
+    """B - A with A > B: fp_mod_sub takes its add-p arm."""
+    setup_field_ab(t, l)
+    write_le(t, l["fp384_tmp1"], OPERAND_B, 48)
+    write_le(t, l["fp384_tmp2"], OPERAND_A, 48)
 
 
 def verify_fp_add(t, l):
@@ -147,6 +177,12 @@ def verify_fp_mod_add(t, l):
 
 def verify_fp_mod_sub(t, l):
     return read_le(t, l["fp384_tmp3"], 48) == (OPERAND_A - OPERAND_B) % P384_P
+
+def verify_fp_mod_add_wrap(t, l):
+    return read_le(t, l["fp384_tmp3"], 48) == P384_P - 3
+
+def verify_fp_mod_sub_borrow(t, l):
+    return read_le(t, l["fp384_tmp3"], 48) == (OPERAND_B - OPERAND_A) % P384_P
 
 def verify_fp_mod_reduce(t, l):
     wide = (OPERAND_A * OPERAND_B) & ((1 << 768) - 1)
@@ -201,7 +237,9 @@ BENCH_PLAN = [
     ("fp_mul_384",            20, setup_field_ab,      verify_fp_mul,        240.0),
     ("fp_sqr_384",            20, setup_field_a,       verify_fp_sqr,        240.0),
     ("fp_mod_add_384",       500, setup_field_ab,      verify_fp_mod_add,     60.0),
+    ("fp_mod_add_384:wrap", 500, setup_field_wrap, verify_fp_mod_add_wrap, 60.0),
     ("fp_mod_sub_384",       500, setup_field_ab,      verify_fp_mod_sub,     60.0),
+    ("fp_mod_sub_384:borrow", 500, setup_field_borrow, verify_fp_mod_sub_borrow, 60.0),
     ("fp_mod_reduce384",      50, setup_reduce,        verify_fp_mod_reduce, 120.0),
     ("fp_mod_mul_384",        20, setup_field_ab,      verify_fp_mod_mul,    240.0),
     ("fp_mod_sqr_384",        20, setup_field_a,       verify_fp_mod_sqr,    240.0),
@@ -251,11 +289,13 @@ def run_sweep_for_speed(client, transport, prg_data, labels, mhz, args):
               flush=True, end=" ")
         res = run_one_routine(
             transport, labels, main_loop,
-            name, loops, setup_fn, verify_fn, timeout)
+            name, loops, setup_fn, verify_fn, timeout,
+            rescale=True)
         speed_results[name] = res
         if res["ok"]:
             print(f"{res['jiffies']:>7d}j  {res['cycles']:>10d}c/call  "
-                  f"{res['ms']:>8.3f}ms  [wall {res['wall']:.1f}s]")
+                  f"{res['ms']:>8.3f}ms  [wall {res['wall']:.1f}s]"
+                  f"{line_tags(res)}")
         else:
             print(f"{res['reason']:<22}  [wall {res['wall']:.1f}s]")
 
@@ -265,8 +305,8 @@ def run_sweep_for_speed(client, transport, prg_data, labels, mhz, args):
 def print_summary(all_results, speeds):
     print()
     print("=" * 100)
-    print("  P-384 U64 Turbo Sweep Summary -- cycles/call (NTSC 1 jiffy = "
-          f"{NTSC_CYCLES_PER_JIFFY} cycles)")
+    print("  P-384 U64 Turbo Sweep Summary -- cycles/call (1-MHz-equivalent; "
+          "* retried, ~ jiffy floor, ^ re-run)")
     print("=" * 100)
     names = [name for (name, *_r) in BENCH_PLAN]
     hdr = f"  {'Routine':<22}"
@@ -279,12 +319,9 @@ def print_summary(all_results, speeds):
         for mhz in speeds:
             res = all_results.get(mhz, {}).get(name)
             if res is None or not res["ok"]:
-                reason = res["reason"] if res else "-"
-                short = {"UNVERIFIED": "UNVRF", "SKIP(0 jiffies)": "SKIP0",
-                         "TIMEOUT": "T/O", "INIT_TIMEOUT": "INIT"}.get(reason, "-")
-                row += f" {short:>8}"
+                row += f" {short_reason(res):>8}"
             else:
-                row += f" {res['cycles']:>8d}"
+                row += f" {str(res['cycles']) + row_mark(res):>8}"
         print(row)
 
     print()
@@ -303,7 +340,7 @@ def print_summary(all_results, speeds):
             if res is None:
                 row += f" {'-':>8}"
             else:
-                row += f" {res['wall']:>7.1f}s"
+                row += f" {res['wall']:>7.1f}s{row_mark(res)}"
         print(row)
     print("=" * 100)
 
@@ -346,7 +383,7 @@ def main():
         "bench_ticks", "vic_blank", "vic_unblank",
         "ec_p384", "ec384_p1", "ec384_p2", "ec384_p3", "ec_scalar_ptr",
     ]
-    required += [n for (n, *_r) in BENCH_PLAN]
+    required += [n.split(":")[0] for (n, *_r) in BENCH_PLAN]
     missing = [n for n in required if labels.address(n) is None]
     if missing:
         print(f"FATAL: missing labels: {missing}")
@@ -409,6 +446,9 @@ def main():
         lock.release()
 
     print_summary(all_results, speeds)
+    rc = report_status(all_results, speeds, [r[0] for r in BENCH_PLAN])
+    if rc:
+        sys.exit(rc)
 
 
 if __name__ == "__main__":
