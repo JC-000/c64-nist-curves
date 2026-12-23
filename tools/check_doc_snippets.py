@@ -22,8 +22,8 @@ What gets run
 A fenced block (``` or ~~~) whose info string starts with `asm` / `ca65` /
 `6502` is assembled with ca65, VERBATIM. If it assembles, every symbol it
 imports is resolved against the exports of the members of
-<build>/lib/nistcurves.a (plus the archive its `link` marker names) -- what a
-consumer can actually link. Test-only objects (main.o, data_test.o) are in no
+<build>/lib/nistcurves.a (or, instead, the archive its `link` marker names) --
+what a consumer can actually link. Test-only objects (main.o, data_test.o) are in no
 archive, so their labels do not resolve. Every block that declares no
 `external` symbols is then linked against that archive.
 
@@ -61,8 +61,9 @@ Markers (must sit within the two lines above the opening fence):
     <!-- check-docs: external="app_sym_one, app_sym_two" -->
     <!-- check-docs: link="nistcurves.a" -->
 
-`link` names the archive to link against instead of nistcurves.a. Linking is
-with cfg/nistcurves-example.cfg; a link error or ld65 warning fails.
+`link` names the archive to resolve and link against instead of nistcurves.a.
+Linking is with cfg/nistcurves-example.cfg; a link error or ld65 warning fails.
+`link` and `external` on one block is a bad marker, in either order.
 
 `external` declares imports the CONSUMER owns (an integration example naming
 the caller's own symbols), so they are exempt from export resolution while a
@@ -139,7 +140,12 @@ def parse_markers(block, lines, fence_idx):
             sm = SKIP_RE.match(rest)
             em = EXTERNAL_RE.match(rest)
             lm = LINK_RE.match(rest)
-            if sm:
+            if (lm and block.external) or (em and block.link):
+                # A block with externals is not linked, so the `link=` would
+                # be dropped without a word.
+                block.bad_marker = (f"{line.strip()}  (link= and external= "
+                                    "cannot be combined)")
+            elif sm:
                 block.skip_reason = sm.group("reason")
             elif em:
                 block.external = {s.strip() for s in em.group("syms").split(",") if s.strip()}
@@ -329,7 +335,9 @@ def main():
                 failures.append((b, f"link target {target} not built",
                                  f"  {libdir / target} does not exist -- run `make lib*`"))
                 continue
-            known = exports | by_archive[target]
+            # Against the link target ALONE: a `link=` snippet is documented
+            # for that archive, so another archive's export does not count.
+            known = by_archive[target]
             unknown = sorted(i for i in imports_of(obj, b.body)
                              if i not in known and i not in b.external)
             if unknown:

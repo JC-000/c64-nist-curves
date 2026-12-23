@@ -115,7 +115,29 @@ Block 14 -- a tilde fence is a fence (must FAIL: does not assemble).
         frobnicate #2
 ~~~
 
-Block 15 -- never closed (must FAIL). Keep it last in this file.
+Block 15 -- `link=` to a minimal archive that lacks the comb entry point the
+snippet imports, although nistcurves.a exports it (must FAIL). The import is
+never referenced, so only export resolution can see it.
+
+<!-- check-docs: link="nistcurves-p256-verify.a" -->
+```asm
+.import ec_precompute_256
+.segment "CODE"
+        rts
+```
+
+Block 16 -- `link=` and `external=` together (must FAIL as a bad marker: a
+block with consumer externals is not linked, so the `link=` would be dropped).
+
+<!-- check-docs: link="nistcurves-p256-verify.a" -->
+<!-- check-docs: external="app_owned_symbol_142" -->
+```asm
+.import app_owned_symbol_142
+.segment "CODE"
+        jsr app_owned_symbol_142
+```
+
+Block 17 -- never closed (must FAIL). Keep it last in this file.
 
 ```sh
 make

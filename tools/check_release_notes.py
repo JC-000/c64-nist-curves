@@ -25,11 +25,15 @@ values at the *tag* are the stale pre-#145 pair, so the tag/master divergence
 is documented rather than rediscovered.
 
 What counts as a claim (every form the pre-v0.13.0 notes used, and their
-obvious neighbours): a 64-hex string on a line that names SHA-256, or anywhere
-under a `Tarball` heading; a byte count under that heading, on a line naming
-the tarball, or in a `Size` field. A line about the PRG (and not the tarball)
-is exempt: the PRG's hash is not self-referential. The formats are pinned by
-CONTROLS, which run on every invocation.
+obvious neighbours): a 64-hex string on a line that names SHA-256, a checksum,
+a digest or the tarball (the `sha256sum` output form), or anywhere under a
+`Tarball`, `Download`, `SHA256` or `Checksum` heading; a byte or KB/MB count
+under a tarball heading, on a line naming the tarball, or in a `Size` field. A
+`#` line inside a fenced block is not a heading. The PRG's hash and size are
+not self-referential, so a line about the PRG (and not the tarball) is exempt
+-- for a hash, only when the PRG is named before it. The formats are pinned by
+CONTROLS, which run on every invocation; a form not listed there is not
+claimed to be seen.
 
 Negative test: add a `| SHA256 | `<64 hex>` |` row to the current notes and
 this check goes red naming that line.
@@ -42,33 +46,54 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 HEX64 = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])")
-SHA_WORD = re.compile(r"sha[-_ ]?256", re.I)
-BYTE_COUNT = re.compile(r"\b\d[\d,]*\s*(?:bytes\b|B\b)")
+SHA_WORD = re.compile(r"sha[-_ ]?256|checksum", re.I)
+BYTE_COUNT = re.compile(r"\b\d[\d,.]*\s*(?:bytes\b|B\b|[KM]i?B\b)")
 TARBALL_WORD = re.compile(r"tarball|\.tar\.gz", re.I)
 PRG_WORD = re.compile(r"\bPRG\b|\.prg\b", re.I)
 # A `Size` field: list item, table cell, block quote or bold label.
 SIZE_FIELD = re.compile(r"^[\s>*+|-]*Size\*{0,2}\s*:?\*{0,2}\s*[|:]?\s*\d[\d,]*", re.I)
 HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
+# Headings that open a tarball scope: "Download" counts there, not in prose.
+TARBALL_HEADING = re.compile(TARBALL_WORD.pattern + r"|\bdownloads?\b", re.I)
+FENCE = re.compile(r"^\s*(```+|~~~+)")
 
 
 def claims(text):
     """(line number, "sha" | "size") for each self-referential claim."""
     out = []
     tar_level = 0          # depth of the enclosing Tarball heading, 0 = none
+    sha_level = 0          # likewise for a SHA256 / Checksum heading
+    fence = ""             # the open fence's marker: `#` in it is no heading
     for n, line in enumerate(text.splitlines(), 1):
-        h = HEADING.match(line)
+        f = FENCE.match(line)
+        if f:
+            if not fence:
+                fence = f.group(1)
+            elif f.group(1).startswith(fence) and line.strip() == f.group(1):
+                fence = ""
+        h = None if fence else HEADING.match(line)
         if h:
-            level = len(h.group(1))
-            if TARBALL_WORD.search(h.group(2)):
+            level, title = len(h.group(1)), h.group(2)
+            if TARBALL_HEADING.search(title):
                 tar_level = level
             elif level <= tar_level:
                 tar_level = 0
-        if PRG_WORD.search(line) and not TARBALL_WORD.search(line):
-            continue
-        if HEX64.search(line) and (tar_level or SHA_WORD.search(line)):
+            if SHA_WORD.search(title) and not PRG_WORD.search(title):
+                sha_level = level
+            elif level <= sha_level:
+                sha_level = 0
+        named = TARBALL_WORD.search(line)
+        hexed, prg = HEX64.search(line), PRG_WORD.search(line)
+        # A hash is the PRG's only if the PRG is named BEFORE it: "SHA256 <x>
+        # (PRG unchanged)" is still a claim about something else.
+        if hexed and (named or tar_level or sha_level or SHA_WORD.search(line)
+                      or "digest" in line.lower()) \
+                and not (prg and not named and prg.start() < hexed.start()):
             out.append((n, "sha"))
+        if prg and not named:
+            continue
         if SIZE_FIELD.search(line) or (
-                (tar_level or TARBALL_WORD.search(line)) and BYTE_COUNT.search(line)):
+                (tar_level or named) and BYTE_COUNT.search(line)):
             out.append((n, "size"))
     return out
 
@@ -90,6 +115,18 @@ CONTROLS = [
     (f"| PRG SHA256 | `{_H}` |", []),
     ("A consumer asserting SHA256 of nothing owes 63 bytes.", []),
     (f"## Tarball\n\nsidecar only\n\n## PRG\n\n`{_H}`", []),
+    # `sha256sum` output form: the line names the tarball, nothing names SHA.
+    (f"## Checksums\n\n{_H}  c64-nist-curves-v0.18.0.tar.gz", ["sha"]),
+    (f"c64-nist-curves-v0.18.0.tar.gz digest: {_H}", ["sha"]),
+    # A `#` comment inside a fence is not a heading and ends no scope.
+    (f"## Tarball\n\n```\n# verify with\n{_H}  x-v0.18.0.tar.gz\n```", ["sha"]),
+    (f"## Tarball\n\n```sh\n# then\n```\n\n`{_H}`", ["sha"]),
+    (f"```sh\n# tarball\n```\n\n`{_H}`", []),
+    (f"## SHA256\n\n`{_H}`", ["sha"]),
+    (f"**Checksum:** `{_H}`", ["sha"]),
+    (f"SHA256 `{_H}` (PRG unchanged)", ["sha"]),
+    ("**Tarball:** `x-v0.9.0.tar.gz` (131.7 KB)", ["size"]),
+    ("## Download\n\nIt is 131703 bytes.", ["size"]),
 ]
 
 

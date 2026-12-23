@@ -37,8 +37,9 @@ non-empty (an empty population passes every "for all" vacuously):
   (`all`, the three variant PRGs, all eleven `lib*` archives) plus every
   `$(BUILD_DIR)/<name>.o` named anywhere in the Makefile, mapped to its
   source by reading the ca65 command line `make -n -B` prints for it.
-* artifacts -- every `build/**.a` / `build/**.prg` that make's database
-  (`make -p`) lists as a target, c64-sha2's own tree excepted.  Each must
+* artifacts -- every `build/**.a` / `build/**.prg` that a rule in make's
+  database (`make -p`) names, as target or prerequisite, c64-sha2's own tree
+  excepted.  Each must
   be linked or archived by a public target, so a rule added to the Makefile
   and to nothing else turns leg 0 red.
 * copies   -- every `cp <src> build/...` line of the public targets; every
@@ -291,11 +292,34 @@ def cp_lines(output: str) -> dict[str, str]:
             if (m := CP_LINE_RE.match(line.strip()))}
 
 
-def database(work: Path) -> dict[str, set[str]]:
-    """target -> its own normal prerequisites, from make's database. A goal
-    that builds nothing under -q: nothing runs."""
-    db = make(work, "-p", "-q", "check-release-state", "CONTRACT_DEFINES=-D DET=1").stdout
-    files = db.split("\n# Files\n", 1)[-1].split("\n# files hash-table stats", 1)[0]
+def database_text(work: Path) -> str:
+    """make's database (`make -p`). The goal builds nothing and runs under -q:
+    nothing runs."""
+    return make(work, "-p", "-q", "check-release-state", "CONTRACT_DEFINES=-D DET=1").stdout
+
+
+def database_rules(db: str) -> str:
+    return db.split("\n# Files\n", 1)[-1].split("\n# files hash-table stats", 1)[0]
+
+
+def database_value(db: str, name: str) -> str | None:
+    """A variable's value after every `=`, `:=` and `+=`, as make holds it."""
+    m = re.search(r"^" + name + r" :{0,3}= (.*)$", db, re.M)
+    return m.group(1) if m else None
+
+
+def named_artifacts(db: str) -> set[str]:
+    """Every archive / PRG any rule names, as target OR prerequisite: an archive
+    made by a pattern rule is listed only as somebody's prerequisite, its own
+    entry being "Not a target"."""
+    return {w for ln in database_rules(db).splitlines()
+            if not ln.startswith(("#", "\t")) and not re.match(r"[^:]*:{0,2}=|[^=]*:=", ln)
+            for w in ln.replace(":", " ").split() if ARTIFACT_RE.match(w)}
+
+
+def database(db: str) -> dict[str, set[str]]:
+    """target -> its own normal prerequisites."""
+    files = database_rules(db)
     direct: dict[str, set[str]] = {}
     not_target = False
     for ln in files.splitlines():
@@ -418,7 +442,7 @@ def run(work: Path, spell: tuple[str, str]) -> int:
     objs = sorted(obj_src)
 
     # ---- leg 0, artifacts: DERIVED from the Makefile, never listed here ----
-    artifacts = sorted(t for t in database(work) if ARTIFACT_RE.match(t))
+    artifacts = sorted(named_artifacts(database_text(work)))
     public = make(work, "-n", "-B", *PUBLIC_TARGETS).stdout
     links, copies = link_lines(public), cp_lines(public)
     n_a = sum(1 for a in artifacts if a.endswith(".a"))
@@ -430,7 +454,7 @@ def run(work: Path, spell: tuple[str, str]) -> int:
              "database or command-line parse examined nothing")
     stray = sorted(set(artifacts) - set(links))
     if stray:
-        fail("population", f"{len(stray)} archive/PRG target(s) in the Makefile that no "
+        fail("population", f"{len(stray)} archive/PRG(s) named in the Makefile that no "
              f"public target builds: {', '.join(stray)} -- add each to a PUBLIC_TARGETS "
              f"goal here and to the knob-forced list in the Makefile")
     unlisted = sorted(set(links) - set(artifacts))
@@ -654,10 +678,11 @@ def run(work: Path, spell: tuple[str, str]) -> int:
 
     # The other direction: a goal the Makefile exempts but this list does not
     # name would be exempt without ever being probed.
-    m = re.search(r"^NON_BUILD_GOALS\s*:?=((?:.*\\\n)*.*)$", makefile, re.M)
-    declared = set(m.group(1).replace("\\", " ").split()) if m else set()
-    if not declared:
-        fail("nonbuild", "NON_BUILD_GOALS not found in the Makefile -- nothing compared")
+    value = database_value(database_text(work), "NON_BUILD_GOALS")
+    declared = set((value or "").split())
+    if not declared or "$" in value:
+        fail("nonbuild", f"NON_BUILD_GOALS not read as a list from make's database "
+             f"({value!r}) -- nothing compared")
     elif declared - NON_BUILD_PINNED:
         fail("nonbuild", f"NON_BUILD_GOALS names goal(s) this check never probes: "
              f"{', '.join(sorted(declared - NON_BUILD_PINNED))} -- add to NON_BUILD_PINNED")
@@ -913,7 +938,7 @@ def run(work: Path, spell: tuple[str, str]) -> int:
     # make's database (a non-building goal under -q: nothing runs) and require
     # `knobs-changed` among each target's own prerequisites.
     before_db = snapshot(bdir)
-    direct = database(work)
+    direct = database(database_text(work))
     if snapshot(bdir) != before_db:
         fail("force-direct", "`make -p -q` mutated build/")
     absent = [t for t in targets if t not in direct]

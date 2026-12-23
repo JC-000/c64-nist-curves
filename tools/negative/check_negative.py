@@ -15,7 +15,8 @@ shim   -- shimbin/od65 drops one export name from the object it is aimed at,
 names  -- the object names run_od65_fault.sh documents are the ones
           check_archives.py assembles.
 driver -- run_od65_fault.sh over a stub check-archives: exit 0 only when a
-          fault was injected and the check went red.
+          fault was injected and the check went red with the message the
+          gated-surface leg prints for that arm and mode.
 """
 import os
 import re
@@ -38,10 +39,11 @@ EXPECT_FAILED = [
     (12, "does not link against nistcurves.a"),
     (13, "imports symbols the library does not export"),
     (14, "does not assemble"),
-    (15, "fence is never closed"),
+    (15, "imports symbols the library does not export"),
+    (17, "fence is never closed"),
 ]
 EXPECT_COUNTS = {"assembled OK": 3, "FAILED": len(EXPECT_FAILED),
-                 "untagged (FAIL)": 1, "bad marker(FAIL)": 1, "opted out": 1}
+                 "untagged (FAIL)": 1, "bad marker(FAIL)": 2, "opted out": 1}
 EXPECT_LINKED = 2            # blocks 1 and 11; 7 declares an external
 
 failures: list[str] = []
@@ -149,11 +151,23 @@ def names_leg():
 
 
 #: A stand-in `check-archives`: dumps one object through whatever od65 is on
-#: PATH and goes red when a name is missing -- unless STUB_GREEN is set.
+#: PATH. STUB_LINE is what it prints, and it goes red, when a name is missing
+#: or the dump fails; STUB_GREEN keeps it green; STUB_OTHER turns it red with
+#: that line whatever the dump said.
 STUB_MAKEFILE = """check-archives:
-\tod65 --dump-exports lib_version_gated.o > dump
-\ttest -n "$(STUB_GREEN)" || test `grep -c 'Name:' dump` -eq `awk '/Count:/ {print $$2}' dump`
+\t@if od65 --dump-exports lib_version_gated.o > dump && \\
+\t   test `grep -c 'Name:' dump` -eq `awk '/Count:/ {print $$2}' dump`; \\
+\tthen :; elif test -z "$(STUB_GREEN)"; then echo "$(STUB_LINE)"; exit 1; fi
+\t@if test -n "$(STUB_OTHER)"; then echo "$(STUB_OTHER)"; exit 1; fi
 """
+
+#: What check_archives.py prints for each (mode, arm) of the gated-surface leg.
+_GATE = "  GATE FAIL [lib_version]: "
+SHORT_GATED = _GATE + "gated extraction dropped names vs Count"
+SHORT_UNGATED = _GATE + "extraction dropped names vs Count"
+UNREAD_GATED = _GATE + "gated dump unreadable"
+UNREAD_UNGATED = _GATE + "ungated dump unreadable"
+OTHER_RED = "  ABI FAIL: baseline unreadable"
 
 
 def driver_leg():
@@ -163,25 +177,49 @@ def driver_leg():
         neg = Path(td) / "tools" / "negative"
         shutil.copytree(HERE / "shimbin", neg / "shimbin")
         shutil.copy2(HERE / "run_od65_fault.sh", neg)
-        (Path(td) / "Makefile").write_text(STUB_MAKEFILE)
         subprocess.run(["ca65", "--cpu", "6502", "-I", str(ROOT / "src"), "-o",
                         str(Path(td) / "lib_version_gated.o"),
                         str(ROOT / "src" / "lib_version.s")], check=True)
-        for desc, target, green, want in (
-                ("fault injected, check red", "lib_version_gated.o", "", 0),
-                ("stale object name", "lib_version_stale.o", "", 1),
-                ("fault injected, check green", "lib_version_gated.o", "1", 1)):
-            env = dict(os.environ, STUB_GREEN=green)
+        obj = "lib_version_gated.o"
+        ung = "lib_version_ungated.o"
+        shutil.copy2(Path(td) / obj, Path(td) / ung)
+        # desc, target, mode, the stub's variables, the driver's exit status
+        for desc, target, mode, stub, want in (
+                ("short dump, gated leg red", obj, "count",
+                 {"STUB_LINE": SHORT_GATED}, 0),
+                ("unreadable dump, gated leg red", obj, "unread",
+                 {"STUB_LINE": UNREAD_GATED}, 0),
+                ("short dump, ungated leg red", ung, "count",
+                 {"STUB_LINE": SHORT_UNGATED, "OBJ": ung}, 0),
+                ("unreadable dump, ungated leg red", ung, "unread",
+                 {"STUB_LINE": UNREAD_UNGATED, "OBJ": ung}, 0),
+                ("stale object name", "lib_version_stale.o", "count",
+                 {"STUB_LINE": SHORT_GATED}, 1),
+                ("fault injected, check green", obj, "count",
+                 {"STUB_GREEN": "1"}, 1),
+                ("red for another reason only", obj, "count",
+                 {"STUB_GREEN": "1", "STUB_OTHER": OTHER_RED}, 1),
+                ("red on the other arm's message", obj, "count",
+                 {"STUB_LINE": SHORT_UNGATED}, 1),
+                ("red on the other mode's message", obj, "count",
+                 {"STUB_LINE": UNREAD_GATED}, 1)):
+            stub = dict(stub)
+            dumped = stub.pop("OBJ", obj)
+            (Path(td) / "Makefile").write_text(
+                STUB_MAKEFILE.replace("lib_version_gated.o", dumped))
+            env = dict(os.environ, STUB_LINE="", STUB_GREEN="", STUB_OTHER="")
+            env.update(stub)
             for k in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL"):
                 env.pop(k, None)
-            r = subprocess.run(["sh", str(neg / "run_od65_fault.sh"), target, "count",
+            r = subprocess.run(["sh", str(neg / "run_od65_fault.sh"), target, mode,
                                 str(Path(td) / "out.log")], env=env,
                                capture_output=True, text=True)
             if r.returncode != want:
                 fail("driver", f"{desc}: exit {r.returncode}, want {want}: "
                      f"{(r.stdout + r.stderr).strip()[-200:]}")
     if len(failures) == n0:
-        print("[driver] PASS: red only when a fault was injected and the check failed")
+        print("[driver] PASS: passes only when a fault was injected and the "
+              "gated-surface leg failed for it")
 
 
 def main():

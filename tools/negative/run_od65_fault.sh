@@ -19,11 +19,26 @@
 #                      record intact  -> COUNT_MISMATCH
 #   unread             exit 1 with no output                 -> None
 #
-# Exit status: 0 only if a fault was injected AND check-archives went red.
-# 1 if nothing was injected (stale object name) or the check stayed green.
+# Exit status: 0 only if a fault was injected AND check-archives went red AND
+# the gated-surface leg printed the failure for that arm and mode:
+#   GATE FAIL [<arm>]: [gated ]extraction dropped names vs Count   (count)
+#   GATE FAIL [<arm>]: <ungated|gated> dump unreadable             (unread)
+# 1 otherwise: nothing injected (stale object name), the check stayed green, or
+# it was red for some other reason only. A change to those two messages in
+# check_archives.py must be made here too.
 #
 # Observed results are recorded in the issue #142 audit table.
 set -e
+case "$1:$2" in
+    *_ungated.o:count) want='extraction dropped names vs Count' ;;
+    *_gated.o:count) want='gated extraction dropped names vs Count' ;;
+    *_ungated.o:unread) want='ungated dump unreadable' ;;
+    # lib_version_stale.o and friends match nothing here and get the gated
+    # arm's message; they inject nothing and fail on that below.
+    *:unread) want='gated dump unreadable' ;;
+    *:count) want='gated extraction dropped names vs Count' ;;
+    *) echo "error: mode must be count or unread, not $2" >&2; exit 1 ;;
+esac
 DIR=$(cd "$(dirname "$0")" && pwd)
 OD65_REAL=$(command -v od65)
 export OD65_REAL
@@ -45,5 +60,9 @@ if [ "$n" -eq 0 ]; then
 fi
 if [ "$rc" -eq 0 ]; then
     echo "error: check-archives stayed green with $n fault(s) injected" >&2
+    exit 1
+fi
+if ! grep -q "GATE FAIL \[.*\]: $want" "$3"; then
+    echo "error: check-archives is red, but the gated-surface leg did not report '$want' -- see $3" >&2
     exit 1
 fi

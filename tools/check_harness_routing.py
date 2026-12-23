@@ -38,6 +38,7 @@ Legs
 ----
 1. altitude  -- no call reaching below the harness's managed transport
 2. bypass    -- no raw HTTP/socket client reaching a device around the harness
+               (imported, or used as `urllib.request.x` / `http.client.x`)
 3. harness   -- no sys.path manipulation that could shadow the installed harness
 4. policy    -- no call-site pre-chunking in a tool that talks to an Ultimate,
                 and nothing that forces ``U64_AUTO_TEMP_GC``
@@ -82,7 +83,14 @@ HTTP_MODULES = {"requests", "httpx", "aiohttp", "urllib3", "urllib.request",
                 "http.client", "pycurl", "ftplib", "telnetlib", "websockets"}
 STREAM_OPENERS = {"create_connection", "open_connection"}
 
-#: Leg 4.
+#: The dotted HTTP modules are also flagged by use, however they were bound
+#: (`import urllib` then `urllib.request.urlopen`). A single-word one can only
+#: be reached through an import, which is flagged at the import.
+DOTTED_HTTP = tuple(sorted(m for m in HTTP_MODULES if "." in m))
+
+#: Leg 4. tools/ modules that are Ultimate-facing themselves, so importing one
+#: makes the importer Ultimate-facing. main() extends this from the sources.
+DEVICE_TOOLS = frozenset({"bench_u64_common"})
 GC_VAR = "U64_AUTO_TEMP_GC"
 ENV_WRITERS = {"setdefault", "putenv", "update", "__setitem__"}
 
@@ -100,7 +108,64 @@ def _is_const(node: ast.AST, value: str) -> bool:
     return isinstance(node, ast.Constant) and node.value == value
 
 
-def scan_tree(source: str) -> list[tuple[int, str, str]]:
+def _bindings(tree: ast.AST) -> tuple[set[str], dict[str, str]]:
+    """Imported module names, and local name -> the dotted name it is bound to."""
+    modules: set[str] = set()
+    bound: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for al in node.names:
+                modules.add(al.name)
+                if al.asname:
+                    bound[al.asname] = al.name
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            modules.add(mod)
+            for al in node.names:
+                full = f"{mod}.{al.name}"
+                modules.add(full)
+                bound[al.asname or al.name] = full
+    return modules, bound
+
+
+def _dotted(node: ast.AST, bound: dict[str, str]) -> str:
+    """The full dotted name a Name / Attribute chain refers to ('' if the chain
+    does not start at a plain name)."""
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return ""
+    return ".".join([bound.get(node.id, node.id), *reversed(parts)])
+
+
+def is_device(source: str, device_tools: frozenset[str]) -> bool:
+    """Ultimate-facing: imports anything Ultimate / DeviceLock, or a tools/
+    module that does."""
+    modules, _ = _bindings(ast.parse(source))
+    return any("Ultimate" in m or "DeviceLock" in m or "ultimate" in m
+               or m.removeprefix("tools.") in device_tools for m in modules)
+
+
+def device_tools_in(paths: list[Path]) -> frozenset[str]:
+    """The tools/ modules that are Ultimate-facing, directly or through another."""
+    found = set(DEVICE_TOOLS)
+    while True:
+        more = set()
+        for p in paths:
+            try:
+                if p.stem not in found and is_device(p.read_text(), frozenset(found)):
+                    more.add(p.stem)
+            except SyntaxError:
+                pass            # main() reports it as not examined
+        if not more:
+            return frozenset(found)
+        found |= more
+
+
+def scan_tree(source: str, device_tools: frozenset[str] = DEVICE_TOOLS
+              ) -> list[tuple[int, str, str]]:
     """(line, leg, what) for legs 1, 2 and 4."""
     tree = ast.parse(source)
     hits: list[tuple[int, str, str]] = []
@@ -108,42 +173,40 @@ def scan_tree(source: str) -> list[tuple[int, str, str]]:
     def hit(node, leg, what):
         hits.append((node.lineno, leg, what))
 
-    modules: set[str] = set()
+    _, bound = _bindings(tree)
     socket_names: set[str] = set()      # `from socket import socket [as x]`
-    chunkers: set[str] = set()          # harness write_bytes, any alias
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for al in node.names:
-                modules.add(al.name)
                 if al.name in HTTP_MODULES:
                     hit(node, "bypass", f"import {al.name}")
         elif isinstance(node, ast.ImportFrom):
             mod = node.module or ""
-            modules.add(mod)
             for al in node.names:
                 full = f"{mod}.{al.name}"
-                modules.add(full)
                 if mod in HTTP_MODULES or full in HTTP_MODULES:
                     hit(node, "bypass", f"from {mod} import {al.name}")
                 if mod == "socket" and al.name == "socket":
                     socket_names.add(al.asname or al.name)
-                if mod.startswith("c64_test_harness") and al.name == "write_bytes":
-                    chunkers.add(al.asname or al.name)
-    #: A tool is Ultimate-facing when it imports anything Ultimate / DeviceLock:
-    #: only there is the harness's VICE chunking helper a device policy choice.
-    device = any("Ultimate" in m or "DeviceLock" in m or "ultimate" in m
-                 for m in modules)
+    #: Only in an Ultimate-facing tool is the harness's VICE chunking helper a
+    #: device policy choice.
+    device = is_device(source, device_tools)
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute):
             base = _name(node.value)
             if node.attr in LOW_WRITE:
                 hit(node, "routing", f".{node.attr}")
-            elif base not in ("self", "cls") and (
-                    PRIVATE_HELPER.match(node.attr)
-                    or (CLIENT_LIKE.search(base) and node.attr.startswith("_")
-                        and not node.attr.startswith("__"))):
+            # A private request helper counts on any base, self/cls included:
+            # a client subclass in tools/ reaches below the transport that way.
+            elif PRIVATE_HELPER.match(node.attr) or (
+                    base not in ("self", "cls") and CLIENT_LIKE.search(base)
+                    and node.attr.startswith("_")
+                    and not node.attr.startswith("__")):
                 hit(node, "routing", f"private {base}.{node.attr}")
+            dotted = _dotted(node, bound)
+            if any(dotted.startswith(m + ".") for m in DOTTED_HTTP):
+                hit(node, "bypass", f"uses {dotted}")
         if isinstance(node, ast.Call):
             fn = _name(node.func)
             args = [*node.args, *(k.value for k in node.keywords)]
@@ -158,17 +221,20 @@ def scan_tree(source: str) -> list[tuple[int, str, str]]:
             dgram = any(_name(x) == "SOCK_DGRAM" for x in args)
             if not dgram and (
                     (fn == "socket" and isinstance(node.func, ast.Attribute)
-                     and _name(node.func.value) == "socket")
+                     and _dotted(node.func.value, bound) == "socket")
                     or (isinstance(node.func, ast.Name) and fn in socket_names)):
                 hit(node, "bypass", "stream socket")
-            if fn in STREAM_OPENERS:
-                hit(node, "bypass", fn)
+            target = _dotted(node.func, bound)
+            opener = target.rsplit(".", 1)[-1]
+            if fn in STREAM_OPENERS or opener in STREAM_OPENERS:
+                hit(node, "bypass", opener or fn)
             if fn in ("import_module", "__import__") and node.args \
                     and isinstance(node.args[0], ast.Constant) \
                     and node.args[0].value in HTTP_MODULES:
                 hit(node, "bypass", f"import of {node.args[0].value}")
-            if device and fn in chunkers:
-                hit(node, "policy", f"call-site chunking via {fn}()")
+            if device and target.startswith("c64_test_harness.") \
+                    and target.endswith(".write_bytes"):
+                hit(node, "policy", f"call-site chunking via {target}()")
             if fn in ENV_WRITERS and (
                     any(_is_const(x, GC_VAR) for x in node.args)
                     or any(k.arg == GC_VAR for k in node.keywords)):
@@ -252,6 +318,35 @@ CONTROLS = [
     ("policy", "os.environ['U64_AUTO_TEMP_GC'] = '1'"),
     ("policy", "os.environ.setdefault('U64_AUTO_TEMP_GC', '1')"),
     ("policy", "subprocess.run(cmd, env={'U64_AUTO_TEMP_GC': '1'})"),
+    # Attribute-style use of an HTTP module, however it was imported.
+    ("bypass", "urllib.request.urlopen(url)"),
+    ("bypass", "import urllib\nurllib.request.urlopen(url)"),
+    ("bypass", "import http\nc = http.client.HTTPConnection(h)"),
+    ("bypass", "import urllib as u\nu.request.urlopen(url)"),
+    ("bypass", "import socket as sk\ns = sk.socket()"),
+    ("bypass", "from socket import create_connection as cc\ns = cc((h, 80))"),
+    ("bypass", "from asyncio import open_connection as oc\noc(h, 80)"),
+    # A client subclass defined in tools/ reaching below the transport.
+    ("routing", _ULT + "class C(Ultimate64Client):\n"
+                "    def f(self): self._post_binary('/v1/runners:run_prg', d)"),
+    ("routing", "class C(Ultimate64Client):\n"
+                "    def f(self): self._request('POST', '/x', d)"),
+    ("routing", "class C(Ultimate64Client):\n"
+                "    @classmethod\n"
+                "    def f(cls): cls._put_binary('/x', d)"),
+    # The module-qualified chunker, and device-facing via a tools/ module.
+    ("policy", _ULT + "from c64_test_harness import memory\n"
+               "memory.write_bytes(transport, a, d)"),
+    ("policy", _ULT + "import c64_test_harness.memory as mem\n"
+               "mem.write_bytes(transport, a, d)"),
+    ("policy", _ULT + "import c64_test_harness\n"
+               "c64_test_harness.memory.write_bytes(transport, a, d)"),
+    ("policy", "from bench_u64_common import connect\n"
+               "from c64_test_harness.memory import write_bytes\n"
+               "write_bytes(transport, a, d)"),
+    ("policy", "from tools import bench_u64_common\n"
+               "from c64_test_harness import write_bytes\n"
+               "write_bytes(transport, a, d)"),
 ]
 
 #: Negative controls: source that MUST NOT be flagged on any leg, so a leg
@@ -269,6 +364,11 @@ ANTI_CONTROLS = [
     "from c64_test_harness import write_bytes\nwrite_bytes(transport, a, d)",
     _ULT + "out.write_bytes(data)",
     '"""Do not call write_mem; curl is not used."""',
+    # urllib.parse is not an HTTP client; a VICE tool may use the module form.
+    "import urllib.parse\nurllib.parse.quote(s)",
+    "from c64_test_harness import memory\nmemory.write_bytes(transport, a, d)",
+    "from bench_p256 import helper\nfrom c64_test_harness import write_bytes\n"
+    "write_bytes(transport, a, d)",
 ]
 
 #: Leg 3 controls, matched as text.
@@ -352,10 +452,11 @@ def main() -> int:
         "policy": "[policy] device policy decided at the call site",
     }
     counts = dict.fromkeys(messages, 0)
+    device_tools = device_tools_in(sources)
     for path in sources:
         rel = path.relative_to(REPO)
         try:
-            found = scan_tree(path.read_text())
+            found = scan_tree(path.read_text(), device_tools)
         except SyntaxError as e:
             failures.append(f"[parse] {rel}: not examined ({e})")
             continue

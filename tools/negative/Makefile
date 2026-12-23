@@ -6,7 +6,7 @@ PYTHON ?= python3
 
 .PHONY: check check-od65
 check:
-	$(MAKE) -C ../.. BUILD_DIR=build lib
+	$(MAKE) -C ../.. BUILD_DIR=build lib lib-p256-verify
 	$(PYTHON) check_negative.py
 
 check-od65:
