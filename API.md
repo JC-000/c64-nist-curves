@@ -40,7 +40,9 @@ Byte-order conventions:
 - **Field elements, curve parameters, Jacobian / affine coordinates:**
   little-endian (byte 0 is the LSB). This matches the natural 6502 carry chain.
 - **Scalars (private keys, nonces):** big-endian (byte 0 is the MSB), matching
-  the wire format used by ECDSA / RFC 6979 / SP 800-186.
+  the wire format used by ECDSA / RFC 6979 / SP 800-186. This is a byte-order
+  rule only: the scalar multiplies are not constant-time and must not be fed a
+  secret scalar (§7).
 
 Unless a routine is explicitly documented as `_384`, the name refers to the
 P-256 variant. Every public P-256 routine has a corresponding `_384`
@@ -58,23 +60,23 @@ the library source, by pre-defining the ZP symbol in the consumer's build
 host-supplied definition wins).
 
 The table below is **anchored to symbols**; the addresses shown are from the
-v0.7.0 build (PRG 37683 B) and drift as code size changes.
+v0.17.0 build (PRG 37504 B) and drift as code size changes.
 `build/labels.txt` is the authoritative address source for any given build —
 regenerate it with `make` and plan your memory map from the symbols there.
 
 | Region | Address range (current build) | Purpose |
 |---|---|---|
-| PRG code + RODATA | `$0801`-`$7AFF` (approx.) | BASIC stub, boot code, math routines, curve constants; ends with the RODATA reduction helper tables (`lo_7_tbl` `$7900`, `hi_7_tbl` `$7A00`). |
-| `mul_dma_lo` (page-aligned) | `$7B00`-`$7BFF` | REU DMA target: low bytes of the current multiply row. |
-| `mul_dma_hi` (page-aligned) | `$7C00`-`$7CFF` | REU DMA target: high bytes of the current multiply row. |
-| Shared multiply scratch | `$7D00`-`$7D23` | `mul_cached_a`, `mul_src2_buf` (`data_shared.s`). |
-| P-256 field / point / ECDSA buffers | `$7D24`-`$8243` | `fp_wide` (`$7D24`), `fp_r0`, `fp_inv_*`, `ec_p1/p2/p3` (`ec_p1` `$7E04`), `ec_t1..6`, `ec_jj_tmp`, `ec_affine_x/y`, `ecdsa_*`, `fp_rev_buf` (`data_p256.s`). `fp_tmp2..4` are harness-only staging in `data_test.s`; `fp_r1..3` / `fp_inv_iter` / `fp_red_tmp` were deleted (issue #54). |
-| Fermat-reference scratch | `$8244`-`$8263` | `fp_tmp1` (`data_p256_invref.s`); rides with `inv256.o` — full archive + standalone PRG only. |
-| Lim-Lee anchors + working scalar (P-256) | `$8264`-`$84C5` | `ec_aff2g_256_x/y`, `ec_anchor1..8_x/y` (8 * 64 bytes, `ec_anchor1_x` `$82A4`), `cm_k` (32, `$84A4`), comb walker state (`data_p256_limlee.s`). |
-| P-384 field / point / ECDSA buffers | `$84C7`-`$8E32` | `mul_src2_buf_384`, `fp384_wide` (`$84FB`), `fp384_tmp1..4`, `fp384_r0`, `fp384_inv_*`, `ec384_p1/p2/p3`, `ec384_t1..6`, `ec384_jj_tmp`, `ec384_affine_x/y` (`ec384_affine_y` `$8ACB`), `ecdsa384_*`, `fp_rev_buf_384` (`data_p384.s`). |
-| Lim-Lee anchors + working scalar (P-384) | `$8E33`-`$9162` | `ec_anchor1..8_384_x/y` (8 * 96 bytes, `ec_anchor1_384_x` `$8E33`), `cm_k_384` (48, ends `$9162`) (`data_p384_limlee.s`). |
-| c64-sha2 state | — | The standalone PRG also links c64-sha2's hash state (1058 B, `LIB_SHA2_SHA512_BSS`) between the P-384 anchors and the test buffers. No archive contains it. |
-| Test-harness staging buffers | `$9574`-`$9B66` | `ecdsa_inputs_*`, `ecdsa_result_*`, `sha384_msg_buf` (1024), `fp_tmp2..4` (`data_test.s`). Standalone PRG only — excluded from every consumer archive. |
+| PRG code + RODATA | `$0801`-`$79FF` (approx.) | BASIC stub, boot code, math routines, curve constants; ends with the RODATA reduction helper tables (`lo_7_tbl` `$7800`, `hi_7_tbl` `$7900`). |
+| `mul_dma_lo` (page-aligned) | `$7A00`-`$7AFF` | REU DMA target: low bytes of the current multiply row. |
+| `mul_dma_hi` (page-aligned) | `$7B00`-`$7BFF` | REU DMA target: high bytes of the current multiply row. |
+| Shared multiply scratch | `$7C00`-`$7C26` | `mul_cached_a`, `mul_src2_buf` (`data_shared.s`), REU spin counter and sticky timeout byte (`data_reu_wait.s`). |
+| P-256 field / point / ECDSA buffers | `$7C27`-`$8148` | `fp_wide` (`$7C27`), `fp_r0`, `fp_inv_*`, `ec_p1/p2/p3` (`ec_p1` `$7D07`), `ec_t1..6`, `ec_jj_tmp`, `ec_affine_x/y`, `ecdsa_*`, `fp_rev_buf` (`data_p256.s`). `fp_tmp2..4` are harness-only staging in `data_test.s`; `fp_r1..3` / `fp_inv_iter` / `fp_red_tmp` were deleted (issue #54). |
+| Fermat-reference scratch | `$8149`-`$8168` | `fp_tmp1` (`data_p256_invref.s`); rides with `inv256.o` — full archive + standalone PRG only. |
+| Lim-Lee anchors + working scalar (P-256) | `$8169`-`$83CA` | `ec_aff2g_256_x/y`, `ec_anchor1..8_x/y` (8 * 64 bytes, `ec_anchor1_x` `$81A9`), `cm_k` (32, `$83A9`), comb walker state (`data_p256_limlee.s`). |
+| P-384 field / point / ECDSA buffers | `$83CB`-`$8D39` | `mul_src2_buf_384`, `fp384_wide` (`$8400`), `fp384_tmp1..4`, `fp384_r0`, `fp384_inv_*`, `ec384_p1/p2/p3`, `ec384_t1..6`, `ec384_jj_tmp`, `ec384_affine_x/y` (`ec384_affine_y` `$89D0`), `ecdsa384_*`, `fp_rev_buf_384` (`fp384.s`, `data_p384.s`). |
+| Lim-Lee anchors + working scalar (P-384) | `$8D3A`-`$9069` | `ec_anchor1..8_384_x/y` (8 * 96 bytes, `ec_anchor1_384_x` `$8D3A`), `cm_k_384` (48, `$903A`) (`data_p384_limlee.s`). |
+| c64-sha2 state | `$906A`-`$948B` | The standalone PRG also links c64-sha2's hash state (1058 B, `LIB_SHA2_SHA512_BSS`) between the P-384 anchors and the test buffers. No archive contains it. |
+| Test-harness staging buffers | `$948C`-`$9A7E` | `ecdsa_inputs_*`, `ecdsa_result_*`, `sha384_msg_buf` (1024), `fp_tmp2..4` (`data_test.s`). Standalone PRG only — excluded from every consumer archive. |
 | Quarter-square multiply tables | `$9C00`-`$9FFF` (1 KB) | `sqtab_lo` / `sqtab_hi`. Built once by `sqtab_init`. Moved from `$7800` on 2026-05-17 to clear the linker-managed `mul_dma_*` page-aligned slots as code grew (see CLAUDE.md "Known issues"); base overridable via `LIB_SHARED_SQTAB_BASE` (§8.6.1). |
 | Zero-page | 15-19 bytes depending on archive, see `zp_config.s` | `LIB_NISTCURVES_ZP_USAGE_BYTES = 19` for the full archive (15-17 for the minimal archives — §8.4 has the complete per-archive table); every slot is `.ifndef`-guarded so a consumer pre-definition wins. |
 | REU bank 0-1 | `$00_0000`-`$01_FFFF` | 128 KB full 8x8 -> 16 multiply table, built once by `reu_mul_init`. |
@@ -82,7 +84,7 @@ regenerate it with `make` and plan your memory map from the symbols there.
 | REU bank 2, offset `$4000`-`$9F9F` | 24 KB | P-384 Lim-Lee comb precompute (256 entries x 96 bytes). Wave 7a h=8. |
 
 Run `build/labels.txt` through your own tooling for exact symbol addresses in
-any given build. The address ranges above are from the v0.7.0 build and will
+any given build. The address ranges above are from the v0.17.0 build and will
 drift slightly as code size changes; the symbol names are stable.
 
 ## 3. Initialization sequence (required)
@@ -159,8 +161,7 @@ Every public routine follows the same contract:
 - `fp_dst`  (2 bytes, LE) — pointer to destination buffer
 - `fp_misc` (2 bytes, LE) — pointer to modulus for `fp_mod_*` routines; set by
   `ec_set_modp` / `ec_set_modn` (and `_384` variants). Scalar multiply uses
-  `ec_scalar_ptr` (1 byte; high byte lives in `ec_scalar_ptr+1`) to point at
-  the big-endian scalar.
+  `ec_scalar_ptr` (2 bytes, LE) to point at the big-endian scalar.
 
 Pointers are written with `lda #<label / sta fp_src1 / lda #>label / sta fp_src1+1`.
 
@@ -176,11 +177,37 @@ Pointers are written with `lda #<label / sta fp_src1 / lda #>label / sta fp_src1
 
 Scalars must be zero-padded up to the curve's full field width.
 
+### Preconditions
+
+- **The 6502 decimal flag must be clear** (`cld`) on every call, including
+  `sqtab_init` and `reu_mul_init` at boot. No library routine clears it, and
+  with D set the tables and the field results are silently wrong.
+- **Operands of `fp_mul` / `fp_sqr` (and `_384`), and of everything built on
+  them, must not overlap `fp_wide` / `fp384_wide`**: the product buffer is
+  zeroed before the operands are read. `fp_dst` = `fp_src1` is fine for
+  `ec_mulp` / `ec_sqrp`.
+
+### Zero-page use and BASIC
+
+The default slots overlap BASIC's working storage. `$22`-`$2A` and
+`$3B`-`$3C` hold BASIC temporaries (and `OLDLIN`, which `CONT` uses), and
+`$2C`-`$2D` are the high byte of `TXTTAB` and the low byte of `VARTAB`.
+A field multiply leaves `$2C` = `$20` (P-256) or `$30` (P-384) and may
+change `$2D`, so **a program that returns to BASIC must save `$2B`-`$2E`
+before the first library call and restore them before returning**, or
+relocate `fp_mul_i` / `fp_mul_j`
+(`make lib CONTRACT_ZP_DEFINES='-D fp_mul_i=0x.. -D fp_mul_j=0x..'`, with
+addresses free in your program).
+
 ### Outputs
 
-- Field ops: result at `(fp_dst)`. `fp_mod_mul` / `fp_mod_sqr` / `fp_mod_inv`
-  additionally land their result in `fp_r0` (P-256) or `fp384_r0` (P-384).
-  The `ec_mulp` / `ec_sqrp` wrappers copy `fp_r0` into `(fp_dst)` for you.
+- Field ops: it depends on the routine (§5.1, §5.2). `fp_copy`, `fp_zero`,
+  `fp_add`, `fp_sub`, `fp_mod_add`, `fp_mod_sub`, `fp_mod_mul_n`, `ec_mulp`
+  and `ec_sqrp` write `(fp_dst)`. `fp_mul` / `fp_sqr` write `fp_wide`.
+  `fp_mod_reduce256/384`, `fp_mod_mul`, `fp_mod_sqr` and `fp_mod_inv` write
+  `fp_r0` (P-256) or `fp384_r0` (P-384) only, **not** `(fp_dst)`; the
+  `ec_mulp` / `ec_sqrp` wrappers copy `fp_r0` into `(fp_dst)` for you.
+  `fp_rshift1` shifts `(fp_src1)` in place. The `_384` names behave alike.
 - Point ops: result in `ec_p3` (P-256) or `ec384_p3` (P-384).
 - `ec_jacobian_to_affine` writes the affine result to `ec_affine_x/y` (P-256)
   or `ec384_affine_x/y` (P-384).
@@ -200,6 +227,17 @@ scratch buffers listed in `src/data_p256.s` / `src/data_p384.s` (`fp_wide`,
 `fp_r0`, `fp_inv_*`, `ec_t1..6`, `ec_jj_tmp`, and their `_384`
 counterparts), plus `mul_cached_a` / `mul_src2_buf` / `mul_dma_lo` /
 `mul_dma_hi`.
+
+Higher-level routines also overwrite buffers a caller might otherwise use to
+stage operands, and ZP inputs:
+
+- every point operation and scalar multiply uses `fp_src1`, `fp_src2`,
+  `fp_dst` and `fp_misc` (and the `ec_t*` scratch), so reload them;
+- `ec_scalar_mul[_384]` and `ec_scalar_mul_var[_384]` overwrite `ec_p1` and
+  `ec_p2` (`ec384_p1` / `_p2`) as well as `ec_p3`;
+- `ecdsa_verify_256/384` additionally overwrite `ec_base_x` / `_y`
+  (`ec_base384_x` / `_y`), leave `ec_scalar_ptr` pointing at internal
+  scratch, and use `nistcurves_zp_ptr2`.
 
 ### Re-entrancy: **NOT re-entrant**
 
@@ -234,6 +272,17 @@ untouched, or (b) restore them before the next call into any library
 routine that may invoke `fp_mul` / `fp_sqr` / any field op that
 multiplies.** Interleaving host REU traffic with library multiplies
 without honouring this contract will produce silent wrong answers.
+`reu_fetch_mul_row` relies on the same state: it writes only `$DF05`,
+`$DF06` and `$DF01`, so restore the table above before calling it too.
+
+**That rule covers host DMA between library calls only. An interrupt handler
+that touches the REU must not run while a library routine is executing**,
+and restoring the registers is not enough: the library may be part-way
+through setting up a transfer (`$DF05` / `$DF06` written, execute not yet
+issued); the comb fetch and stash load other values than the table's; and a
+handler that reads `$DF00` clears the bit 6 the library is about to test,
+which costs a 65536-read spin and sets the sticky timeout byte. Mask IRQs
+around library calls (`sei`) and keep the REU out of NMI handlers.
 
 **DMA completion confirm + post-execute settle (c64-lib-contract SPEC
 v0.13.0 §8.2, issue #130).** After every REU execute, and before the
@@ -251,8 +300,11 @@ accumulate body away); the table build, the comb DMA routines and
 is `LIB_NISTCURVES_REU_SETTLE_ITER` (default 8 → ~106 cycles, 2.16× the
 measured ≥ 49-cycle floor at 48 MHz; see §8.6.1 to raise it). If a
 bounded spin ever expires, the sticky byte `nistcurves_reu_dma_timeout`
-is set to 1 and execution proceeds; a host that wants fail-closed
-behaviour tests it after `reu_mul_init`. **Host programs that issue
+is set to 1 and execution proceeds. **No library routine reads that byte,
+the verifiers included**, so a host that wants fail-closed behaviour tests
+it after all boot initialization (`ec_precompute_*` too: a timeout there can
+leave a wrong comb table) and again after each operation whose result it
+relies on. **Host programs that issue
 their own REU DMA between library calls should apply the same clause to
 their own execute sites** — the library's confirm covers only the
 transfers it issues. 64 MHz (C64 Ultimate) is unbracketed as of SPEC
@@ -289,8 +341,8 @@ identically to the P-256 version.
 | `fp_mod_reduce384` | mod384 | `fp384_wide` | `fp384_r0` := `fp384_wide` mod p384 | Solinas fast reduction. Hard-wired to the P-384 prime. Exact for any 96-byte input. |
 | `fp_mod_mul` / `fp_mod_mul_384` | mod256/mod384 | `fp_src1`, `fp_src2` | `fp_r0` / `fp384_r0` := (src1 * src2) mod p | Hard-wired to the curve prime via `fp_mod_reduce*`. Exact for any full-width operands (no canonical-input precondition). |
 | `fp_mod_sqr` / `fp_mod_sqr_384` | mod256/mod384 | `fp_src1` | `fp_r0` / `fp384_r0` := src1^2 mod p | Exact for any full-width operand. |
-| `fp_mod_mul_n` / `fp_mod_mul_n_384` | mod256/mod384 | `fp_src1`, `fp_src2` | `fp_r0` / `fp384_r0` := (src1 * src2) mod n | Bit-serial multiply mod the group order. **Precondition: at least one operand `< n`** — see below. |
-| `fp_mod_inv` / `fp_mod_inv_384` | mod256/mod384 | `fp_src1`, `fp_misc` | `fp_r0` / `fp384_r0` := src1^(-1) mod `(fp_misc)`; **C=0** | Binary extended GCD; accepts any prime modulus (p or n). Saves and restores `fp_dst`. **C=1 with `fp_r0` / `fp384_r0` := 0 when src1 ≡ 0 (mod modulus)** — all-zero input or input equal to `(fp_misc)` — the "no inverse" encoding (issue #132; these inputs hung the GCD before). Clobbers `fp_src1` / `fp_src2`. |
+| `fp_mod_mul_n` / `fp_mod_mul_n_384` | mod256/mod384 | `fp_src1`, `fp_src2`, `fp_dst` | `(fp_dst)` := (src1 * src2) mod n; `fp_r0` / `fp384_r0` is not written | Bit-serial multiply mod the group order. **Precondition: at least one operand `< n`** — see below. |
+| `fp_mod_inv` / `fp_mod_inv_384` | mod256/mod384 | `fp_src1`, `fp_misc` | `fp_r0` / `fp384_r0` := src1^(-1) mod `(fp_misc)`; **C=0** | Binary extended GCD; accepts any prime modulus (p or n). **`fp_dst` is not preserved**: for every input except 1, 0 and the modulus it returns pointing at internal scratch (`fp_inv_x1` / `_x2`, `fp384_inv_x1` / `_x2`), so reload it before the next use. **C=1 with `fp_r0` / `fp384_r0` := 0 when src1 ≡ 0 (mod modulus)** — all-zero input or input equal to `(fp_misc)` — the "no inverse" encoding (issue #132; these inputs hung the GCD before). Clobbers `fp_src1` / `fp_src2`. |
 | `ec_set_modp` / `ec_set_modp_384` | mod256/mod384 | — | `fp_misc` := address of curve prime p | Convenience setter. |
 | `ec_set_modn` / `ec_set_modn_384` | mod256/mod384 | — | `fp_misc` := address of curve group order n | Convenience setter. |
 | `ec_mulp` / `ec_mulp_384` | mod256/mod384 | `fp_src1`, `fp_src2`, `fp_dst` | `(fp_dst)` := (src1 * src2) mod p | Wrapper: `ec_set_modp` + `fp_mod_mul` + copy `fp_r0` to `(fp_dst)`. Preserves `fp_src1`. |
@@ -299,11 +351,15 @@ identically to the P-256 version.
 **Canonical-input preconditions (issue #135, adversarial audit F-6 / F-8).**
 `fp_mod_add` / `fp_mod_sub` (and `_384`) apply a single conditional `±p`
 after the raw add / subtract, so they are exact **only when both inputs
-are `< modulus`**; for inputs `≥ p` the output is non-canonical. Measured
-on both curves (P-384 identical in shape; `W = 2^bits − 1`):
-`mod_add(p+1, p−1) → p` (expected 0), `mod_sub(p, 0) → p`,
-`mod_sub(p+1, 1) → p`, `mod_sub(1, W) → p+2`, `mod_sub(0, W) → p+1`,
-`mod_add(W, W)` non-canonical. Every in-library caller passes canonical
+are `< modulus`**; for inputs `≥ p` the output can be unreduced **or simply
+wrong**. Measured on both curves (P-384 identical in shape;
+`W = 2^bits − 1`): `mod_add(p+1, p−1) → p`, `mod_sub(p, 0) → p` and
+`mod_sub(p+1, 1) → p` are congruent but unreduced (expected 0), while
+`mod_sub(1, W) → p+2`, `mod_sub(0, W) → p+1` and `mod_add(W, W)` are **not
+congruent** to the true value, because the one `±p` cannot absorb the
+dropped `2^bits` carry or borrow. `mod_add(W, W)` even returns a value below
+`p`, so a range check on the output does not catch it: reduce the *inputs*.
+Every in-library caller passes canonical
 values (the ECDSA Q-validation gate guarantees `Qx, Qy < p`), and
 `fp_mod_mul` / `fp_mod_sqr` / `fp_mod_reduce256/384` are exact for any
 full-width input — so a consumer feeding externally sourced values into
@@ -321,13 +377,21 @@ The `_core` modules carry the verify-path primitives (present in every
 curve archive); the `_comb` modules carry the Lim-Lee fixed-base comb
 (excluded from the `*-verify` archives — see §8.4).
 
+**Operand preconditions.** Every input coordinate must be `< p`, and the
+point at infinity must be encoded as `Z = 0`. The adds recognise infinity
+only by all-zero `Z` bytes, so a hand-built operand with `Z = p` is treated
+as finite and the sum comes back as infinity. The scalar multiplies are not
+constant-time, take public scalars only (§7), and leave a copy of the scalar
+in RAM (`cm_k` / `cm_k_384` for the comb, internal scratch for the ladder).
+
 | Name | Source | Inputs | Output | Notes |
 |---|---|---|---|---|
 | `ec_point_double` / `ec_point_double_384` | points256_core/points384_core | `ec_p1` / `ec384_p1` (Jacobian) | `ec_p3` / `ec384_p3` (Jacobian) | Handles Z=0 (infinity) input. Uses curve-specific `a = -3` formula. |
-| `ec_point_add` / `ec_point_add_384` | points256_core/points384_core | `ec_p1` / `ec384_p1` (Jacobian), `ec_p2` / `ec384_p2` (affine X in first half, Y in second half; Z ignored) | `ec_p3` / `ec384_p3` (Jacobian) | Mixed Jacobian+affine addition (7M + 4S). Handles both-infinity / same-point cases. The Lim-Lee comb evaluate loop uses this primitive. |
+| `ec_point_add` / `ec_point_add_384` | points256_core/points384_core | `ec_p1` / `ec384_p1` (Jacobian), `ec_p2` / `ec384_p2` (affine X in first half, Y in second half; Z ignored) | `ec_p3` / `ec384_p3` (Jacobian) | Mixed Jacobian+affine addition (7M + 4S). **P2 must be a finite affine point**: it has no infinity encoding and is not tested (P1 and P2 both all-zero gives `(0, 0, 1)`, not infinity). Handles P1 = infinity, same-point and P1 = -P2. The Lim-Lee comb evaluate loop uses this primitive. |
 | `ec_point_add_jj` / `ec_point_add_jj_384` | points256_core/points384_core | `ec_p1` / `ec384_p1` (full Jacobian), `ec_p2` / `ec384_p2` (full Jacobian) | `ec_p3` / `ec384_p3` (Jacobian) | Full Jacobian+Jacobian addition (Bernstein-Lange add-2007-bl, 11M + 5S). Reads Z2 from `ec_p2+64` (or `ec384_p2+96`) — caller must populate it. Handles P1∞, P2∞, both∞, same projective point (tail-calls `ec_point_double`), and P1=-P2 natively. Used by `ecdsa_verify_256/384` at the `u1*G + u2*Q` join. |
 | `ec_scalar_mul` | points256_comb | `ec_scalar_ptr` (ZP pointer to 32-byte BE scalar) | `ec_p3` (Jacobian); **C=0** (note: C=0 does *not* imply an affine-convertible point — k = 0 returns C=0 with the infinity encoding) | Computes `k * G` for fixed generator G using an 8-way Lim-Lee comb over the 256-entry P-256 precompute table (Wave 7a h=8). **Requires `ec_precompute_256`.** Base-point only. **C=1 with `ec_p3` := 0 when the evaluation ends at the point at infinity having seeded from a table slot** — the anchor table is unusable, or the scalar is a non-zero multiple of `n`; either way there is no result. See the note below. Issue #148. |
 | `ec_scalar_mul_384` | points384_comb | `ec_scalar_ptr` (ZP pointer to 48-byte BE scalar) | `ec384_p3` (Jacobian); **C=0** | P-384 analogue (Wave 7a h=8). **Requires `ec_precompute_384`.** Same **C=1 / zeroed-output** unusable-slot reject. |
+| `ec_scalar_mul_var` / `ec_scalar_mul_var_384` | points256_core/points384_core | `ec_scalar_ptr` (ZP pointer to 32 / 48-byte BE scalar); `ec_base_x` / `_y` (`ec_base384_x` / `_y`): finite affine base point, LE | `ec_p3` / `ec384_p3` (Jacobian); **C undefined** | Variable-base `k * P` (double-and-add). No precompute needed. k ≡ 0 (mod n) returns the infinity encoding (`Z = 0`); unlike the comb there is no carry to branch on. |
 | `ec_jacobian_to_affine` | points256_core | `ec_p3` | `ec_affine_x`, `ec_affine_y`; **C=0** | Sets `fp_misc` to p256 internally. **C=1 with `ec_affine_x` / `ec_affine_y` := 0 when Z ≡ 0 (mod p)** — the point at infinity (the library's own encoding, emitted by `ec_scalar_mul` for k = 0 (a non-zero multiple of n returns **C=1** instead — issue #148), `ec_scalar_mul_var` for k ≡ 0, and `ec_point_add[_jj]` for P + (−P)); has no affine form. Issue #132 — this input hung the inversion before. |
 | `ec_jacobian_to_affine_384` | points384_core | `ec384_p3` | `ec384_affine_x`, `ec384_affine_y`; **C=0** | P-384 analogue; same **C=1 / zeroed-output** infinity encoding. |
 | `ec_precompute_256` | points256_comb | — | REU bank 2 @ `$0000`..`$3FFF`, `ec_anchor1..8_x/y` | Builds the 16 KB h=8 Lim-Lee comb table. Run once at boot (~17 min at 1 MHz, default profile — §8.5, issue #121). |
@@ -412,7 +476,7 @@ library's `API.md` §3.
 
 | Name | Source | Inputs | Output | Notes |
 |---|---|---|---|---|
-| `ecdsa_verify_256` | ecdsa256 | A (lo) / X (hi) = pointer to 160 B BE struct `r(32) | s(32) | h(32) | Qx(32) | Qy(32)` | C=0 valid, C=1 invalid/malformed | Non-constant-time (public inputs). Validates r, s ∈ [1, n-1] AND the public key Q (issue #66): range check Qx, Qy ∈ [0, p-1] plus on-curve check Qy² ≡ Qx³ − 3·Qx + b (mod p); non-canonical (Qx or Qy ≥ p) or off-curve Q returns C=1 before any scalar mul. Internally byte-reverses to LE via `fp_reverse32`, then composes `ec_scalar_mul`, `ec_scalar_mul_var`, `ec_point_add`, `fp_mod_inv`, `fp_mod_mul_n`. |
+| `ecdsa_verify_256` | ecdsa256 | A (lo) / X (hi) = pointer to 160 B BE struct `r(32) | s(32) | h(32) | Qx(32) | Qy(32)` | C=0 valid, C=1 invalid/malformed | Non-constant-time (public inputs). Validates r, s ∈ [1, n-1] AND the public key Q (issue #66): range check Qx, Qy ∈ [0, p-1] plus on-curve check Qy² ≡ Qx³ − 3·Qx + b (mod p); non-canonical (Qx or Qy ≥ p) or off-curve Q returns C=1 before any scalar mul. Internally byte-reverses to LE via `fp_reverse32`, then composes `ec_scalar_mul`, `ec_scalar_mul_var`, `ec_point_add_jj`, `fp_mod_inv`, `fp_mod_mul_n`. |
 | `ecdsa_verify_384` | ecdsa384 | A (lo) / X (hi) = pointer to 240 B BE struct `r(48) | s(48) | h(48) | Qx(48) | Qy(48)` | C=0 valid, C=1 invalid/malformed | P-384 analogue using `fp_reverse48`. Same non-constant-time caveat; same full input validation incl. the Q range + on-curve gate (issue #66). |
 | `ecdsa_verify_with_message_384` | ecdsa384_msg | A (lo) / X (hi) = pointer to same 240 B BE struct (h slot is overwritten); c64-sha2's `sha2_src` / `sha2_len` (ZP) hold the message address and its length, 0-65535 | C=0 valid, C=1 invalid/malformed | Needs a c64-sha2 archive in the link (§8.4.1). One-shot wrapper: runs `sha384_init / sha384_update / sha384_final`, splices `sha384_digest` into struct[96..143], then tail-calls `ecdsa_verify_384`. |
 
@@ -505,6 +569,10 @@ no_result:
 The same pattern works for P-384 with `ec_scalar_mul_384` /
 `ec_jacobian_to_affine_384` and a 48-byte big-endian scalar. Both variants
 require the relevant `ec_precompute_*` to have been called at boot.
+
+Do not use this pattern to derive a public key from a private key, or for any
+other secret scalar: the multiply is not constant-time and the scalar stays
+in `cm_k` afterwards (§7).
 
 ### 6.3 ECDSA verify with message: P-384 hash-then-verify wrapper
 
@@ -633,12 +701,13 @@ or any wave branch — see §8.5 for the version-stability policy.
 
 #### 8.1.1 The shipped header and example cfg (SPEC §6.1)
 
-`make lib` — and every `make lib-*` variant target — produces three
+`make lib` — and every `make lib-*` variant target — produces four
 artifacts, not one:
 
 ```text
 build/lib/nistcurves.a                  the archive (per-variant basename)
 build/lib/nistcurves.inc                consumer-facing header
+build/lib/nistcurves_sqtab_base.inc     sqtab base address (§8.6.1)
 build/lib/cfg/nistcurves-example.cfg    example consumer linker config
 ```
 
@@ -706,7 +775,7 @@ own memory map needs. The segments to define in the consumer's cfg:
 | `LIB_NISTCURVES_P256_BSS`            | rw   | P-256 field/point/ECDSA buffers     |
 | `LIB_NISTCURVES_P256_INVREF_BSS`     | rw   | `fp_tmp1` (Fermat-reference scratch)|
 | `LIB_NISTCURVES_P256_LIMLEE_BSS`     | rw   | P-256 Lim-Lee anchors + working k   |
-| `LIB_NISTCURVES_P384_BSS`            | bss  | `mul_src2_buf_384` (fp384 scratch)  |
+| `LIB_NISTCURVES_P384_BSS`            | rw   | `mul_src2_buf_384` (fp384 scratch)  |
 | `LIB_NISTCURVES_P384_DATA_BSS`       | rw   | P-384 field/point/ECDSA buffers     |
 | `LIB_NISTCURVES_P384_LIMLEE_BSS`     | rw   | P-384 Lim-Lee anchors + working k   |
 
@@ -714,20 +783,24 @@ If you link c64-sha2 for the message wrapper, add its four
 `LIB_SHA2_SHA512_*` segments too. `cfg/nistcurves-example.cfg` has them;
 c64-sha2's own `sha2-example.cfg` states what each one needs.
 
-Per-variant `_BSS` / `_LIMLEE_BSS` segments are declared `optional = yes`
-in `src/c64.cfg`, so consumers that pick a minimal archive (e.g.
-`lib-p256-verify`) will not see linker complaints about missing P-384
-segments — they simply remain empty. The lone non-optional
-segments are the ones whose objects every archive ships (`LIB_NISTCURVES_BSS`,
-`LIB_NISTCURVES_TABLES`).
+Keep every RW segment `type = rw`, never `bss`: a `bss` segment placed
+ahead of file-emitting segments shortens the image and loads what follows
+low, with no linker diagnostic.
+
+In `src/c64.cfg` only the per-variant `_BSS` / `_LIMLEE_BSS` data segments
+are `optional = yes`; the code and rodata segments are not, so linking a
+minimal archive with that file prints `ld65: Warning: ... Segment '...' does
+not exist` for the other curve's (the link still succeeds).
+`cfg/nistcurves-example.cfg` marks every segment optional and is the better
+starting point.
 
 The `LIB_NISTCURVES_TABLES` segment carries the only hard placement
 constraint: the two pages `mul_dma_lo` and `mul_dma_hi` must remain
 page-aligned (REU DMA target alignment + `lda abs,Y` no-page-penalty).
 `align = $100` on the segment in your consumer's cfg satisfies this.
 See `src/c64.cfg` for the canonical placement; the simplest path is to
-start from a copy of `src/c64.cfg` and override segment placements as
-the consumer's memory map requires.
+start from a copy of `cfg/nistcurves-example.cfg` (§8.1.1) and override
+segment placements as the consumer's memory map requires.
 
 ### 8.3 Memory-layout constraints
 
@@ -735,16 +808,16 @@ The library owns specific absolute addresses in the C64 memory map and
 in the REU banks. Consumer programs must accommodate these without
 overlap:
 
-Addresses below are from the current build (v0.7.0); `build/labels.txt`
+Addresses below are from the v0.17.0 standalone PRG; `build/labels.txt`
 is authoritative per §2 — the symbol names are the stable anchors.
 
 | Resource | Library-owned | Consumer restriction |
 |---|---|---|
-| C64 page $7B (`mul_dma_lo`) | $7B00–$7BFF | Do not use; page-aligned DMA target |
-| C64 page $7C (`mul_dma_hi`) | $7C00–$7CFF | Do not use |
-| C64 pages ~$7B–$97 | mul scratch, field / point / ECDSA buffers, Lim-Lee anchors | See §2 for the full map |
+| C64 page $7A (`mul_dma_lo`) | $7A00–$7AFF | Do not use; page-aligned DMA target |
+| C64 page $7B (`mul_dma_hi`) | $7B00–$7BFF | Do not use |
+| C64 pages ~$7A–$9A | mul scratch, field / point / ECDSA buffers, Lim-Lee anchors | See §2 for the full map |
 | C64 pages $9C–$9F | Quarter-square multiply tables (`sqtab_lo/hi`) | Do not use |
-| C64 zero-page | 15-19 bytes depending on archive (`LIB_NISTCURVES_ZP_USAGE_BYTES`; see §8.4 for the full per-archive table); see `src/zp_config.s` | Edit `src/zp_config.s` to relocate if needed |
+| C64 zero-page | 15-19 bytes depending on archive (`LIB_NISTCURVES_ZP_USAGE_BYTES`; see §8.4 for the full per-archive table); see `src/zp_config.s` | Defaults overlap BASIC's (§4 "Zero-page use and BASIC"); relocate with `CONTRACT_ZP_DEFINES` |
 | REU bank 0 / bank 1 | Full 128 KB multiply table | Do not write; initialized by `reu_mul_init` (default profile only — the `FP_ONCHIP_MUL` archives, §8.4.2, never populate or read these banks) |
 | REU bank 2, $0000–$3FFF | P-256 Lim-Lee anchors (16 KB, 256 × 64) | Do not write |
 | REU bank 2, $4000–$9F9F | P-384 Lim-Lee anchors (24 KB, 256 × 96) | Do not write |
@@ -756,9 +829,9 @@ Relocating library-owned C64 data addresses means re-placing the
 modules) in the consumer's ld65 config. ZP slots can be relocated via `src/zp_config.s`, or
 overridden from the consumer's own source without editing the library
 (every slot in `zp_config.s` is `.ifndef`-guarded — pre-define the symbol
-before the library assembles and the host choice wins). REU bank
-assignments are currently hard-coded in the library source and would
-require a deeper refactor to change.
+before the library assembles and the host choice wins). REU banks and
+comb offsets are overridable too (`-D`, §8.6.1); the banks in this table are
+the defaults.
 
 Programs using only one curve may skip the other's `ec_precompute_*`
 call (§8.5), recovering its 16–24 KB of REU bank 2 for consumer use.
@@ -808,7 +881,8 @@ Exclusion summary (per minimal archive):
   scalar-walker state `ec_sc_byte`/`ec_sc_mask`), all P-384,
   the test-driver staging buffers (`ecdsa_inputs_*`,
   `sha384_msg_buf`, `fp_tmp2..4`). Its `LIB_NISTCURVES_P256_BSS`
-  extent is 1312 B as of issue #54 (was 1573 B in v0.3.0).
+  extent is 1314 B (1312 B at issue #54, plus `fp_diag_lo/hi`; 1573 B in
+  v0.3.0).
 - `lib-p256-comb` / `lib-p256-comb-onchip` (issue #117) are the
   `lib-p256-verify[-onchip]` member set with the comb-fast `ecdsa256.o`
   in place of `ecdsa256_nocomb.o`, plus `points256_comb` +
@@ -855,9 +929,10 @@ switch:
   the extracted members of `build/lib/nistcurves-p256-verify.a`:
   `P256_CODE` + `MUL_CODE` + `P256_RODATA` = **9075** B code + rodata,
   against a declared `RESIDENT + COLD` of 8800 + 430 = 9230 — **155 B of
-  headroom**. Add 1351 B BSS (`data_p256.o` 1312 + `data_shared.o` 39),
-  512 B of DMA landing pages, and 1024 B of `sqtab` if no sibling library
-  already owns it, and total RAM for that archive is 10938 B, or 11962 B
+  headroom**. Add 1353 B BSS (`data_p256.o` 1314 + `data_shared.o` 36 +
+  `data_reu_wait.o` 3), 512 B of DMA landing pages, and 1024 B of `sqtab` if
+  no sibling library already owns it, and total RAM for that archive is
+  10940 B, or 11964 B
   counting `sqtab` — not the 18250 the *whole-library* manifest reports.
   Since v0.9.0 (issue #90) each archive links its own
   `lib_manifest_<variant>.o`, so read the row above for the archive you
@@ -1048,8 +1123,10 @@ The **turbo profile** (`-D FP_ONCHIP_MUL`, shipped pre-built as the
 `*-onchip.a` archives) replaces every REU row fetch with sparse on-chip
 row generation: `gen_mul_row` / `gen_mul_row_384` (entry stubs in
 `fp256.s` / `fp384.s`, shared loop `og_common` in `mul_8x8.s`) compute
-— via the canonical §8.3 `ct_mul_8x8`, body unmodified — exactly the
-`mul_dma_lo/hi` entries the inner loops will read for the current row.
+exactly the `mul_dma_lo/hi` entries the inner loops will read for the current
+row. The row entries `a*v` use an inline quarter-square that is **not
+constant-time** (issue #71); only the `a*a` diagonal term for `fp_sqr` calls
+the canonical §8.3 `ct_mul_8x8`, body unmodified.
 Inner loops, SMC accumulators, and the sparse zero-byte fast path are
 byte-identical to the default profile.
 
@@ -1108,7 +1185,7 @@ issue #83 and c64-x25519 `docs/design/issue_72_onchip_mul.md`.
 - **Resident/cold (§5):** the row generator (~250 B) becomes verify-hot
   and the REU row-fetch path drops out — a net delta inside the §5
   rounding, so `RESIDENT_BYTES` still shares one figure across both
-  profiles for a given variant (27000 for the full archive; see §8.4 for
+  profiles for a given variant (18250 for the full archive; see §8.4 for
   the per-variant figures). `COLD_BYTES` does **not** share across
   profiles: every default/onchip pair differs by ~186-200 B, the
   boot-only `reu_mul_init` body present in every DMA-profile archive and
@@ -1285,21 +1362,27 @@ surface a consumer can use at assemble time to (a) override placement
 decisions and (b) detect cross-library conflicts when linking multiple
 sibling crypto libraries into the same PRG.
 
-**§3 REU placement** (consumer overrides via `ca65 -D`):
+**§3 REU placement** (consumer overrides via `-D`, which must reach every
+library TU, so pass it through `make`):
 
 ```sh
-ca65 -D LIB_NISTCURVES_REU_BANK_MUL=$03 ...        # default $00
-ca65 -D LIB_NISTCURVES_REU_BANK_COMB=$05 ...       # default $02
-ca65 -D LIB_NISTCURVES_REU_OFFSET_COMB_P256=$0000  # default $0000
-ca65 -D LIB_NISTCURVES_REU_OFFSET_COMB_P384=$4000  # default $4000
+# Each line restates the default. 0x, never $: see the sqtab note below.
+make lib CONTRACT_DEFINES='-D LIB_NISTCURVES_REU_BANK_MUL=0x00'
+make lib CONTRACT_DEFINES='-D LIB_NISTCURVES_REU_BANK_COMB=0x02'
+make lib CONTRACT_DEFINES='-D LIB_NISTCURVES_REU_OFFSET_COMB_P256=0x0000'
+make lib CONTRACT_DEFINES='-D LIB_NISTCURVES_REU_OFFSET_COMB_P384=0x4000'
 ```
+
+To combine overrides, put several `-D` flags inside one `CONTRACT_DEFINES`.
+Nothing asserts that the two comb regions do not overlap (P-256 takes 16 KB,
+P-384 24 KB), so check that yourself when moving an offset.
 
 **§5 manifest equates** (consumer imports for cfg-side fit checks):
 
 ```asm
 .import LIB_NISTCURVES_REU_BANKS_USED       ; bitmask, default $07 ($00-$07 depending on archive, §8.4)
-.import LIB_NISTCURVES_ZP_USAGE_BYTES       ; default 27, 8-23 for the minimal archives (§8.4)
-.import LIB_NISTCURVES_RESIDENT_BYTES       ; default 27000
+.import LIB_NISTCURVES_ZP_USAGE_BYTES       ; default 19, 15-17 for the minimal archives (§8.4)
+.import LIB_NISTCURVES_RESIDENT_BYTES       ; default 18250
 .import LIB_NISTCURVES_COLD_BYTES           ; default 1840 (1650 under FP_ONCHIP_MUL; §8.4)
 .import LIB_NISTCURVES_SHARED_PRIMITIVES    ; standalone default $0007
                                             ; (sqtab | reu_mul | ct_mul_8x8);
@@ -1458,7 +1541,9 @@ c64-lib-contract SPEC §8.1 for the full placement contract.
 
 The mask is **conditional** (SPEC §8.0, v0.4.0): building with a
 primitive's deferral switch defined (`-D SHARED_SQTAB_INIT`,
-`-D SHARED_REU_MUL_INIT`, `-D SHARED_CT_MUL_8X8`) gates out this
+`-D SHARED_REU_MUL_INIT`, `-D SHARED_CT_MUL_8X8`; `SHARED_REU_MUL_INIT`
+only together with `-D SHARED_REU_MUL_FETCH`, and the build stops with an
+error without it) gates out this
 library's copy AND drops the matching bit (`$0001` / `$0002` / `$0004`)
 from `LIB_NISTCURVES_SHARED_PRIMITIVES`, so exactly one co-linked
 sibling owns each shared primitive and the disjointness `.assert`
@@ -1480,7 +1565,7 @@ different build configurations clear it for opposite reasons:
 | **non-consumer** | clear | clear | Nothing — the primitive is absent from this build entirely. |
 
 This library is the worked example the contract clause was written
-against: our `-D SHARED_REU_MUL_INIT` build and our `-D FP_ONCHIP_MUL`
+against: our `SHARED_REU_MUL_INIT` + `_FETCH` build and our `-D FP_ONCHIP_MUL`
 build both export `LIB_NISTCURVES_SHARED_PRIMITIVES = $0005`, but the
 first *requires* a §8.2 provider elsewhere in the link and the second
 requires none. The consumes mask separates them:
@@ -1488,7 +1573,7 @@ requires none. The consumes mask separates them:
 | Build configuration | `SHARED_PRIMITIVES` | `SHARED_CONSUMES` |
 |---|---|---|
 | default, standalone | `$0007` | `$0007` |
-| default + `-D SHARED_REU_MUL_INIT` | `$0005` | `$0007` |
+| default + `-D SHARED_REU_MUL_INIT -D SHARED_REU_MUL_FETCH` | `$0005` | `$0007` |
 | `-D FP_ONCHIP_MUL` | `$0005` | `$0005` |
 
 The gating rule: **profile switches** (`FP_ONCHIP_MUL`) drop a bit from

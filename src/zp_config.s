@@ -38,8 +38,8 @@
 ; cannot drift from the address defined here. Issue #154, ruled upstream at
 ; SPEC v1.2.2 (c64-lib-contract#188).
 ;
-; Default layout below mirrors the historical c64-x25519 allocation and
-; leaves the BASIC/KERNAL ZP regions free.
+; Layout mirrors c64-x25519's. It OVERLAPS BASIC's zero page, incl. TXTTAB/VARTAB ($2C/$2D):
+; before returning to BASIC restore $2B-$2E, or relocate fp_mul_i/_j (API.md §4).
 ; =============================================================================
 
 .segment "ZEROPAGE"
