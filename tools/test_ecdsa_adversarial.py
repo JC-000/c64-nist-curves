@@ -32,7 +32,15 @@ Ported from the 2026-08-28 hazmat audit
      that includes one vector of every reason class present (so the
      P-384 subset always carries a "Message changed" vector).
 
-Plus: random hazmat-signed positives with bit-flipped negatives, key
+  9. Comb table (issue #148): a slot planted in the REU with Y=0 / Y=p so
+     that u1*G collapses, and the u1*G = O forgery that then verifies if
+     either the comb post-condition or the verifier's carry branch is gone.
+ 10. REU register residue (issue #33-class): a valid signature verified
+     with $DF04 / $DF0A left non-zero by the caller.
+ 11. Struct placement: valid signatures in a struct whose field offsets
+     carry into the pointer's high byte (P-256, P-384, SHA-384 wrapper).
+
+Plus: random signed positives with bit-flipped negatives, key
 edge cases (d = 1, 2, n-1, n-2; Q = (0,0), (p,p), (W,W), off-curve, -Q,
 wrong-curve b+1), short r/s (leading zero bytes), k = 1 / k = n-1.
 
@@ -49,6 +57,10 @@ Usage:
     python3 tools/test_ecdsa_adversarial.py [--seed N] [--full] [--verbose]
                                             [--strict] [--record out.jsonl]
                                             [--p256-only | --p384-only]
+                                            [--only=SUBSTR[,SUBSTR]]
+
+--seed reproduces every input (all keys and nonces come from it); FAIL rows
+print their inputs untruncated.
 
 Exit status is non-zero on unexpected failures only; RED(known) rows are
 reported but do not fail the run unless --strict is given. (No ECDSA row
@@ -64,15 +76,19 @@ from c64_test_harness import read_bytes, write_bytes, jsr
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from audit_common import (  # noqa: E402
-    PROJECT_ROOT, Machine, Suite, be, build_be_struct, build_prg,
-    load_labels, parse_args, warn_if_vice_running,
+    PROJECT_ROOT, Machine, be, build_be_struct, build_prg,
+    flags_of, load_labels, parse_args, set_ptr, warn_if_vice_running,
+)
+from adv_helpers import (  # noqa: E402
+    COMB_LABELS, REU_ADDR_CTRL, REU_REU_LO, CombSlot, ReplaySuite, call,
+    cubic_root, only_from_args,
 )
 
 sys.path.insert(0, PROJECT_ROOT)
 from cryptography.hazmat.primitives.asymmetric import ec  # noqa: E402
 from cryptography.hazmat.primitives import hashes  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric.utils import (  # noqa: E402
-    encode_dss_signature, decode_dss_signature, Prehashed)
+    encode_dss_signature, Prehashed)
 from cryptography.exceptions import InvalidSignature  # noqa: E402
 
 from tools.vectors import (  # noqa: E402
@@ -253,6 +269,8 @@ class Case:
 
 
 def run_case(suite, transport, labels, curve, case):
+    if not suite.wanted(f"ecdsa-{curve}/{case.group}", case.label):
+        return
     hz = hazmat_verify(curve, case.r, case.s, case.h, case.qx, case.qy)
     exp = 0 if hz is True else 1
     detail = {"hazmat": hz, "r": hex(case.r), "s": hex(case.s),
@@ -316,12 +334,14 @@ def cases_for(curve, rng, full):
             ("r = 1 (random sig)", 1, s, False),
             ("s = 1 (random sig)", r, 1, False)]:
         A(Case("2-range-gate", lab, r2, s2, h, qx, qy, e, fast=fast))
-    if r + n <= W:
-        A(Case("2-range-gate", "r = r_valid + n (fits width; must NOT reduce)",
-               r + n, s, h, qx, qy, e))
-    if s + n <= W:
-        A(Case("2-range-gate", "s = s_valid + n (fits width; must NOT reduce)",
-               r, s + n, h, qx, qy, e))
+    # s + n fits the width for a tiny s: pick s = 5 and solve for e.
+    ks = rng.randrange(1, n)
+    rs = scalar_mul_oracle(ks, curve)[0] % n
+    es = (5 * ks - rs * d) % n
+    A(Case("2-range-gate", "control: s = 5 VALID", rs, 5, H(es), qx, qy, es))
+    A(Case("2-range-gate", "s = 5 + n (fits width; must NOT reduce)", rs,
+           5 + n, H(es), qx, qy, es))
+    # (The r + n twin needs a point with x in [n, p): see group 7 below.)
 
     # --- 3. h >= n end-to-end (signature built for e2 mod n) ------------
     for lab, e2, fast in [("h = n (== 0 mod n, unreduced)", n, True),
@@ -369,23 +389,17 @@ def cases_for(curve, rng, full):
     assert x0 + p <= W
     A(Case("1-q-gate", "same sig, Qx+p (non-canonical) must REJECT",
            rr, ss, H(0), x0 + p, y0, 0, spec=1))
-    if y0 + p <= W:
-        A(Case("1-q-gate", "same sig, Qy+p (non-canonical) must REJECT",
-               rr, ss, H(0), x0, y0 + p, 0, spec=1))
-    else:
-        # y0 + p does not fit the width for this x0; search a point whose
-        # y is small enough (rare -- only in --full, bounded search).
-        found = None
-        for x in range(1, 4096):
-            y = sqrt_point(curve, x)
-            if y is not None and min(y, p - y) + p <= W:
-                found = (x, min(y, p - y))
-                break
-        if found and full:
-            rr2, ss2 = h0_signature(curve, rng, found)
-            A(Case("1-q-gate", f"h=0 sig, Qy+p (x={found[0]}) must REJECT",
-                   rr2, ss2, H(0), found[0], found[1] + p, 0, spec=1,
-                   fast=False))
+    # Qy + p: solve for a point whose y is tiny. r = s = Qx with h = 0 gives
+    # u1 = 0, u2 = 1, so y takes part in the gates and in nothing else.
+    yt, xt = 0, None
+    while xt is None or not 1 <= xt < n:
+        yt += 1
+        xt = cubic_root(p, c["b"], yt)
+    assert yt + p <= W
+    A(Case("1-q-gate", f"control: r=s=Qx, h=0, canonical tiny y={yt} VALID",
+           xt, xt, H(0), xt, yt, 0))
+    A(Case("1-q-gate", f"same sig, Qy+p (y={yt}, non-canonical) must REJECT",
+           xt, xt, H(0), xt, yt + p, 0, spec=1))
     A(Case("1-q-gate", "Q0 = (x0, -y0) VALID under its own h=0 sig",
            *h0_signature(curve, rng, (x0, (-y0) % p)), H(0), x0, (-y0) % p,
            0, fast=False))
@@ -401,6 +415,24 @@ def cases_for(curve, rng, full):
            rr, rr, H(0), xr, yr, 0))
     A(Case("7-cofactor", "negative: r = Qx-n+1 INVALID", rr + 1, rr, H(0),
            xr, yr, 0))
+    A(Case("2-range-gate", "r = Qx (= r_valid + n >= n), s = Qx-n, h=0 must "
+           "NOT reduce", xr, rr, H(0), xr, yr, 0))
+    # The two bounds of the r + n fallback: r chosen so that r + n is
+    # congruent to Qx mod p (compare bound) / mod 2^bits (carry bound).
+    small = []
+    x = 0
+    while len(small) < 2:
+        y = sqrt_point(curve, x)
+        if y is not None:
+            small.append((x, y))
+        x += 1
+    for xs, ys in small:
+        for lab, rb in [(f"r+n >= p: r=s=Qx+p-n (Qx={xs}) INVALID",
+                         xs + p - n),
+                        (f"r+n carries: r=s=Qx+2^bits-n (Qx={xs}) INVALID",
+                         xs + W + 1 - n)]:
+            assert 1 <= rb < n
+            A(Case("7-cofactor", lab, rb, rb, H(0), xs, ys, 0))
     half = pow(2, -1, n)
     Qh = point_mul(curve, half, (xr, yr))
     A(Case("7-cofactor", "u2=2 lift: Q=(1/2)R, r=Qx(R)-n, s=r/2, h=0 VALID",
@@ -432,6 +464,9 @@ def cases_for(curve, rng, full):
                fast=(lab != "Q = (qx, -qy) i.e. -Q with Q's sig")))
     xb, yb = find_point_with_x_in(curve, rng, 0, p, bprime=c["b"] + 1)
     A(Case("q-edge", "Q on wrong curve (b+1)", r, s, h, xb, yb, e))
+    xo, yo = find_point_with_x_in(curve, rng, 1, n, bprime=c["b"] + 1)
+    A(Case("q-edge", "off-curve Q' (b+1) with r=s=Q'x, h=0: only the on-curve "
+           "gate can reject", xo, xo, H(0), xo, yo, 0))
 
     # --- key edge cases with real signatures ------------------------------
     for dd, dl, fast in [(1, "d=1 (Q=G)", False), (2, "d=2", False),
@@ -464,25 +499,28 @@ def cases_for(curve, rng, full):
     # --- random hazmat-signed positives + tampered negatives --------------
     nrand = 4 if full else 1
     for i in range(nrand):
-        sk = ec.generate_private_key(c["obj"])
-        pn = sk.public_key().public_numbers()
+        # Key and nonce from the seeded rng (OpenSSL signing draws its
+        # nonce from the OS, which --seed cannot replay).
+        dr, px, py = keygen(curve, rng)
         m = rng.randbytes(rng.randrange(200))
-        rr, ss = decode_dss_signature(sk.sign(m, ec.ECDSA(c["hash"])))
+        rr, ss = sign_with_k(curve, dr,
+                             int.from_bytes(hfn(m).digest(), "big"),
+                             rng.randrange(1, n))
         hh = hfn(m).digest()
         ee = int.from_bytes(hh, "big")
-        A(Case("random", f"hazmat random valid #{i}", rr, ss, hh, pn.x, pn.y,
+        A(Case("random", f"seeded random valid #{i}", rr, ss, hh, px, py,
                ee))
         bit = 1 << rng.randrange(nbits)
         which = i % 3
         if which == 0:
-            A(Case("random", f"hazmat random #{i}, r bit flipped", rr ^ bit,
-                   ss, hh, pn.x, pn.y, ee))
+            A(Case("random", f"seeded random #{i}, r bit flipped", rr ^ bit,
+                   ss, hh, px, py, ee))
         elif which == 1:
-            A(Case("random", f"hazmat random #{i}, h bit flipped", rr, ss,
-                   be(ee ^ bit, nb), pn.x, pn.y, ee ^ bit))
+            A(Case("random", f"seeded random #{i}, h bit flipped", rr, ss,
+                   be(ee ^ bit, nb), px, py, ee ^ bit))
         else:
-            A(Case("random", f"hazmat random #{i}, s bit flipped", rr,
-                   ss ^ bit, hh, pn.x, pn.y, ee))
+            A(Case("random", f"seeded random #{i}, s bit flipped", rr,
+                   ss ^ bit, hh, px, py, ee))
     return out
 
 
@@ -535,6 +573,103 @@ def run_cavp(suite, transport, labels, curve, full):
 
 
 # ---------------------------------------------------------------------------
+# 9-11. Cases that need machine state, not just an input struct
+# ---------------------------------------------------------------------------
+
+def run_state_cases(suite, transport, labels, curve, rng):
+    c = CURVE[curve]
+    n, p, nb, hfn = c["n"], c["p"], c["nbytes"], c["hfn"]
+    sec = f"ecdsa-{curve}"
+    verify = labels["ecdsa_verify_256" if curve == "p256"
+                    else "ecdsa_verify_384"]
+    d, qx, qy = keygen(curve, rng)
+    e = int.from_bytes(hfn(rng.randbytes(40)).digest(), "big")
+    r, s = sign_with_k(curve, d, e, rng.randrange(1, n))
+    good = build_be_struct(r, s, e, qx, qy, nb)
+
+    def carry(regs):
+        return flags_of(regs)[0]
+
+    def verify_at(addr, payload, **kw):
+        write_bytes(transport, addr, payload)
+        return carry(call(transport, verify, a=addr & 0xFF, x=addr >> 8,
+                          timeout=c["timeout"], **kw))
+
+    # --- 9. planted comb slot + u1*G = O forgery -------------------------
+    # u1 = 2 seeds from T[1] one column before the end; with T[1].y = 0 the
+    # doubling collapses u1*G to infinity and R = u2*Q = t*Q.
+    t = rng.randrange(2, n)
+    rf = point_mul(curve, t, (qx, qy))[0] % n
+    sf = rf * pow(t, -1, n) % n
+    hf = 2 * sf % n
+    detail = {"r": hex(rf), "s": hex(sf), "h": hex(hf), "qx": hex(qx),
+              "qy": hex(qy)}
+    suite.case(f"{sec}/9-comb-slot", "forgery is INVALID per both oracles",
+               (False, False),
+               (py_verify(curve, rf, sf, hf, qx, qy),
+                hazmat_verify(curve, rf, sf, be(hf, nb), qx, qy)),
+               detail=detail)
+    forged = build_be_struct(rf, sf, hf, qx, qy, nb)
+    addr = labels[c["struct"]]
+    slot = CombSlot(transport, labels, curve)
+    bad_ys = [("Y=0", 0), ("Y=p", p)]
+    if os.environ.get("C64_NO_REU"):
+        # No REU, so no comb table to plant in (REU-less no-comb onchip PRG).
+        suite.note("  SKIP 9-comb-slot planting: C64_NO_REU is set")
+        bad_ys = []
+    for lab, bad_y in bad_ys:
+        label = f"planted T[1] {lab}: u1*G = O forgery -> C=1"
+        if not suite.wanted(f"{sec}/9-comb-slot", label):
+            continue
+        with slot.planted(1, c["gx"], bad_y):
+            suite.timed(f"{sec}/9-comb-slot", label,
+                        lambda: verify_at(addr, forged), 1,
+                        transport=transport, detail=detail)
+    suite.timed(f"{sec}/9-comb-slot", "after restore: valid signature C=0",
+                lambda: verify_at(addr, good), 0, transport=transport)
+
+    # --- 10. REU register residue ----------------------------------------
+    good_detail = {"r": hex(r), "s": hex(s), "h": hex(e), "qx": hex(qx),
+                   "qy": hex(qy)}
+    for lab, reg, val in [("$DF04=1", REU_REU_LO, 1),
+                          ("$DF0A=$80", REU_ADDR_CTRL, 0x80)]:
+        suite.timed(f"{sec}/10-reu-residue",
+                    f"valid signature with {lab} on entry -> C=0",
+                    lambda: verify_at(addr, good, pokes=[(reg, val)]), 0,
+                    transport=transport, detail=good_detail)
+        call(transport, pokes=[(REU_REU_LO, 0), (REU_ADDR_CTRL, 0)])
+
+    # --- 11. struct placement: field offsets that carry into the high byte
+    # $C000-$CFFF is free RAM; a low byte of $F0 carries at every offset >= 16.
+    hi = 0xC4F0 if curve == "p256" else 0xC0F0
+    suite.timed(f"{sec}/11-struct-page",
+                f"valid signature, struct at ${hi:04X} -> C=0",
+                lambda: verify_at(hi, good), 0, transport=transport,
+                detail=good_detail)
+    if curve != "p384":
+        return
+    msg = rng.randbytes(40)
+    em = int.from_bytes(hfn(msg).digest(), "big")
+    rm, sm = sign_with_k(curve, d, em, rng.randrange(1, n))
+    for base in (0xC2F0,):
+        def wrapper(base=base):
+            write_bytes(transport, labels["sha384_msg_buf"], msg)
+            set_ptr(transport, labels["sha2_src"], labels["sha384_msg_buf"])
+            set_ptr(transport, labels["sha2_len"], len(msg))
+            write_bytes(transport, base,
+                        build_be_struct(rm, sm, 0, qx, qy, nb))
+            return carry(call(transport,
+                              labels["ecdsa_verify_with_message_384"],
+                              a=base & 0xFF, x=base >> 8,
+                              timeout=c["timeout"]))
+        suite.timed(f"{sec}/11-struct-page",
+                    f"verify_with_message, struct at ${base:04X} -> C=0",
+                    wrapper, 0, transport=transport,
+                    detail={"r": hex(rm), "s": hex(sm), "msg": msg.hex(),
+                            "qx": hex(qx), "qy": hex(qy)})
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
@@ -560,15 +695,20 @@ def main():
     labels = load_labels([
         "ecdsa_verify_256_tramp", "ecdsa_verify_384_tramp",
         "ecdsa_inputs_256", "ecdsa_inputs_384",
-        "ecdsa_result_256", "ecdsa_result_384"])
+        "ecdsa_result_256", "ecdsa_result_384",
+        "ecdsa_verify_256", "ecdsa_verify_384",
+        "ecdsa_verify_with_message_384", "sha384_msg_buf", "sha2_src",
+        "sha2_len"] + [x for cv in curves for x in COMB_LABELS[cv]])
 
     plan = {cv: [k for k in cases_for(cv, rng, opts["full"])
                  if opts["full"] or k.fast] for cv in curves}
     for cv in curves:
         print(f"  {cv}: {len(plan[cv])} constructed cases")
 
-    suite = Suite("ecdsa-adversarial", strict=opts["strict"],
-                  record=opts["record"], verbose=opts["verbose"])
+    suite = ReplaySuite("ecdsa-adversarial", opts["seed"],
+                        only=only_from_args(opts["extra"]),
+                        strict=opts["strict"], record=opts["record"],
+                        verbose=opts["verbose"])
     try:
         with Machine() as m:
             transport = m.transport
@@ -576,6 +716,10 @@ def main():
                 suite.note(f"\n--- {cv}: constructed cases ---")
                 for case in plan[cv]:
                     run_case(suite, transport, labels, cv, case)
+                suite.note(f"\n--- {cv}: comb slot / REU residue / struct "
+                           f"placement ---")
+                run_state_cases(suite, transport, labels, cv,
+                                random.Random(f"{opts['seed']}:{cv}"))
                 suite.note(f"\n--- {cv}: NIST CAVP SigVer (reason codes "
                            f"asserted) ---")
                 run_cavp(suite, transport, labels, cv, opts["full"])
