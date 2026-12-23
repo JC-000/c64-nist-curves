@@ -42,6 +42,13 @@
 # files, and SPEC §1/§3/§5/§8.1 + SHA-384 land new source modules
 # (`reu_config.s`, `lib_manifest.s`, `ecdsa384_msg.s`, and a `sha384.s` that
 # has since moved to the c64-sha2 library).
+# Older tags (v0.2.0 onwards) are built by the copy of this script AT that
+# tag, in a throwaway clone: the file list below matches this tree only.
+# Nothing is written to c64-nist-curves-<tag>.tar.gz or its sidecar until the
+# whole build has succeeded, so a failed run leaves earlier files alone.
+# A build from this list also fails if the tarball lacks a file that its
+# Makefile or API.md names, or a tools/ module that a shipped script imports.
+#
 # The MODULES list in the Makefile is the authoritative source — if
 # you add a new src/*.s file, add it both to MODULES (Makefile:19)
 # AND to the git-archive call below.
@@ -98,9 +105,40 @@ if ! git cat-file -e "${TAG}:${NOTES}" 2>/dev/null; then
 fi
 
 OUT="c64-nist-curves-${TAG}.tar.gz"
+PREFIX="c64-nist-curves-${TAG}/"
+
+# Same filesystem as $OUT, so the final mv is a rename.
+TMP="$(mktemp -d "$REPO_ROOT/.dist.XXXXXX")"
+trap 'rm -rf "$TMP"' EXIT
+
+# $1 is a finished tarball. Publish it and its sidecar, in the standard
+# `shasum -a 256 -c` format so a consumer can verify with
+# `shasum -a 256 -c <file>.sha256` rather than eyeballing.
+publish() {
+  SIZE=$(wc -c < "$1" | tr -d ' ')
+  SHA=$(shasum -a 256 "$1" | cut -d' ' -f1)
+  printf '%s  %s\n' "$SHA" "$OUT" > "$TMP/sidecar"
+  mv -f "$1" "$OUT"
+  mv -f "$TMP/sidecar" "${OUT}.sha256"
+  echo "Built ${OUT}"
+  echo "  Size:   ${SIZE} bytes"
+  echo "  SHA256: ${SHA}"
+  echo "  Sidecar: ${OUT}.sha256  (publish as a release asset; paste into the Release body)"
+}
+
+# A tag whose script differs from this one has a different file list: run its
+# own, so the bytes match what that release published.
+if git cat-file -e "${TAG}:tools/build_release.sh" 2>/dev/null &&
+   ! git show "${TAG}:tools/build_release.sh" | cmp -s - "$REPO_ROOT/tools/build_release.sh"; then
+  git clone --quiet --shared --no-checkout "$REPO_ROOT" "$TMP/repo"
+  git -C "$TMP/repo" checkout --quiet --detach "$TAG"
+  bash "$TMP/repo/tools/build_release.sh" "$TAG" >/dev/null
+  publish "$TMP/repo/$OUT"
+  exit 0
+fi
 
 git archive \
-  --prefix="c64-nist-curves-${TAG}/" \
+  --prefix="$PREFIX" \
   --format=tar \
   "$TAG" \
   src/c64.cfg src/exports.inc \
@@ -129,18 +167,40 @@ git archive \
   tools/check_release_notes.py tools/check_harness_routing.py \
   tools/check_release_state.py tools/check_inc_deps.py \
   tools/bench_reu_mult.py \
-  README.md API.md CHANGELOG.md CLAUDE.md VERSION \
+  tools/bench_u64_common.py tools/bench_ecdsa_u64.py \
+  tools/bench_p256_u64.py tools/bench_p384_u64.py tools/test_reu_mul_u64.py \
+  tools/test_ecdsa_verify.py tools/diag_verify384_turbo.py tools/vectors \
+  README.md API.md docs/precalc-tables.md CHANGELOG.md CLAUDE.md VERSION \
   "$NOTES" \
-  | gzip -n -9 > "$OUT"
+  | gzip -n -9 > "$TMP/$OUT"
 
-SIZE=$(wc -c < "$OUT" | tr -d ' ')
-SHA=$(shasum -a 256 "$OUT" | cut -d' ' -f1)
+# Completeness: everything the shipped Makefile and API.md name, and every
+# tools/ module a shipped script imports, must be in the tarball (if the tag
+# has it at all -- prose also names files of other repositories).
+mkdir "$TMP/x"
+tar -xzf "$TMP/$OUT" -C "$TMP/x"
+ROOT="$TMP/x/$PREFIX"
+REFS=$(cat "${ROOT}Makefile" "${ROOT}API.md" |
+  grep -oE '(tools|docs|cfg)/[A-Za-z0-9_./-]+\.(py|sh|md|json|cfg)' | sort -u)
+MODS=$(grep -rhE --include='*.py' '^[[:space:]]*(from|import) +[A-Za-z_]' "${ROOT}tools" |
+  awk '{print $2}' | tr -d ',' | sed 's/^tools\.//' | tr . / | sort -u)
+MISSING=""
+for f in $REFS; do
+  if git cat-file -e "${TAG}:$f" 2>/dev/null && [[ ! -e "$ROOT$f" ]]; then
+    MISSING="$MISSING $f"
+  fi
+done
+for m in $MODS; do
+  for f in "tools/$m.py" "tools/$m/__init__.py"; do
+    if git cat-file -e "${TAG}:$f" 2>/dev/null && [[ ! -e "$ROOT$f" ]]; then
+      MISSING="$MISSING $f"
+    fi
+  done
+done
+if [[ -n "$MISSING" ]]; then
+  echo "tarball for '${TAG}' would lack files it uses:${MISSING}" >&2
+  echo "add them to the git-archive list in tools/build_release.sh" >&2
+  exit 1
+fi
 
-# Sidecar, in the standard `shasum -a 256 -c` format so a consumer can
-# verify with `shasum -a 256 -c <file>.sha256` rather than eyeballing.
-shasum -a 256 "$OUT" > "${OUT}.sha256"
-
-echo "Built ${OUT}"
-echo "  Size:   ${SIZE} bytes"
-echo "  SHA256: ${SHA}"
-echo "  Sidecar: ${OUT}.sha256  (publish as a release asset; paste into the Release body)"
+publish "$TMP/$OUT"
