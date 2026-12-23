@@ -405,6 +405,43 @@ def reporting_legs(check, client_factory, prg_path):
               f"runs={mc.runs} line={_call_line(out, row2)!r}")
 
 
+def generation_legs(check, generations, prg_path):
+    """Each tool's REAL main() and run_sweep_for_speed() on each generation.
+
+    The bare run keeps the arguments the tool itself hands
+    reboot_and_prepare, so a boot speed the device lacks (init_mhz=64 on a
+    U64E) reaches set_turbo_mhz here, as it would mid-run after a reboot.
+    `generations` maps a device name to a factory for its fake client.
+    """
+    for tool, ((row, _label), _second) in _CASES.items():
+        for dev, make_client in generations.items():
+            client, machine = make_client(), FakeMachine()
+            rc, _out = drive(tool, machine, client, plan=[row],
+                             prg_path=prg_path)
+            set_speeds = [e[2]["CPU Speed"] for e in client.events
+                          if e[0] == "set" and "CPU Speed" in e[2]]
+            check(f"{tool}: {dev} bare run boots and sweeps only speeds the "
+                  f"device has",
+                  rc in (0, None) and bool(machine.runs) and bool(set_speeds)
+                  and all(s in client.cpu_presets for s in set_speeds),
+                  f"rc={rc!r} runs={len(machine.runs)} set={set_speeds}")
+
+        # The leg's own control: the same run with a U64E booted at 64 MHz.
+        m = importlib.import_module(tool)
+        real = m.reboot_and_prepare
+
+        def boot_at_64(*a, **kw):
+            return real(*a, **{**kw, "init_mhz": 64})
+
+        machine = FakeMachine()
+        rc, _out = drive(tool, machine, generations["U64E"](), plan=[row],
+                         prg_path=prg_path,
+                         extra={"reboot_and_prepare": boot_at_64})
+        check(f"{tool}: control -- a 64 MHz boot on a U64E is caught",
+              rc not in (0, None) and not machine.runs,
+              f"rc={rc!r} runs={len(machine.runs)}")
+
+
 def rescale_legs(check, client_factory, prg_path):
     """A healthy call shorter than one jiffy must still yield a figure."""
     for tool, row in (("bench_p256_u64", "fp_mod_inv"),
