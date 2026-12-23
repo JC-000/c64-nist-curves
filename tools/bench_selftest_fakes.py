@@ -136,7 +136,7 @@ class FakeMachine:
     def _get(self, addr, n):
         return int.from_bytes(self.mem[addr:addr + n], "little")
 
-    def _put(self, addr, value, n, garbage):
+    def _store(self, addr, value, n, garbage):
         data = (value % (1 << (8 * n))).to_bytes(n, "little")
         if garbage:
             data = bytes(b ^ 0x5A for b in data)
@@ -165,34 +165,34 @@ class FakeMachine:
             x, y = scalar_mul_oracle(k, "p384" if wide384 else "p256")
             p3 = lab["ec384_p3" if wide384 else "ec_p3"]
             for i, v in enumerate((x, y, 1)):
-                self._put(p3 + i * n, v, n, garbage)
+                self._store(p3 + i * n, v, n, garbage)
             return
         if "reduce" in name:
-            self._put(lab[f"{fam}_r0"],
+            self._store(lab[f"{fam}_r0"],
                       self._get(lab[f"{fam}_wide"], 2 * n) % p, n, garbage)
             return
         a = self._get(ptr("fp_src1"), n)
         op = name.replace("_384", "").replace("384", "")
         if op == "fp_mod_inv":
-            self._put(lab[f"{fam}_r0"], pow(a, -1, p), n, garbage)
+            self._store(lab[f"{fam}_r0"], pow(a, -1, p), n, garbage)
             # src/mod256.s, mod384.s: on return fp_src1 points at the GCD's
             # own buffer (holding 1), not at the caller's operand.
             buf = lab[f"{fam}_inv_u"]
-            self._put(buf, 1, n, False)
-            self._put(lab["fp_src1"], buf, 2, False)
+            self._store(buf, 1, n, False)
+            self._store(lab["fp_src1"], buf, 2, False)
             return
         b = self._get(ptr("fp_src2"), n) if "sqr" not in op else a
         if op in ("fp_add", "fp_sub"):
-            self._put(ptr("fp_dst"), a + b if op == "fp_add" else a - b, n,
+            self._store(ptr("fp_dst"), a + b if op == "fp_add" else a - b, n,
                       garbage)
         elif op in ("fp_mod_add", "fp_mod_sub"):
             v = a + b if op == "fp_mod_add" else a - b
-            self._put(ptr("fp_dst"), v % p, n, garbage)
+            self._store(ptr("fp_dst"), v % p, n, garbage)
         elif op in ("fp_mul", "fp_sqr"):
-            self._put(lab[f"{fam}_wide"], a * b, 2 * n, garbage)
+            self._store(lab[f"{fam}_wide"], a * b, 2 * n, garbage)
         elif op in ("fp_mod_mul", "fp_mod_sqr"):
-            self._put(lab[f"{fam}_wide"], a * b, 2 * n, garbage)
-            self._put(lab[f"{fam}_r0"], (a * b) % p, n, garbage)
+            self._store(lab[f"{fam}_wide"], a * b, 2 * n, garbage)
+            self._store(lab[f"{fam}_r0"], (a * b) % p, n, garbage)
         else:
             raise AssertionError(f"fake machine cannot execute {name}")
 

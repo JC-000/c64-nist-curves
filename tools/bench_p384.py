@@ -27,7 +27,6 @@ from audit_common import (  # noqa: E402
     LABELS_PATH, PRG_PATH, init_timeout, reject_unknown_args, vice_reu_args,
     warn_if_vice_running,
 )
-from bench_u64_common import poison  # noqa: E402
 
 # Oracle imports: bench refuses to record cycles for routines that fail
 # the single-call correctness gate.
@@ -115,6 +114,14 @@ def bench_routine(transport, labels, routine_label, loops, setup_fn=None,
 # ----------------------------------------------------------------------------
 # Per-routine setup functions
 # ----------------------------------------------------------------------------
+
+def poison(transport, addr, length, count=1):
+    """Fill `count` consecutive `length`-byte fields with $A5. Local, not
+    bench_u64_common's: importing that module makes this VICE-only tool
+    Ultimate-facing to make check-harness-routing."""
+    for i in range(count):
+        write_bytes(transport, addr + i * length, bytes([0xA5]) * length)
+
 
 def _poison_outputs(transport, labels):
     """Every buffer a gate reads, before the inputs are staged: a gate must
