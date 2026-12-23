@@ -289,7 +289,8 @@ def run_sweep_for_speed(client, transport, prg_data, labels, mhz, args):
               flush=True, end=" ")
         res = run_one_routine(
             transport, labels, main_loop,
-            name, loops, setup_fn, verify_fn, timeout)
+            name, loops, setup_fn, verify_fn, timeout,
+            rescale=True)
         speed_results[name] = res
         if res["ok"]:
             print(f"{res['jiffies']:>7d}j  {res['cycles']:>10d}c/call  "
@@ -305,7 +306,7 @@ def print_summary(all_results, speeds):
     print()
     print("=" * 100)
     print("  P-384 U64 Turbo Sweep Summary -- cycles/call (1-MHz-equivalent; "
-          "* retried, ~ jiffy floor)")
+          "* retried, ~ jiffy floor, ^ re-run)")
     print("=" * 100)
     names = [name for (name, *_r) in BENCH_PLAN]
     hdr = f"  {'Routine':<22}"

@@ -108,6 +108,14 @@ PALNTSC_FLAG_ADDR = 0x02A6
 # (+-1 jiffy) and is marked in every output.
 MIN_JIFFIES = 50
 
+# A sweep row that reads 0 jiffies (a call shorter than one jiffy) is run once
+# more with this many times the loops.  Only if the first run was over within
+# RESCALE_MAX_WALL seconds: a 0 from a long call means the clock did not
+# count, and repeating that call 64 times would only reach the timeout.
+RESCALE_FACTOR = 64
+RESCALE_MAX_WALL = 5.0
+MAX_LOOPS = 65535
+
 POISON_BYTE = 0xA5
 
 INIT_SENTINEL_ADDR = 0x02A7
@@ -129,6 +137,7 @@ def build_sweep_trampoline(
     main_loop_addr: int = 0x0835,
     bench_start_addr: int | None = None,
     bench_stop_addr: int | None = None,
+    reload: tuple = (),
 ) -> bytes:
     """Build the monolithic benchmark program starting at TRAMPOLINE_ADDR.
 
@@ -137,6 +146,9 @@ def build_sweep_trampoline(
     respectively). After the snapshot it restores main_loop via a
     single-byte write to $0836 (atomic), sets the done sentinel ($42
     at $0350), and JMPs back to main_loop.
+
+    `reload` is (address, byte) pairs stored before every call, for operand
+    pointers the routine does not preserve.
     """
     assert 1 <= loops <= 65535, f"loops {loops} out of 1..65535"
     assert bench_start_addr is not None and bench_stop_addr is not None
@@ -166,6 +178,9 @@ def build_sweep_trampoline(
     sta_abs(hi)
 
     loop_top = TRAMPOLINE_ADDR + len(code)
+    for addr, value in reload:
+        lda_imm(value)
+        sta_abs(addr)
     jsr(routine_addr)
     lda_abs(lo)
     emit(0xD0, 0x03)                 # BNE +3
@@ -355,7 +370,8 @@ def hijack_main_loop(transport, main_loop_addr, target):
 
 
 def _run_one_routine_once(transport, labels, main_loop_addr,
-                          routine_name, loops, setup_fn, verify_fn, timeout):
+                          routine_name, loops, setup_fn, verify_fn, timeout,
+                          restage=False):
     if getattr(transport, "routine_in_flight", False):
         # An earlier call never signalled done.  Installing a new trampoline
         # at $C000 under it would let the old call return into the new code
@@ -372,11 +388,20 @@ def _run_one_routine_once(transport, labels, main_loop_addr,
     if setup_fn is not None:
         setup_fn(transport, labels)
 
+    # fp_mod_inv[_384] returns with fp_src1 on its own work buffer, so a
+    # second call in the loop would invert the wrong value.
+    reload = []
+    if restage:
+        for name in ("fp_src1", "fp_src2", "fp_dst"):
+            zp = labels[name]
+            for i, value in enumerate(transport.read_memory(zp, 2)):
+                reload.append((zp + i, value))
+
     code = build_sweep_trampoline(
         routine_addr, loops, bench_ticks, vic_blank, vic_unblank,
         main_loop_addr=main_loop_addr,
         bench_start_addr=labels["bench_start"],
-        bench_stop_addr=labels["bench_stop"])
+        bench_stop_addr=labels["bench_stop"], reload=tuple(reload))
     transport.write_memory(TRAMPOLINE_ADDR, code)
     # Belt-and-braces: zero done sentinel twice with a brief settle, in
     # case the U64 REST API reorders or buffers writes around fast bursts.
@@ -468,20 +493,24 @@ def short_reason(res):
 
 
 def row_mark(res):
-    """Table suffix: '*' passed only after a retry, '~' at the jiffy floor."""
+    """Table suffix: '*' passed only after a retry, '~' at the jiffy floor,
+    '^' re-run with more loops after reading 0 jiffies."""
     if not res or not res.get("ok"):
         return ""
     return (("*" if res.get("failed_attempts") else "")
-            + ("~" if res.get("floor") else ""))
+            + ("~" if res.get("floor") else "")
+            + ("^" if res.get("rescaled_from") else ""))
 
 
 def line_tags(res):
-    """The same two marks, spelled out for the per-call result line."""
+    """The same marks, spelled out for the per-call result line."""
     out = ""
     if res.get("ok") and res.get("failed_attempts"):
         out += f"  RETRIED(after {', '.join(res['failed_attempts'])})"
     if res.get("ok") and res.get("floor"):
         out += f"  JIFFY-FLOOR(+-{100.0 / res['jiffies']:.0f}%)"
+    if res.get("ok") and res.get("rescaled_from"):
+        out += f"  RESCALED(loops {res['rescaled_from']}->{res['loops']})"
     return out
 
 
@@ -495,6 +524,7 @@ def report_status(all_results, speeds, names):
             for mhz in speeds for n in names]
     retried = [k for k, r in rows if "*" in row_mark(r)]
     floor = [k for k, r in rows if "~" in row_mark(r)]
+    rescaled = [k for k, r in rows if "^" in row_mark(r)]
     failed = [(k, r) for k, r in rows if r is None or not r.get("ok")]
 
     cpj = {mhz: sorted({r["cycles_per_jiffy"]
@@ -515,6 +545,10 @@ def report_status(all_results, speeds, names):
         print(f"  ~ {len(floor)} row(s) at the jiffy floor (< {MIN_JIFFIES} "
               f"jiffies; +-1 jiffy is over 2%): "
               + ", ".join(f"{n}@{m}" for m, n in floor))
+    if rescaled:
+        print(f"  ^ {len(rescaled)} row(s) read 0 jiffies and were re-run "
+              f"with more loops: "
+              + ", ".join(f"{n}@{m}" for m, n in rescaled))
     if failed:
         print(f"  FAILED: {len(failed)} row(s) without a verified figure: "
               + ", ".join(f"{n}@{m}={short_reason(r)}"
@@ -695,15 +729,30 @@ def acquire_device_lock_or_exit(host, *,
 
 def run_one_routine(transport, labels, main_loop_addr,
                     routine_name, loops, setup_fn, verify_fn, timeout,
-                    retries: int = 2):
+                    retries: int = 2, rescale: bool = False):
     """Run a routine with up to `retries` retries on UNVERIFIED / EXC.
 
     Every failed attempt is printed and kept in res["failed_attempts"]: an
     intermittent wrong result must not look like a first-time pass.  No
     retry after a 0-jiffy reading (retrying until a tick lands biases the
     figure upward) or while a call is still in flight (TIMEOUT).
+
+    rescale=True: a 0-jiffy reading is instead re-run once at RESCALE_FACTOR
+    times the loops (not an attempt; res["rescaled_from"] records it), and
+    any retry after that keeps the larger count.
     """
     failed = []
+    rescaled_from = None
+
+    def once():
+        try:
+            return _run_one_routine_once(
+                transport, labels, main_loop_addr,
+                routine_name, loops, setup_fn, verify_fn, timeout,
+                restage=rescaled_from is not None)
+        except Exception as e:
+            return _failed(f"EXC:{type(e).__name__}")
+
     for attempt in range(retries + 1):
         if attempt > 0:
             try:
@@ -711,12 +760,15 @@ def run_one_routine(transport, labels, main_loop_addr,
             except Exception:
                 pass
             time.sleep(0.3)
-        try:
-            res = _run_one_routine_once(
-                transport, labels, main_loop_addr,
-                routine_name, loops, setup_fn, verify_fn, timeout)
-        except Exception as e:
-            res = _failed(f"EXC:{type(e).__name__}")
+        res = once()
+        if (rescale and rescaled_from is None
+                and res["reason"] == "SKIP(0 jiffies)"
+                and res["wall"] < RESCALE_MAX_WALL and loops < MAX_LOOPS):
+            rescaled_from = loops
+            loops = min(MAX_LOOPS, loops * RESCALE_FACTOR)
+            print(f"[0 jiffies; re-run at loops={loops}]", end=" ",
+                  flush=True)
+            res = once()
         if (res["ok"] or res["reason"] == "SKIP(0 jiffies)"
                 or getattr(transport, "routine_in_flight", False)):
             break
@@ -725,6 +777,8 @@ def run_one_routine(transport, labels, main_loop_addr,
                   flush=True)
             failed.append(res["reason"])
     res["failed_attempts"] = failed
+    res["rescaled_from"] = rescaled_from
+    res["loops"] = loops
     res["floor"] = res["ok"] and res["jiffies"] < MIN_JIFFIES
     return res
 
@@ -1100,6 +1154,7 @@ def self_test() -> int:
                 return _FakeClient(_FAKE_C64U_PRESETS)
 
             fakes.reporting_legs(check, client, prg_path)
+            fakes.rescale_legs(check, client, prg_path)
             fakes.gate_legs(check, client, prg_path)
             fakes.arm_legs(check, client, prg_path)
             fakes.debug_stream_legs(check, client, prg_path)

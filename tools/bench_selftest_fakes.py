@@ -11,6 +11,9 @@ count and done sentinel.  Each routine can be scripted to misbehave:
     "wrong"    write garbage into the output
     "noop"     write no output at all
     "timeout"  never set the done sentinel (the routine stays in flight)
+
+A `jiffies` entry may be a callable of the trampoline's loop count, and
+`slow` delays a routine's done sentinel by that many (fake) seconds.
 """
 from __future__ import annotations
 
@@ -20,6 +23,7 @@ import io
 import os
 import subprocess
 import sys
+import time
 
 TRAMPOLINE = 0xC000
 MAIN_LOOP = 0x0835
@@ -51,8 +55,12 @@ class FakeLabels:
 
 
 class FakeMachine:
-    def __init__(self, script=None, jiffies=None, pal=0, boots=True):
+    def __init__(self, script=None, jiffies=None, pal=0, boots=True,
+                 slow=None):
         self.labels = FakeLabels()
+        self.slow = dict(slow or {})
+        self.done_at = 0.0
+        self.loops = []           # loop count of each run
         self.script = {k: list(v) for k, v in (script or {}).items()}
         self.jiffies = dict(jiffies or {})
         self.pal = pal
@@ -80,6 +88,8 @@ class FakeMachine:
             self._execute()
 
     def read_memory(self, addr, length):
+        if addr == DONE and time.monotonic() < self.done_at:
+            return bytes(length)
         return bytes(self.mem[addr:addr + length])
 
     def resume(self):
@@ -90,9 +100,18 @@ class FakeMachine:
 
     # -- "CPU" ------------------------------------------------------------
     def _execute(self):
-        code = self.mem[TRAMPOLINE:TRAMPOLINE + 24]
-        name = self.labels.name_at(code[17] | (code[18] << 8))
+        code = self.mem[TRAMPOLINE:TRAMPOLINE + 96]
+        loops = code[7] | (code[12] << 8)
+        # From the loop top (offset 16): LDA # / STA abs pairs, then the JSR.
+        reload, pc = [], 16
+        while code[pc] == 0xA9:
+            assert code[pc + 2] == 0x8D, "unmodelled loop-body opcode"
+            reload.append((code[pc + 3] | (code[pc + 4] << 8), code[pc + 1]))
+            pc += 5
+        assert code[pc] == 0x20, "loop body has no JSR"
+        name = self.labels.name_at(code[pc + 1] | (code[pc + 2] << 8))
         self.runs.append(name)
+        self.loops.append(loops)
         if name == self.interrupt_on:
             raise KeyboardInterrupt
         queue = self.script.get(name) or self.script.get("*")
@@ -101,10 +120,17 @@ class FakeMachine:
             self.running = True
             return
         j = self.jiffies.get(name, self.jiffies.get("*", 500))
+        if callable(j):
+            j = j(loops)
         ticks = self.labels["bench_ticks"]
         self.mem[ticks:ticks + 3] = j.to_bytes(3, "big")
         if outcome != "noop":
-            self._result(name, garbage=(outcome == "wrong"))
+            # Twice is enough to show a second call reading clobbered state.
+            for _ in range(min(loops, 2)):
+                for addr, value in reload:
+                    self.mem[addr] = value
+                self._result(name, garbage=(outcome == "wrong"))
+        self.done_at = time.monotonic() + self.slow.get(name, 0.0)
         self.mem[DONE] = 0x42
 
     def _get(self, addr, n):
@@ -147,6 +173,14 @@ class FakeMachine:
             return
         a = self._get(ptr("fp_src1"), n)
         op = name.replace("_384", "").replace("384", "")
+        if op == "fp_mod_inv":
+            self._put(lab[f"{fam}_r0"], pow(a, -1, p), n, garbage)
+            # src/mod256.s, mod384.s: on return fp_src1 points at the GCD's
+            # own buffer (holding 1), not at the caller's operand.
+            buf = lab[f"{fam}_inv_u"]
+            self._put(buf, 1, n, False)
+            self._put(lab["fp_src1"], buf, 2, False)
+            return
         b = self._get(ptr("fp_src2"), n) if "sqr" not in op else a
         if op in ("fp_add", "fp_sub"):
             self._put(ptr("fp_dst"), a + b if op == "fp_add" else a - b, n,
@@ -315,9 +349,12 @@ def reporting_legs(check, client_factory, prg_path):
             check(f"{tool}: {what} shows {short} in the summary",
                   bool(rows) and short in rows[0], f"rows={rows}")
 
+        # A clock that never ticks: the sweeps re-run once with more loops
+        # (rescale_legs), ECDSA rows not at all.
+        want_runs = 1 if tool == "bench_ecdsa_u64" else 2
         rc, out, mc = go(jiffies={label: 0})
         check(f"{tool}: a 0-jiffy row is not retried until a tick lands",
-              mc.runs.count(label) == 1, f"runs={mc.runs}")
+              mc.runs.count(label) == want_runs, f"runs={mc.runs}")
 
         # interrupted sweep
         machine = FakeMachine()
@@ -366,6 +403,50 @@ def reporting_legs(check, client_factory, prg_path):
               mc.runs == [label, label, label2]
               and "NOT_RUN" in _call_line(out, row2),
               f"runs={mc.runs} line={_call_line(out, row2)!r}")
+
+
+def rescale_legs(check, client_factory, prg_path):
+    """A healthy call shorter than one jiffy must still yield a figure."""
+    for tool, row in (("bench_p256_u64", "fp_mod_inv"),
+                      ("bench_p384_u64", "fp_mod_inv_384")):
+        def go(**kw):
+            machine = FakeMachine(**kw)
+            rc, out = drive(tool, machine, client_factory(), plan=[row],
+                            argv=["--speeds", "16"], prg_path=prg_path)
+            return rc, out, machine
+
+        def quarter(loops):          # a call of a quarter jiffy
+            return loops // 4
+
+        rc, out, mc = go(jiffies={row: quarter})
+        line, rows = _call_line(out, row), _table_rows(out, row)
+        check(f"{tool}: sub-jiffy {row} exits 0", rc in (0, None),
+              f"rc={rc!r} line={line!r}")
+        check(f"{tool}: sub-jiffy {row} is re-run once at loops=64",
+              mc.loops == [1, 64], f"loops={mc.loops}")
+        check(f"{tool}: its result line is flagged RESCALED and at the floor",
+              "RESCALED" in line and "JIFFY-FLOOR" in line, f"line={line!r}")
+        want = str(16 * 17045 // 64)
+        check(f"{tool}: the figure is per call ({want}) and marked '^'",
+              bool(rows) and f"{want}~^" in rows[0].split()
+              and "^" in rows[-1], f"rows={rows}")
+        check(f"{tool}: summary counts the rescaled row",
+              "1 row(s) read 0 jiffies" in out)
+
+        rc, out, mc = go(jiffies={row: quarter}, script={row: ["ok", "wrong"]})
+        line = _call_line(out, row)
+        check(f"{tool}: a retry of the re-run keeps the larger loop count",
+              rc in (0, None) and mc.loops == [1, 64, 64]
+              and "RETRIED" in line and "RESCALED" in line,
+              f"rc={rc!r} loops={mc.loops} line={line!r}")
+
+        # 0 jiffies from a call that took 20 s (inside its timeout) is a
+        # clock that did not count; 64x that call would only time out.
+        rc, out, mc = go(jiffies={row: 0}, slow={row: 20.0})
+        line = _call_line(out, row)
+        check(f"{tool}: a slow 0-jiffy call is SKIP, not re-run",
+              rc == 1 and mc.loops == [1] and "SKIP(0 jiffies)" in line,
+              f"rc={rc!r} loops={mc.loops} line={line!r}")
 
 
 def gate_legs(check, client_factory, prg_path):
