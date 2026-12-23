@@ -66,6 +66,13 @@ Legs
                  the pre-tag state (VERSION bumped, its tag not yet cut) the
                  previous tag's baseline is the correct one, and the leg says
                  which tag it reflects.
+6. superseded -- VERSION must not be older than the newest release tag
+                 reachable from HEAD (a tag cut without the bump, or a merge
+                 that reverted VERSION and the equates together).
+
+The tag namespace read is THIS tree's own: when git's toplevel is not the
+directory this file's tools/ sits in (a tarball unpacked inside a consumer's
+repository), the tag legs are skipped rather than judged by the outer tags.
 
 Leg 4 is a **fast pre-check, not the source of truth.**  ``make
 check-archives`` pins the same three equates from the *built objects* (via
@@ -178,6 +185,20 @@ def baseline_verdict(newest: str | None, base_tag: str | None,
     return True, f"baseline reflects {base_tag}, the newest release tag"
 
 
+def version_verdict(version: str, newest: str | None) -> str | None:
+    """Leg 6's decision: a finding, or None. Numeric comparison, like leg 5."""
+    if newest is None:
+        return None
+    have = tuple(map(int, RE_VERSION.match(version).groups()))
+    want = tuple(map(int, RE_RELEASE_TAG.match(newest).groups()))
+    if have < want:
+        return (f"[superseded] VERSION says {version}, but {newest} is already "
+                f"released and reachable from HEAD -- the tree declares a "
+                f"superseded version (a tag cut without the bump, or a merge "
+                f"that reverted VERSION and the equates)")
+    return None
+
+
 # --------------------------------------------------------------------------
 # Parsers (exercised by leg 0 before they are trusted by legs 2-4)
 # --------------------------------------------------------------------------
@@ -223,8 +244,22 @@ class NoGitRepo(Exception):
     """
 
 
+def _require_own_repo() -> None:
+    """git walks UP from REPO: inside a consumer's repository an unpacked
+    tarball would be judged by the consumer's tags."""
+    out = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--show-toplevel"],
+                         capture_output=True, text=True)
+    if out.returncode != 0:
+        raise NoGitRepo(out.stderr.strip() or "git rev-parse failed")
+    top = Path(out.stdout.strip())
+    if top.resolve() != REPO.resolve():
+        raise NoGitRepo(f"the enclosing git repository is {top}, not this tree "
+                        f"({REPO}); its tags are not this library's releases")
+
+
 def _git_tags(pattern: str | None = None, merged: bool | str = False,
               points_at: str | None = None) -> list[str]:
+    _require_own_repo()
     cmd = ["git", "-C", str(REPO), "tag", "--list"]
     if merged:
         cmd += ["--merged", "HEAD" if merged is True else merged]
@@ -474,6 +509,15 @@ def _self_test() -> list[str]:
     check("baseline_verdict(numeric compare v0.9.0 vs v0.10.0)",
           baseline_verdict("v0.10.0", "v0.9.0", "0.10.0", True)[0], False)
 
+    # Leg 6's decision, both sides and the numeric-order trap.
+    check("version_verdict(older than newest)",
+          version_verdict("0.16.0", "v0.17.0") is not None, True)
+    check("version_verdict(numeric compare 0.9.0 vs v0.10.0)",
+          version_verdict("0.9.0", "v0.10.0") is not None, True)
+    check("version_verdict(equal)", version_verdict("0.17.0", "v0.17.0"), None)
+    check("version_verdict(bumped, untagged)",
+          version_verdict("0.18.0", "v0.17.0"), None)
+
     # The tag probe, round-tripped against a tag that really exists and one
     # that cannot. Without this, leg 3's "tag absent" branch could be the
     # verdict of a probe that answers False to everything.
@@ -649,6 +693,16 @@ def main() -> int:
                 f"is the same mismatch seen a build earlier."
             )
 
+    # --- Leg 6: VERSION is not behind the newest release -------------------
+    if git_ok:
+        try:
+            finding = version_verdict(version, newest_release_tag(merged_tags()))
+        except NoGitRepo as exc:
+            git_ok, finding = False, None
+            print(f"  superseded     : SKIPPED -- {exc}")
+        if finding:
+            failures.append(finding)
+
     # --- Leg 5: ABI baseline reflects the newest release tag ---------------
     # Fails closed: a missing or unparseable baseline, or one that does not
     # record both its tag and that tag's commit, is a finding, never a skip.
@@ -685,7 +739,12 @@ def main() -> int:
     if base is not None and not git_ok:
         print("  abi baseline   : tag comparison SKIPPED (no git)")
     elif base is not None:
-        newest, own = baseline_comparand()
+        try:
+            newest, own = baseline_comparand()
+        except NoGitRepo as exc:      # e.g. a repository with no commit yet
+            git_ok, newest, own = False, None, None
+            print(f"  abi baseline   : tag comparison SKIPPED -- {exc}")
+    if base is not None and git_ok:
         ok, msg = baseline_verdict(newest, base_tag, version, tagged)
         if ok and own:
             msg = (f"HEAD is release {own}; baseline reflects {base_tag}, the "
@@ -718,9 +777,9 @@ def main() -> int:
     if not git_ok:
         print(f"\nPASS (partial) — legs 0 (parser controls), 1, 2 and 4 and the "
               f"baseline-file checks ran and passed.\nSKIPPED, not passed: leg "
-              f"3 (in-flight), leg 5's tag comparison and the tag-probe "
-              f"controls -- this tree is not a git repository (an extracted "
-              f"release tarball, most likely), so the tag namespace they "
+              f"3 (in-flight), leg 6 (superseded version), leg 5's tag comparison and the tag-probe "
+              f"controls -- this tree is not its own git repository (an "
+              f"extracted release tarball, most likely), so the tag namespace they "
               f"examine does not exist here.")
     elif tagged:
         print(f"\nPASS — {version} is tagged; `[Unreleased]` is free to accumulate.")
