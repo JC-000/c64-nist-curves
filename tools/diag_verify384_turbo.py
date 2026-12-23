@@ -24,7 +24,10 @@ unsupported speed, failed init, --no-reboot precondition).
 
 --debug-stream records only the CPU writes to $BFFF and $02A8.  The stream
 is capped at about 1 M entries/s, so above 1 MHz it is a 1-in-N sample and a
-count of 0 proves nothing.
+count of 0 proves nothing; neither does one from a capture that lost packets.
+
+--no-reboot needs the previous run to have finished ($02A8 == $42); after a
+timeout, reboot.
 """
 from __future__ import annotations
 
@@ -45,7 +48,7 @@ from bench_u64_common import (  # noqa: E402
     Labels,
     reboot_and_prepare, park_main_loop, hijack_main_loop,
     build_sweep_trampoline, TRAMPOLINE_ADDR, DONE_SENTINEL_ADDR,
-    INIT_SENTINEL_ADDR, INIT_SENTINEL_VAL, install_shim,
+    DONE_SENTINEL_VAL, INIT_SENTINEL_ADDR, INIT_SENTINEL_VAL, install_shim,
     acquire_device_lock_or_exit, resolve_sweep_speeds,
     set_ptr, write_le, read_le,
     poll_done_sentinel,
@@ -118,7 +121,12 @@ def require_host():
 
 def check_skip_reboot_preconditions(transport, labels):
     """None if the running program can be hijacked without a reboot, else
-    why not.  Reads only."""
+    why not.  Reads only.
+
+    main_loop is re-parked even after a timeout, so it does not show that the
+    CPU is there.  The done sentinel does: every run zeroes it before the
+    hijack and the trampoline sets it last.  A boot with no completed run is
+    refused too."""
     got = transport.read_memory(INIT_SENTINEL_ADDR, 1)[0]
     if got != INIT_SENTINEL_VAL:
         return (f"init sentinel ${INIT_SENTINEL_ADDR:04x} is ${got:02x}, not "
@@ -129,14 +137,24 @@ def check_skip_reboot_preconditions(transport, labels):
     if code != want:
         return (f"main_loop ${main_loop:04x} holds {code.hex()}, not "
                 f"{want.hex()} (JMP main_loop): this build is not parked there")
+    done = transport.read_memory(DONE_SENTINEL_ADDR, 1)[0]
+    if done != DONE_SENTINEL_VAL:
+        return (f"done sentinel ${DONE_SENTINEL_ADDR:04x} is ${done:02x}, not "
+                f"${DONE_SENTINEL_VAL:02x}: no run is known to have finished, "
+                f"so the CPU may still be in one; rerun with a reboot")
     return None
 
 
-def marker_filter(raw):
-    """Debug-stream word filter: CPU (bit 31) writes (bit 24 clear) to the
-    marker byte or the done sentinel."""
-    return (bool(raw & 0x80000000) and not raw & 0x01000000
-            and (raw & 0xFFFF) in (0xBFFF, DONE_SENTINEL_ADDR))
+# Every debug-stream word that is a CPU (bit 31) write (bit 24 clear) to the
+# marker byte or the done sentinel, with any data byte and control bits.
+_MARKER_WORDS = frozenset(
+    0x80000000 | ctl << 25 | data << 16 | addr
+    for ctl in range(64) for data in range(256)
+    for addr in (0xBFFF, DONE_SENTINEL_ADDR))
+# DebugCapture calls its filter once per word, about 1 M times a second, in the
+# receive thread, so this is a C-level lookup and not a Python function.  The
+# receive loop is still per-word Python: check packets_dropped.
+marker_filter = _MARKER_WORDS.__contains__
 
 
 def result_exit_code(res):
@@ -259,6 +277,12 @@ def summarize_debug_trace(result, log=print, mhz=None):
         log(f"  [debug-stream] NOTE: at {mhz} MHz the stream carries about 1 "
             f"cycle in {mhz}; a marker count of 0 is not evidence that the "
             f"write did not happen")
+    resyncs = getattr(result, "sequence_resyncs", 0)
+    if result.packets_dropped or resyncs or not result.packets_received:
+        log(f"  [debug-stream] NOTE: the capture is incomplete "
+            f"(received={result.packets_received} "
+            f"dropped={result.packets_dropped} resyncs={resyncs}); a marker "
+            f"count of 0 is not evidence that the write did not happen")
     log(f"  [debug-stream] kept_entries={result.total_cycles} "
         f"packets={result.packets_received} "
         f"dropped={result.packets_dropped} "
@@ -309,7 +333,8 @@ def main():
                     help="Capture U64E debug stream during the call.")
     ap.add_argument("--target-mhz", type=int, default=48)
     ap.add_argument("--no-reboot", action="store_true",
-                    help="Skip reboot (assume PRG already initialized)")
+                    help="Skip reboot (PRG initialized and the previous "
+                         "run finished)")
     args = ap.parse_args()
 
     host = require_host()

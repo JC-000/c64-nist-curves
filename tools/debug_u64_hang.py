@@ -8,6 +8,9 @@ Exit status: 0 the routine finished within the capture window; 1 it did not
 (hung, or still running: raise --capture-seconds) or nothing was captured;
 2 the run could not start.
 
+--skip-reboot needs the previous run to have finished ($02A8 == $42); after a
+NOT DONE run, reboot.
+
 The histogram is of bus addresses on CPU cycles.  The stream has no opcode
 fetch marker, so operand reads and writes are counted with fetches, and above
 1 MHz it is a 1-in-N sample.
@@ -117,7 +120,8 @@ def main():
     ap.add_argument("--mhz", type=int, default=8)
     ap.add_argument("--init-timeout", type=float, default=360.0)
     ap.add_argument("--skip-reboot", action="store_true",
-                    help="Skip reboot (assume PRG already initialized)")
+                    help="Skip reboot (PRG initialized and the previous "
+                         "run finished)")
     args = ap.parse_args()
 
     host = require_host()
