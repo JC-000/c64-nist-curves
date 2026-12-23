@@ -415,6 +415,11 @@ make check-bench-tools               # drives the real main() of bench_p256/p384
                                      #   clients; fails if a device-foreign speed can reach a reboot
                                      #   or upload (no VICE, no device; opt-in; pass
                                      #   PYTHON=<harness venv python> if python3 lacks the harness)
+make check-reu-probe                 # test_reu_mul_u64.py --self-test against a freshly built PRG
+                                     #   (no device, no VICE; needs PYTHON=<harness venv python>)
+make check-negative                  # tools/negative/: fixtures that must fail, with asserted outcomes;
+                                     #   includes two full check-archives runs that must go red (slow;
+                                     #   NEGATIVE_GOALS=check for the fixtures alone). No VICE; opt-in
 make check-inc-deps                  # every object reassembles when an .include'd header or the Makefile changes; clean/dry-run side effects; knob invalidation down every flag route (issues #178/#180; no VICE, temp copy, opt-in)
                                      #   tests the make named by $(MAKE) only: run it under both make 3.81 and gmake 4.x
 make nocomb-prg                      # ECDSA_NO_COMB variant test PRG (issue #61); test with:

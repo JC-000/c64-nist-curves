@@ -2873,7 +2873,7 @@ def _trampoline_checks(check):
 # Self-test (no device)                                                        #
 # --------------------------------------------------------------------------- #
 
-def self_test() -> int:
+def self_test(require_prg: bool = False) -> int:
     fails = []
 
     def check(name, cond, detail=""):
@@ -3668,6 +3668,9 @@ def self_test() -> int:
         except Exception as e:
             check("trampoline against real labels", False,
                   f"{type(e).__name__}: {e}")
+    elif require_prg:
+        check("PRG-backed checks", False,
+              "build/nist-curves.prg or build/labels.txt absent (--require-prg)")
     else:
         print("  SKIP  PRG-backed checks (build/nist-curves.prg absent; "
               "run `make` first)")
@@ -4203,6 +4206,9 @@ def parse_args(argv):
                         "digits, . _ + ( ) ~ -")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--self-test", action="store_true")
+    p.add_argument("--require-prg", action="store_true",
+                   help="--self-test only: fail instead of skipping the "
+                        "PRG-backed checks when build/ has no PRG")
     p.add_argument("--verify-builds", action="store_true")
     p.add_argument("--iters", default="1,2,3,4,6,8",
                    help="--verify-builds only: knob values to build")
@@ -4466,7 +4472,7 @@ def main(argv=None):
     set_orig_iter(8)        # until the image under test says otherwise
 
     if opts.self_test:
-        return self_test()
+        return self_test(opts.require_prg)
     if opts.verify_builds:
         return verify_builds(opts.iters)
 

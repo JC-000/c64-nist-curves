@@ -959,8 +959,8 @@ check-harness-routing:
 	python3 tools/check_harness_routing.py
 
 # Offline self-test of the Ultimate bench tools' speed handling: drives the
-# real main() of bench_p256/p384/ecdsa_u64 and test_reu_mul_u64 against
-# fake C64U / U64E / flaky-probe clients and fails if a generation-foreign
+# real main() of bench_p256/p384/ecdsa_u64, test_reu_mul_u64 and the two diag
+# tools against fake C64U / U64E / flaky-probe clients and fails if a generation-foreign
 # speed reaches a reboot or upload. No device, no VICE; needs the harness
 # importable by $(PYTHON) -- pass PYTHON=<harness venv python> when the
 # default python3 lacks it. Opt-in, like the other check-* targets.
@@ -968,6 +968,26 @@ PYTHON ?= python3
 .PHONY: check-bench-tools
 check-bench-tools:
 	$(PYTHON) tools/bench_u64_common.py --self-test
+
+# The REU DMA probe's offline self-test (tools/test_reu_mul_u64.py): no
+# device, no VICE; needs the harness importable by $(PYTHON). It builds $(PRG)
+# first because several rows read build/nist-curves.prg and labels.txt, and
+# --require-prg makes their absence a failure instead of a SKIP (the tool reads
+# build/, whatever BUILD_DIR says). Opt-in.
+.PHONY: check-reu-probe
+check-reu-probe: $(PRG)
+	$(PYTHON) tools/test_reu_mul_u64.py --self-test --require-prg
+
+# The checked-in negative fixtures, with asserted outcomes (tools/negative/).
+# `check` is the fixture legs; `check-od65` is two full check-archives runs that
+# must each go red (slow). NEGATIVE_GOALS=check runs only the fast half. The
+# fixtures are written against the default knobs, so command-line knobs are not
+# forwarded (MAKEFLAGS cleared). CHECK_MAKE, not $(MAKE): see check-archives.
+# Opt-in.
+NEGATIVE_GOALS ?= check check-od65
+.PHONY: check-negative
+check-negative:
+	MAKEFLAGS= MFLAGS= $(CHECK_MAKE) -C tools/negative PYTHON='$(PYTHON)' $(NEGATIVE_GOALS)
 
 # Issue #147: the release notes ship inside the tarball, so any hash they
 # claim about it is self-referential. Kept out by check-release-notes; the
