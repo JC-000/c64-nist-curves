@@ -1024,11 +1024,14 @@ check-release-notes:
 # Leg 5 also fails while tools/abi_baseline.json (check-archives' ABI pin) was
 # generated from an older tag than the newest release: after tagging vX.Y.Z,
 # run `python3 tools/gen_abi_baseline.py vX.Y.Z` and commit the result.
+# The second line runs `make dist`'s file list and completeness check against
+# HEAD, so a file the tarball would lack is found before the tag is cut.
 # Static: no VICE, no device, no network, no build prerequisite. Opt-in like
 # check-docs / check-harness-routing; deliberately NOT wired into `all`.
 .PHONY: check-release-state
 check-release-state:
 	python3 tools/check_release_state.py
+	bash tools/build_release.sh --check
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)

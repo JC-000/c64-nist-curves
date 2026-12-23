@@ -4,6 +4,10 @@
 # Usage:
 #   tools/build_release.sh <tag>
 #   e.g. tools/build_release.sh v0.2.0
+#   tools/build_release.sh --check
+#       Run this file list and its completeness check against HEAD and publish
+#       nothing, so a missing file is found before the tag is cut
+#       (`make check-release-state` runs it). SKIPs outside the git tree.
 #
 # Output: c64-nist-curves-<tag>.tar.gz in the repo root, plus the byte
 # size and SHA256 printed to stdout. The script is location-aware and
@@ -48,7 +52,8 @@
 # whole build has succeeded, so a failed run leaves earlier files alone.
 # A build from this list also fails if the tarball lacks any file the tag
 # tracks under src/ or cfg/, a root doc or VERSION, a tools/docs/cfg file that
-# its Makefile or API.md names, or a tools/ module a shipped script imports.
+# its Makefile or API.md names, any file under a tools/ directory they name, or
+# a tools/ module a shipped script imports or names in a string literal.
 #
 # The MODULES list in the Makefile is the authoritative source — if
 # you add a new src/*.s file, add it both to MODULES (Makefile:19)
@@ -90,8 +95,20 @@ cd "$REPO_ROOT"
 
 TAG="${1:-}"
 if [[ -z "$TAG" ]]; then
-  echo "usage: $0 <tag>" >&2
+  echo "usage: $0 <tag> | --check" >&2
   exit 1
+fi
+
+CHECK_ONLY=""
+if [[ "$TAG" == "--check" ]]; then
+  # In an extracted tarball there is no tag to build from (and any enclosing
+  # repository is somebody else's).
+  if [[ "$(git rev-parse --show-toplevel 2>/dev/null)" != "$(pwd -P)" ]]; then
+    echo "SKIP: tarball completeness needs the git tree"
+    exit 0
+  fi
+  CHECK_ONLY=1
+  TAG=HEAD
 fi
 
 if ! git rev-parse "$TAG" >/dev/null 2>&1; then
@@ -100,6 +117,9 @@ if ! git rev-parse "$TAG" >/dev/null 2>&1; then
 fi
 
 NOTES="docs/RELEASE_NOTES_${TAG}.md"
+if [[ -n "$CHECK_ONLY" ]]; then
+  NOTES="docs/RELEASE_NOTES_v$(git show HEAD:VERSION | tr -d '[:space:]').md"
+fi
 if ! git cat-file -e "${TAG}:${NOTES}" 2>/dev/null; then
   echo "release notes '${NOTES}' not present at tag '${TAG}'" >&2
   exit 1
@@ -129,7 +149,8 @@ publish() {
 
 # A tag whose script differs from this one has a different file list: run its
 # own, so the bytes match what that release published.
-if git cat-file -e "${TAG}:tools/build_release.sh" 2>/dev/null &&
+if [[ -z "$CHECK_ONLY" ]] &&
+   git cat-file -e "${TAG}:tools/build_release.sh" 2>/dev/null &&
    ! git show "${TAG}:tools/build_release.sh" | cmp -s - "$REPO_ROOT/tools/build_release.sh"; then
   git clone --quiet --shared --no-checkout "$REPO_ROOT" "$TMP/repo"
   git -C "$TMP/repo" checkout --quiet --detach "$TAG"
@@ -171,6 +192,8 @@ git archive \
   tools/bench_u64_common.py tools/bench_ecdsa_u64.py \
   tools/bench_p256_u64.py tools/bench_p384_u64.py tools/test_reu_mul_u64.py \
   tools/test_ecdsa_verify.py tools/diag_verify384_turbo.py tools/vectors \
+  tools/audit_common.py tools/bench_selftest_fakes.py tools/check_knobs.py \
+  tools/negative tools/debug_u64_hang.py \
   README.md API.md docs/precalc-tables.md CHANGELOG.md CLAUDE.md VERSION \
   "$NOTES" \
   | gzip -n -9 > "$TMP/$OUT"
@@ -201,6 +224,19 @@ for f in $REFS; do
     MISSING="$MISSING $f"
   fi
 done
+# `make -C tools/negative` names a directory, not its files.
+for d in $(cat "${ROOT}Makefile" "${ROOT}API.md" |
+    grep -oE 'tools/[A-Za-z0-9_]+' | sort -u); do
+  for f in $(git ls-tree -r --name-only "$TAG" -- "$d/"); do
+    if [[ ! -e "$ROOT$f" ]]; then
+      MISSING="$MISSING $f"
+    fi
+  done
+done
+# importlib.import_module takes its module name from a variable, so a quoted
+# tool name counts as a use too.
+MODS="$MODS $(grep -rhoE --include='*.py' "[\"'][a-z][a-z0-9_]*[\"']" "${ROOT}tools" |
+  tr -d "\"'" | sort -u)"
 for m in $MODS; do
   for f in "tools/$m.py" "tools/$m/__init__.py"; do
     if git cat-file -e "${TAG}:$f" 2>/dev/null && [[ ! -e "$ROOT$f" ]]; then
@@ -212,6 +248,11 @@ if [[ -n "$MISSING" ]]; then
   echo "tarball for '${TAG}' would lack files it uses:${MISSING}" >&2
   echo "add them to the git-archive list in tools/build_release.sh" >&2
   exit 1
+fi
+
+if [[ -n "$CHECK_ONLY" ]]; then
+  echo "tarball file list is complete for HEAD"
+  exit 0
 fi
 
 publish "$TMP/$OUT"

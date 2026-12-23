@@ -411,7 +411,8 @@ make check-docs                      # assemble the copy-pasteable snippets in A
                                      #   (no VICE; opt-in, never a prerequisite of `all`)
 make check-release-state             # VERSION / CHANGELOG / release notes / equates agree with the
                                      #   tag namespace, and tools/abi_baseline.json reflects the newest
-                                     #   release tag (run after tagging; no VICE, no build)
+                                     #   release tag (run after tagging; no VICE, no build). Also
+                                     #   fails if `make dist` would leave a used file out at HEAD
 make check-harness-routing           # every device write in tools/ routes through the harness's
                                      #   managed layer (`transport.write_memory`) and never below it —
                                      #   see "Device traffic: the harness is the only route" below

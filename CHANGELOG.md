@@ -71,7 +71,8 @@ byte-identical to the one built before these changes.
   an older tag is built by its own copy of `tools/build_release.sh`; and the
   tarball now includes the bench tools, `tools/vectors/` and
   `docs/precalc-tables.md`, with the build failing if a required file is
-  missing.
+  missing. `make check-release-state` runs the same completeness check against
+  HEAD (`tools/build_release.sh --check`).
 
 ### Tests and tools
 
