@@ -840,6 +840,13 @@ check-bench-tools:
 # mutate build/. Works in a throwaway copy of the tree (never this build/).
 # Discovers the include set and object set rather than listing them. No VICE,
 # no device, no network. Opt-in; deliberately NOT a prerequisite of `all`.
+# Placement knobs are honoured by the code that reads the table, or rejected:
+# linked-PRG execution of the comb address routines, rejected REU / staging /
+# ZP layouts, and a consumer link through cfg/nistcurves-example.cfg. No VICE.
+.PHONY: check-knobs
+check-knobs:
+	$(PYTHON) tools/check_knobs.py
+
 .PHONY: check-inc-deps
 check-inc-deps:
 	python3 tools/check_inc_deps.py --make '$(CHECK_MAKE)'

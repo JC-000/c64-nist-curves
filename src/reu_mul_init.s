@@ -49,6 +49,21 @@
 ;   standalone, or the consumer's shared-primitives implementation
 ;   when SHARED_REU_MUL_INIT is defined.
 ; =============================================================================
+; The multiply table takes LIB_NISTCURVES_REU_BANK_MUL and the bank above it;
+; the comb tables must not be in either. Asserted here because this object is
+; in the DMA-profile archives only: the FP_ONCHIP_MUL archives use no multiply
+; table, so a consumer may put the comb in bank 0 there. (Not reached by
+; nistcurves-app-owned.a, which omits this object.)
+.include "reu_banks.inc"
+.assert (LIB_NISTCURVES_REU_MASK_MUL & LIB_NISTCURVES_REU_MASK_COMB) = 0, error, "REU comb bank overlaps the multiply-table banks: LIB_NISTCURVES_REU_BANK_COMB must differ from LIB_NISTCURVES_REU_BANK_MUL and BANK_MUL+1"
+
+; SPEC §8.2 deferral obligation: a provider that replaces this body must also
+; leave the REU descriptor latches as @init_done below does -- C64 address =
+; nistcurves_mul_dma_lo ($DF02/03), REU offset low = 0, length = $0200
+; ($DF07/08), address control = 0. fp_mul/fp_sqr write only $DF05, $DF06 and
+; $DF01 per row and rely on the rest (API.md, "Persistent REU DMA descriptor
+; state"). A sibling library that shares the REU may leave them elsewhere
+; between calls.
 .ifndef SHARED_REU_MUL_INIT
 
 ; --- Constants imports ---
@@ -56,24 +71,13 @@
 .import reu_reu_bank, reu_len_lo, reu_len_hi
 .import reu_addr_ctrl, reu_command
 
-; --- REU layout contract (SPEC §3) ---
-; SPEC §3/§6.2 consumer override (issue #143). CONTRACT_DEFINES reaches
-; EVERY TU, so under `-D LIB_NISTCURVES_REU_BANK_MUL=<v>` ca65 defines the symbol here too and an
-; unconditional `.import` of the same name is "Symbol ... is already defined"
-; -- i.e. the documented override does not assemble at all. Guarding makes
-; both arms work: no override -> import reu_config.s's exported default;
-; override -> use the -D value, which is the same value reu_config.s exports,
-; because the one -D reaches both TUs. Same shape as src/nistcurves_sqtab_base.inc's
-; "included, not imported" note.
-.ifndef LIB_NISTCURVES_REU_BANK_MUL
-.import LIB_NISTCURVES_REU_BANK_MUL
-.endif
-
 ; --- SPEC v0.13.0 §8.2 DMA completion confirm (issue #130) ---
 .import nistcurves_reu_dma_wait
 
 ; --- mul_8x8 imports ---
-.import mul_8x8, poly_prod_lo, poly_prod_hi
+; The canonical §8.3 name, not the mul_8x8 back-compat alias: under
+; SHARED_CT_MUL_8X8 a provider owes only the five §8.3 names.
+.import ct_mul_8x8, poly_prod_lo, poly_prod_hi
 .import smc_sum_a_imm, smc_diff_a_imm
 
 ; --- data imports ---
@@ -105,7 +109,7 @@ reu_mul_init:
 
 @inner:
         ldy reu_init_b         ; Y = b (ct_mul_8x8 operand)
-        jsr mul_8x8            ; poly_prod_lo/hi = a * b
+        jsr ct_mul_8x8         ; poly_prod_lo/hi = a * b
 
         ldx reu_init_b
         lda poly_prod_lo

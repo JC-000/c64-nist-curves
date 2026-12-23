@@ -77,10 +77,22 @@
 .export nistcurves_mul_dma_lo
 .export nistcurves_mul_dma_hi
 
+; For the overlap assert below. Included unconditionally so the header
+; dependency is recorded in every configuration (issue #178); it defines one
+; guarded equate and no bytes.
+.include "nistcurves_sqtab_base.inc"
+
 .ifdef LIB_SHARED_REU_MUL_STAGE_LO
 nistcurves_mul_dma_lo = LIB_SHARED_REU_MUL_STAGE_LO
 nistcurves_mul_dma_hi = LIB_SHARED_REU_MUL_STAGE_HI
+; The 512 staging bytes are written row by row while the 1 KB quarter-square
+; table is being read, so the two windows must be disjoint.
+.assert (LIB_SHARED_REU_MUL_STAGE_LO + $0200 <= LIB_SHARED_SQTAB_BASE) .or (LIB_SHARED_REU_MUL_STAGE_LO >= LIB_SHARED_SQTAB_BASE + $0400), error, "reu_mul staging pages overlap the sqtab window (SPEC §8.1/§8.2)"
 .else
+; Reserved so that -D LIB_SHARED_REU_MUL_STAGE_HI without _LO collides here
+; ("Symbol 'LIB_SHARED_REU_MUL_STAGE_HI' is already defined") instead of being
+; silently dropped. Not exported.
+LIB_SHARED_REU_MUL_STAGE_HI = nistcurves_mul_dma_hi
 .segment "LIB_NISTCURVES_TABLES"
 nistcurves_mul_dma_lo:
         .res 256, 0           ; DMA target: lo bytes of a*b for current a

@@ -83,6 +83,19 @@ REU_BANKS_INC_INCLUDED = 1
 .assert LIB_NISTCURVES_REU_BANK_MUL < 31,  error, "LIB_NISTCURVES_REU_BANK_MUL must leave room for the hi-half bank at base+1 inside the 32-bit §5 bank mask (SPEC §8.2)"
 .assert LIB_NISTCURVES_REU_BANK_COMB < 32, error, "LIB_NISTCURVES_REU_BANK_COMB must be nameable in the 32-bit §5 bank mask (SPEC §3/§5: bit n = bank n, banks 0-31)"
 
+; --- Comb-table placement inside its bank ---
+; Both comb address routines add only the offset's HIGH byte, so a low byte
+; would be dropped silently. A table that runs past $FFFF does not stay in the
+; bank named by LIB_NISTCURVES_REU_BANK_COMB.
+;   P-256: 256 entries x 64 B = $4000     P-384: 256 entries x 96 B = $6000
+; Disjointness of the two tables is asserted in src/points384_comb.s (only a
+; build that carries the P-384 comb carries both), and of the comb bank from
+; the multiply-table banks in src/reu_mul_init.s (DMA profile only).
+.assert (LIB_NISTCURVES_REU_OFFSET_COMB_P256 & $00ff) = 0, error, "LIB_NISTCURVES_REU_OFFSET_COMB_P256 must be page-aligned (the code adds only its high byte)"
+.assert (LIB_NISTCURVES_REU_OFFSET_COMB_P384 & $00ff) = 0, error, "LIB_NISTCURVES_REU_OFFSET_COMB_P384 must be page-aligned (the code adds only its high byte)"
+.assert LIB_NISTCURVES_REU_OFFSET_COMB_P256 <= $10000 - $4000, error, "P-256 comb table (16 KB) runs past the end of its REU bank: LIB_NISTCURVES_REU_OFFSET_COMB_P256 must be <= $C000"
+.assert LIB_NISTCURVES_REU_OFFSET_COMB_P384 <= $10000 - $6000, error, "P-384 comb table (24 KB) runs past the end of its REU bank: LIB_NISTCURVES_REU_OFFSET_COMB_P384 must be <= $A000"
+
 ; --- Derived masks, from the values the CODE reads ---
 ; fp256.s / fp384.s load LIB_NISTCURVES_REU_BANK_MUL into the REU bank
 ; register, and the comb helpers load LIB_NISTCURVES_REU_BANK_COMB, so these
