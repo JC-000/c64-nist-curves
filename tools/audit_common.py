@@ -420,9 +420,11 @@ class Suite:
         if dt is not None:
             line += f" ({dt:.1f}s)"
         if verdict != "PASS" or self.verbose:
-            line += f"\n      expected={_short(expected)}\n      got     ={_short(got)}"
+            # A FAIL prints its values whole: they are what replays it.
+            show = repr if verdict == "FAIL" else _short
+            line += f"\n      expected={show(expected)}\n      got     ={show(got)}"
             if detail:
-                line += f"\n      detail  ={_short(detail)}"
+                line += f"\n      detail  ={show(detail)}"
         print(line, flush=True)
 
     def timed(self, section, label, fn, expected, *, transport,

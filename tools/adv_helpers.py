@@ -1,8 +1,9 @@
 """adv_helpers.py -- shared pieces of the two adversarial suites that are not
 part of the recorder/boot layer in audit_common.py.
 
-  * ReplaySuite: audit_common.Suite that prints every FAIL row untruncated,
-    with the seed, so an input-dependent failure can be replayed; plus an
+  * ReplaySuite: audit_common.Suite that prints the seed under every FAIL
+    row (Suite prints a FAIL's values untruncated), so an input-dependent
+    failure can be replayed; plus an
     `--only=SUBSTR[,SUBSTR]` row filter (a filter that matches nothing
     fails the run).
   * call(): a small 6502 stub (poke I/O registers, load A/X, jsr) for the
@@ -62,10 +63,7 @@ class ReplaySuite(Suite):
         super().case(section, label, expected, got, **kw)
         if self.n_fail != before:
             print(f"      REPLAY  --seed {self.seed} (argv: "
-                  f"{' '.join(sys.argv[1:])})\n"
-                  f"      FULL expected={expected!r}\n"
-                  f"      FULL got     ={got!r}\n"
-                  f"      FULL detail  ={kw.get('detail')!r}", flush=True)
+                  f"{' '.join(sys.argv[1:])})", flush=True)
 
     def summary(self, seed=None, mode=None):
         if self.only and not self.matched:
