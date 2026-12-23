@@ -5126,7 +5126,12 @@ def sibling_sqtab_collision_check(failures):
             td = Path(td)
             (td / "cfg").write_text(CONSUMER_CFG)
             (td / "s.s").write_text(sibling)
-            (td / "c.s").write_text(consumer)
+            # app-owned defers sqtab_init to the consumer, so its probe calls
+            # an entry point it does ship; calling one it does not pulls no
+            # member and examines nothing.
+            (td / "c.s").write_text(
+                consumer.replace("sqtab_init", "ecdsa_verify_256")
+                if name == "nistcurves-app-owned.a" else consumer)
             (td / "v.s").write_text(valprobe)
             bad = False
             for f in ("s", "c", "v"):
@@ -5140,8 +5145,20 @@ def sibling_sqtab_collision_check(failures):
             if bad:
                 continue
 
-            _, out = sh(["ld65", "-C", str(td / "cfg"), "-o", str(td / "o.prg"),
-                         str(td / "c.o"), str(td / "s.o"), str(archive)])
+            extra = ([str(sha2_standin(td))]
+                     if name in SHA2_WRAPPER_ARCHIVES else [])
+            rc, out = sh(["ld65", "-C", str(td / "cfg"), "-o", str(td / "o.prg"),
+                          str(td / "c.o"), str(td / "s.o"), *extra,
+                          str(archive)])
+            if rc and "Duplicate external identifier" not in out:
+                # A probe that did not link pulled no member, so it says
+                # nothing about what a consumer's link would drag in.
+                failures.append(
+                    f"sqtab collision: {name}: the boot-call probe did not "
+                    f"link, so nothing was examined: {out.strip()[:200]}")
+                print(f"  SQTAB FAIL [{name}]: probe link failed (not a "
+                      f"duplicate): {out.strip()[:200]}")
+                continue
             if "Duplicate external identifier" in out:
                 dup = sorted(set(re.findall(
                     r"Duplicate external identifier: '([^']+)'", out)))
@@ -5220,7 +5237,7 @@ def sibling_bare_collision_check(failures):
     cfg = CONSUMER_CFG.replace(
         "SEGMENTS {",
         "SEGMENTS {\n    SIB: load = MAIN, type = rw, align = $100, optional = yes;")
-    for name in ("nistcurves.a", "nistcurves-onchip.a", "nistcurves-p256-verify.a"):
+    for name in sorted(HEADER_ARCHIVE_SWITCHES):
         archive = LIBDIR / name
         if not archive.exists():
             failures.append(f"sibling collision: {name} not built")
@@ -5238,8 +5255,8 @@ def sibling_bare_collision_check(failures):
                 failures.append(f"sibling collision: probe does not assemble ({name})")
                 print(f"  SIBLING FAIL [{name}]: probe assemble error")
                 continue
-            _, out = sh(["ld65", "-C", str(td / "cfg"), "-o", str(td / "o.prg"),
-                         str(td / "c.o"), str(td / "s.o"), str(archive)])
+            rc, out = sh(["ld65", "-C", str(td / "cfg"), "-o", str(td / "o.prg"),
+                          str(td / "c.o"), str(td / "s.o"), str(archive)])
         if "Duplicate external identifier" in out:
             dup = sorted(set(re.findall(
                 r"Duplicate external identifier: '([^']+)'", out)))
@@ -5247,6 +5264,11 @@ def sibling_bare_collision_check(failures):
                 f"sibling collision: {name} forces bare {dup} on a consumer that "
                 f"imported only a §8.2 output equate (§6.1 member isolation)")
             print(f"  SIBLING FAIL [{name}]: duplicate {dup}")
+        elif rc:
+            failures.append(
+                f"sibling collision: {name}: the probe did not link, so nothing "
+                f"was examined: {out.strip()[:200]}")
+            print(f"  SIBLING FAIL [{name}]: probe link failed: {out.strip()[:200]}")
         else:
             print(f"  sibling OK [{name}] (§8.2 output equate pulls no bare name)")
 
@@ -5415,6 +5437,15 @@ def app_owned_buffer_ownership_check(failures):
     makes every archive below report Duplicate external identifier."""
     import tempfile
     print("\n=== §8.0 APP_OWNED buffer ownership (issue #149) ===")
+    # The names an APP_OWNED consumer may define itself (API.md §8.0/§8.2);
+    # every OTHER export of the archive is one it may call, so the probe
+    # references all of them. A probe calling only fp_mul never saw a P-384
+    # object pulling the buffers' TU (scrub g5-1).
+    owned = {"nistcurves_mul_dma_lo", "nistcurves_mul_dma_hi",
+             "mul_dma_lo", "mul_dma_hi",
+             "LIB_NISTCURVES_SHARED_REU_MUL_STAGE_LO",
+             "LIB_NISTCURVES_SHARED_REU_MUL_STAGE_HI"}
+    archives = parse_makefile_archives()
     # The probe must do what a real APP_OWNED consumer does: own the buffers
     # AND call a field operation. An earlier version referenced only the §8.2
     # settle state, which made it blind to the defect it exists to catch --
@@ -5422,19 +5453,8 @@ def app_owned_buffer_ownership_check(failures):
     # buffers' TU, and fp256.o / fp384.o / mul_8x8.o import it, so any consumer
     # calling fp_mul still pulled the member and still collided. A probe that
     # links nothing proves nothing.
-    consumer = (
-        '; Stands in for a consumer that owns the multiply-row buffers itself\n'
-        '; and also calls into the library, which is the only shape that has a\n'
-        '; reason to exist.\n'
+    own_defs = (
         '.export nistcurves_mul_dma_lo, nistcurves_mul_dma_hi\n'
-        '.import nistcurves_reu_dma_timeout, nistcurves_reu_wait_cnt\n'
-        '.import fp_mul\n'
-        '.segment "CODE"\n'
-        'entry:\n'
-        '\tlda nistcurves_reu_dma_timeout\n'
-        '\tlda nistcurves_reu_wait_cnt\n'
-        '\tjsr fp_mul\n'
-        '\trts\n'
         '.segment "APP_TABLES"\n'
         'nistcurves_mul_dma_lo:\n\t.res 256, 0\n'
         'nistcurves_mul_dma_hi:\n\t.res 256, 0\n'
@@ -5443,26 +5463,44 @@ def app_owned_buffer_ownership_check(failures):
         "SEGMENTS {",
         "SEGMENTS {\n    APP_TABLES:                     load = MAIN, type = rw,  align = $100, optional = yes;",
     )
-    for name in ("nistcurves-app-owned.a", "nistcurves-p256-verify-onchip.a",
-                 "nistcurves-p256-comb-onchip.a"):
-        archive = Path("build/lib") / name
-        if not archive.exists():
+    for name in sorted(HEADER_ARCHIVE_SWITCHES):
+        archive = LIBDIR / name
+        if not archive.exists() or name not in archives:
             failures.append(f"app-owned buffers: {name} not built")
             print(f"  OWNERSHIP FAIL [{name}]: archive missing")
             continue
+        sizes = {}
+        for mod in archives[name]:
+            _, dump = sh(["od65", "--dump-exports", str(BUILD / (mod + ".o"))])
+            for asize, sym in re.findall(
+                    r'Address size:\s*0x(\d+)[^\n]*\n\s*Name:\s*"([^"]+)"', dump):
+                sizes[sym] = int(asize, 16)
+        calls = sorted(set(sizes) - owned)
+        if len(calls) < 10:
+            failures.append(f"app-owned buffers: only {len(calls)} exports read "
+                            f"for {name} -- the probe would reference nothing")
+            print(f"  OWNERSHIP FAIL [{name}]: {len(calls)} exports read")
+            continue
+        consumer = "".join(
+            f"{'.importzp' if sizes[n] == 1 else '.import'} {n}\n"
+            for n in calls)
+        consumer += '.segment "CODE"\nentry:\n'
+        consumer += "".join(f"\t.byte <{n}\n" for n in calls) + "\trts\n"
         with tempfile.TemporaryDirectory() as td:
             td = Path(td)
             (td / "cfg").write_text(cfg)
-            (td / "c.s").write_text(consumer)
+            (td / "c.s").write_text(consumer + own_defs)
             rc, out = sh(["ca65", "--cpu", "6502", "-o", str(td / "c.o"),
                           str(td / "c.s")])
             if rc:
-                failures.append(f"app-owned buffers: probe does not assemble ({name})")
+                failures.append(f"app-owned buffers: probe does not assemble ({name}): {out.strip()[:200]}")
                 print(f"  OWNERSHIP FAIL [{name}]: probe assemble error")
                 continue
+            extra = ([str(sha2_standin(td))]
+                     if name in SHA2_WRAPPER_ARCHIVES else [])
             rc, out = sh(["ld65", "-C", str(td / "cfg"), "-o", str(td / "o.prg"),
-                          str(td / "c.o"), str(archive)])
-            note_examined(1, "ownership link")
+                          str(td / "c.o"), *extra, str(archive)])
+            note_examined(len(calls), "referenced export")
         if "Duplicate external identifier" in out:
             dup = sorted(set(re.findall(
                 r"Duplicate external identifier: '([^']+)'", out)))
@@ -5470,11 +5508,14 @@ def app_owned_buffer_ownership_check(failures):
                 f"app-owned buffers: {name} forces its own definition of {dup} "
                 f"on a consumer that owns them (issue #149)")
             print(f"  OWNERSHIP FAIL [{name}]: duplicate {dup}")
-            continue
-        # Unresolved externals are expected and fine here: the probe links only
-        # the members ld65 pulls, and the documented APP_OWNED gaps stay open.
-        print(f"  ownership OK [{name}] (settle state resolves without "
-              f"duplicating the APP_OWNED buffers)")
+        elif rc:
+            failures.append(
+                f"app-owned buffers: {name}: the probe did not link, so nothing "
+                f"was proven: {out.strip()[:200]}")
+            print(f"  OWNERSHIP FAIL [{name}]: probe link failed: {out.strip()[:200]}")
+        else:
+            print(f"  ownership OK [{name}] ({len(calls)} exports referenced "
+                  "without duplicating the APP_OWNED buffers)")
 
 
 @leg
