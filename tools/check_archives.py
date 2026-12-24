@@ -6207,9 +6207,24 @@ def archive_contract_check(failures, archives, name):
         print("  provider pins OK (reu_mul_init presence/absence matches contract)")
 
     # (a2b) documented member exclusions (see RESTRICTED_TUS).
-    excluded_bad = False
+    excluded_bad, npairs = False, 0
+    modules = {m for objs in archives.values() for m in objs}
+    table_bad = []
+    for tus, allowed in RESTRICTED_TUS.items():
+        table_bad += [f"RESTRICTED_TUS names {a}, which the Makefile does not "
+                      "build" for a in allowed if a not in archives]
+        table_bad += [f"RESTRICTED_TUS names {t}, which no archive the Makefile "
+                      "builds contains" for t in tus if t not in modules]
+    if not any(RESTRICTED_TUS):
+        table_bad.append("RESTRICTED_TUS: the table is empty -- no member "
+                         "exclusion is examined")
+    for b in table_bad:
+        excluded_bad = True
+        failures.append(f"{name}: {b}")
+        print(f"  MEMBER FAIL: {b}")
     for tus, allowed in RESTRICTED_TUS.items():
         for tu in tus:
+            npairs += 1
             names = od65_names(BUILD / (tu + ".o"), "--dump-exports")
             note_examined(len(names), "restricted-TU export")
             if not names:
@@ -6230,8 +6245,8 @@ def archive_contract_check(failures, archives, name):
                                 f"{sorted(names - exports)[:6]}")
                 print(f"  MEMBER FAIL: {tu} missing: {sorted(names - exports)[:6]}")
     if not excluded_bad:
-        print("  member exclusions OK (comb / Fermat-reference TUs only where "
-              "documented)")
+        print(f"  member exclusions OK ({npairs} (archive, TU) pair(s) examined: "
+              "comb / Fermat-reference TUs only where documented)")
 
     # (a3) manifest VALUE pins. Symbol presence alone cannot catch a
     # regression that ships the right equate carrying the wrong number --

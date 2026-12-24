@@ -373,6 +373,25 @@ def archmut_leg():
                lambda f: ca.archive_contract_check(f, extra, name),
                "documented to exclude")
 
+        # A member-exclusion table that examines nothing, or names a phantom.
+        real_table = ca.RESTRICTED_TUS
+        for desc, table, want in (
+                ("empty exclusion table", {}, "table is empty"),
+                ("phantom archive", {**real_table, ("inv256",): (
+                    *real_table[("inv256", "data_p256_invref")],
+                    "nistcurves-phantom.a")}, "nistcurves-phantom.a"),
+                ("phantom TU", {**real_table, ("no_such_tu",): (name,)},
+                 "no_such_tu, which no archive")):
+            def tabled(f, table=table):
+                ca.RESTRICTED_TUS = table
+                try:
+                    ca.archive_contract_check(f, archives, name)
+                finally:
+                    ca.RESTRICTED_TUS = real_table
+
+            expect(desc, lambda f: ca.archive_contract_check(f, archives, name),
+                   tabled, want)
+
         with tempfile.TemporaryDirectory() as td:
             td = Path(td)
             # A forbidden export behind a comment the item parse cannot read.
@@ -443,7 +462,8 @@ def archmut_leg():
         os.chdir(old_cwd)
     if len(failures) == n0:
         print("[archmut] PASS: excluded member, unreadable and .mac exports, "
-              "gated version equate and gated manifest export are each caught")
+              "bad exclusion tables, gated version equate and gated manifest "
+              "export are each caught")
 
 
 def main():
