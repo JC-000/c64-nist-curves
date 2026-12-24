@@ -20,8 +20,12 @@ survivors -- defects that once passed a checker, replanted in copies.
 driver -- run_od65_fault.sh over a stub check-archives: exit 0 only when a
           fault was injected and the check went red with the message the
           gated-surface leg prints for that arm and mode.
+archmut -- planted defects fed to the check_archives.py leg that owns each:
+          an excluded archive member, an export the source scan cannot read,
+          and a version equate gated on a consumer switch.
 """
 import contextlib
+import io
 import os
 import re
 import shutil
@@ -321,9 +325,90 @@ def survivors_leg():
               "#L citation are each reported")
 
 
+def archmut_leg():
+    """Planted defects that check-archives once passed, fed to the one leg
+    that owns each. Each runs twice: clean input records nothing, planted
+    input records the expected failure."""
+    n0 = len(failures)
+    sys.path.insert(0, str(ROOT / "tools"))
+    import check_archives as ca
+
+    def expect(desc, clean, planted, want):
+        with contextlib.redirect_stdout(io.StringIO()):
+            c, p = [], []
+            clean(c)
+            planted(p)
+        if any(want in f for f in c):
+            fail("archmut", f"{desc}: clean input already says {want!r}: {c}")
+        if not any(want in f for f in p):
+            fail("archmut", f"{desc}: planted input not caught: {p}")
+
+    old_cwd = os.getcwd()
+    try:
+        os.chdir(ROOT)
+        # An extra member nothing imports (comb anchor RAM in a verify set).
+        archives = ca.parse_makefile_archives()
+        name = "nistcurves-p256-verify.a"
+        extra = dict(archives, **{name: archives[name] + ["data_p256_limlee"]})
+        expect("excluded member",
+               lambda f: ca.archive_contract_check(f, archives, name),
+               lambda f: ca.archive_contract_check(f, extra, name),
+               "documented to exclude")
+
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            # A forbidden export behind a comment the item parse cannot read.
+            planted = td / "planted.s"
+            planted.write_text(
+                ".feature c_comments\n"
+                ".export /* 8.0 bit */ LIB_SHARED_PRIMITIVES_SQTAB:abs\n")
+            real = ca.source_scan_population
+
+            def with_planted(a):
+                files, unresolved = real(a)
+                return files + [planted], unresolved
+
+            def scan_planted(f):
+                ca.source_scan_population = with_planted
+                try:
+                    ca.forbidden_export_source_scan(f, archives)
+                finally:
+                    ca.source_scan_population = real
+
+            for want in (".feature c_comments", ".export /* 8.0 bit */"):
+                expect(f"unreadable export ({want})",
+                       lambda f: ca.forbidden_export_source_scan(f, archives),
+                       scan_planted, want)
+
+            # A §1 equate gated on a consumer deferral switch.
+            shutil.copytree(ROOT / "src", td / "src")
+            lv = td / "src" / "lib_version.s"
+            line = b".export LIB_NISTCURVES_ABI_VERSION:abs"
+            body = lv.read_bytes()
+            if body.count(line) != 1:
+                fail("archmut", "lib_version.s: ABI export line not found once")
+            lv.write_bytes(body.replace(
+                line, b".ifndef SHARED_SQTAB_INIT\n" + line + b"\n.endif"))
+
+            def identity_planted(f):
+                os.chdir(td)
+                try:
+                    ca.version_identity_check(f)
+                finally:
+                    os.chdir(ROOT)
+
+            expect("gated version equate", ca.version_identity_check,
+                   identity_planted, "LIB_NISTCURVES_ABI_VERSION = not exported")
+    finally:
+        os.chdir(old_cwd)
+    if len(failures) == n0:
+        print("[archmut] PASS: excluded member, unreadable export and gated "
+              "version equate are each caught")
+
+
 def main():
     legs = (docs_leg, empty_leg, shim_leg, names_leg, driver_leg,
-            survivors_leg)
+            survivors_leg, archmut_leg)
     for leg in legs:
         leg()
     if failures:
