@@ -138,21 +138,32 @@ def check_dst_bounds(transport, labels, nbytes, p, suffix=""):
 # CLI
 # ---------------------------------------------------------------------------
 
-def reject_unknown_args(argv, usage, flags=(), valued=()):
-    """Exit 2 on anything that is not one of `flags` or `valued` <arg>, so a
-    mistyped flag cannot silently run the default test."""
+def reject_unknown_args(argv, usage, flags=(), valued=(), joined=()):
+    """Exit 2 on anything that is not one of `flags`, `valued` <arg> or
+    `joined`=<arg>, so a mistyped flag cannot silently run the default test.
+
+    A `valued` flag may also be written --flag=<arg>: `argv` is rewritten IN
+    PLACE to the two-item form, so the caller reads one spelling. A `joined`
+    flag (--only) is read only as --flag=<arg> and is left as it is."""
+    split = []
+    for a in argv:
+        flag, eq, value = a.partition("=")
+        split += [flag, value] if eq and value and flag in valued else [a]
+    argv[:] = split
     i = 0
     while i < len(argv):
         a = argv[i]
         if a in ("-h", "--help"):
             print(usage)
             sys.exit(0)
-        if a in flags:
+        flag, eq, value = a.partition("=")
+        if a in flags or (flag in joined and any(value.split(","))):
             i += 1
         elif a in valued and i + 1 < len(argv):
             i += 2
         else:
-            why = "missing value for" if a in valued else "unknown argument"
+            why = ("missing value for" if flag in valued or flag in joined
+                   else "unknown argument")
             print(f"ERROR: {why} {a!r}", file=sys.stderr)
             print(usage, file=sys.stderr)
             sys.exit(2)
@@ -160,12 +171,15 @@ def reject_unknown_args(argv, usage, flags=(), valued=()):
 
 def parse_args(argv, usage):
     """Common flags: --seed N, --full, --verbose, --strict, --record PATH.
-    A suite's own flags are accepted only if its usage text names them."""
+    A suite's own flags are accepted only if its usage text names them; one
+    the text writes as `--flag=` takes its value that way and no other."""
+    named = set(re.findall(r"(?<![\w-])--[a-z0-9][a-z0-9-]*", usage))
+    joined = set(re.findall(r"(?<![\w-])(--[a-z0-9][a-z0-9-]*)=", usage))
     reject_unknown_args(
         argv, usage,
-        flags=set(re.findall(r"(?<![\w-])--[a-z0-9][a-z0-9-]*", usage))
-        - {"--seed", "--record"} | {"--full", "--verbose", "--strict"},
-        valued=("--seed", "--record"))
+        flags=named - joined - {"--seed", "--record"}
+        | {"--full", "--verbose", "--strict"},
+        valued=("--seed", "--record"), joined=joined)
     opts = {"seed": None, "full": False, "verbose": False, "strict": False,
             "record": None, "extra": []}
     i = 0
