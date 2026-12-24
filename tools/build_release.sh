@@ -105,6 +105,9 @@ CHECK_ONLY=""
 if [[ "$TAG" == "--check" ]]; then
   # In an extracted tarball there is no tag to build from (and any enclosing
   # repository is somebody else's).
+  # Known limits: this is a string compare, so a differently-cased path on
+  # macOS SKIPs; and in --check mode the missing-release-notes message below
+  # names tag 'HEAD'.
   if [[ "$(git rev-parse --show-toplevel 2>/dev/null)" != "$(pwd -P)" ]]; then
     echo "SKIP: tarball completeness needs the git tree"
     exit 0

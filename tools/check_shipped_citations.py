@@ -29,6 +29,8 @@ FILE_LINE = re.compile(
 # wraps onto the next comment line ("lines\n; 76, ...", "lines\n    # 76").
 LINE_WORD = re.compile(r"\blines?(?:\s|[;#])+\d+", re.IGNORECASE)
 # The permalink spelling, `src/fp256.s#L206`, `...?plain=1#L206-L210`.
+# Known limits: it also flags an immediate such as `lda #L1`; no pattern sees
+# `file.s:L206`, `file.s L206`, `file.s#206` or `line ~206`.
 LINE_ANCHOR = re.compile(r"#L\d+")
 PATTERNS = (FILE_LINE, LINE_WORD, LINE_ANCHOR)
 
