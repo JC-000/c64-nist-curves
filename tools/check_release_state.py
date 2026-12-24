@@ -53,8 +53,10 @@ Legs
                  each against positive AND negative controls
 1. version    -- VERSION exists and parses as MAJOR.MINOR.PATCH
 2. metadata   -- CHANGELOG `## [X]` section and RELEASE_NOTES_vX.md, as a unit;
-                 the section is not empty; no release heading without a tag
-                 (the tag half is skipped without git)
+                 the section is not empty (`###` subheadings are not
+                 entries here); every `## ` heading is a `## [label]` one; no
+                 release heading without a tag (that half is skipped without
+                 git)
 3. inflight   -- if tag vX is absent, `[Unreleased]` must be empty
 4. equates    -- src/lib_version.s VERSION_MAJOR/_MINOR/_PATCH match VERSION
 5. baseline   -- tools/abi_baseline.json was generated from the NEWEST release
@@ -134,6 +136,13 @@ RE_SECTION = re.compile(r"^##\s+\[([^\]]+)\]", re.M)
 RE_SUBHEAD = re.compile(
     r"^#{3,}\s*(?:Added|Changed|Deprecated|Removed|Fixed|Security|Notes)\s*$"
 )
+
+#: Any `###`-or-deeper heading: never an entry of a release section (leg 2).
+#: Stricter than RE_SUBHEAD, which leg 3 needs narrow.
+RE_ANY_SUBHEAD = re.compile(r"^\s*###")
+
+#: A level-2 heading of any shape; each must also match RE_SECTION.
+RE_LEVEL2 = re.compile(r"^ {0,3}##(?!#)")
 
 #: The three source equates. `.s` comments start with `;`, and the file's
 #: own header quotes these names inside comments (a worked `.assert`
@@ -239,11 +248,22 @@ def content_lines(body: list[str]) -> list[str]:
 def emptied_section_finding(text: str, version: str) -> str | None:
     """Leg 2: the section for VERSION must say something, not just exist."""
     body = section_body(text, version)
-    if body is None or content_lines(body):
+    if body is None or any(l.strip() and not RE_ANY_SUBHEAD.match(l)
+                           for l in body):
         return None
     return (f"[metadata] the CHANGELOG `## [{version}]` section is empty -- the "
             f"release has no entries under its own heading (moved under "
             f"another one?)")
+
+
+def malformed_heading_findings(text: str) -> list[str]:
+    """Leg 2: a `## ` heading that is not `## [label]` ends no section here, so
+    entries under it are read as the section above's."""
+    return [f"[metadata] CHANGELOG heading `{line.strip()}` is not a "
+            f"`## [label]` release heading -- entries under it are counted "
+            f"under the heading above"
+            for line in text.splitlines()
+            if RE_LEVEL2.match(line) and not RE_SECTION.match(line)]
 
 
 def orphan_section_findings(text: str, version: str,
@@ -546,6 +566,16 @@ def _self_test() -> list[str]:
           emptied_section_finding(_CL_WITH_WORK, "0.14.0"), None)
     check("emptied_section_finding(body moved)",
           emptied_section_finding(moved, "0.14.0") is not None, True)
+    for sub in ("Added", "Documentation"):
+        check(f"emptied_section_finding(only ### {sub})",
+              emptied_section_finding(
+                  f"## [0.14.0]\n\n### {sub}\n\n## [0.13.0]\n- old\n",
+                  "0.14.0") is not None, True)
+    check("malformed_heading_findings(release and sub headings)",
+          malformed_heading_findings(_CL_DECOYS), [])
+    check("malformed_heading_findings(unbracketed)",
+          len(malformed_heading_findings(_CL_WITH_WORK.replace(
+              "- shipped", "## 0.13.9\n- shipped"))), 1)
     check("orphan_section_findings(all tagged)",
           orphan_section_findings(_CL_WITH_WORK, "0.15.0", ["v0.14.0"]), [])
     check("orphan_section_findings(untagged heading)",
@@ -725,6 +755,7 @@ def main() -> int:
     finding = emptied_section_finding(text, version)
     if finding:
         failures.append(finding)
+    failures.extend(malformed_heading_findings(text))
     if git_ok:
         failures.extend(orphan_section_findings(text, version, all_tags()))
 

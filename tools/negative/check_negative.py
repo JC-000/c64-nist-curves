@@ -299,7 +299,17 @@ def survivors_leg():
                  ROOT / "CHANGELOG.md",
                  r"(?m)^(## \[" + re.escape(version) + r"\].*\n)",
                  "\\1\n## [0.0.1] - 2000-01-01\n",
-                 [f"`## [{version}]` section is empty", *no_tag])):
+                 [f"`## [{version}]` section is empty", *no_tag]),
+                ("release section left with a subheading only", "CHANGELOG",
+                 ROOT / "CHANGELOG.md",
+                 r"(?ms)^(## \[" + re.escape(version) + r"\][^\n]*\n).*?(?=^## \[)",
+                 "\\1\n### Documentation\n\n",
+                 [f"`## [{version}]` section is empty"]),
+                ("body under an unbracketed heading", "CHANGELOG",
+                 ROOT / "CHANGELOG.md",
+                 r"(?m)^(## \[" + re.escape(version) + r"\].*\n)",
+                 "\\1\n## 0.16.9\n",
+                 ["`## 0.16.9` is not"])):
             copy = Path(td) / path.name
             for mutated in (False, True):
                 text, n = path.read_text(), 1
@@ -329,8 +339,8 @@ def survivors_leg():
                 fail("survivors", f"#L citation (mutated={mutated}): exit "
                      f"{r.returncode}: {r.stdout[-300:]}")
     if len(failures) == n0:
-        print("[survivors] PASS: expression equate, moved release body and "
-              "#L citation are each reported")
+        print("[survivors] PASS: expression equate, moved, subheading-only and "
+              "unbracketed release bodies and #L citation are each reported")
 
 
 def archmut_leg():
