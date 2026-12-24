@@ -842,9 +842,11 @@ def main() -> int:
         return 1
 
     if not git_ok:
-        print(f"\nPASS (partial) — legs 0 (parser controls), 1, 2 and 4 and the "
-              f"baseline-file checks ran and passed.\nSKIPPED, not passed: leg "
-              f"3 (in-flight), leg 6 (superseded version), leg 5's tag comparison and the tag-probe "
+        print(f"\nPASS (partial) — legs 0 (parser controls), 1, 2 (without its "
+              f"tag half) and 4 and the baseline-file checks ran and passed.\n"
+              f"SKIPPED, not passed: leg 2's tag half (release headings without "
+              f"a tag), leg 3 (in-flight), leg 6 (superseded version), leg 5's "
+              f"tag comparison and the tag-probe "
               f"controls -- this tree is not its own git repository (an "
               f"extracted release tarball, most likely), so the tag namespace they "
               f"examine does not exist here.")
