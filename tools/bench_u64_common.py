@@ -1153,6 +1153,10 @@ def self_test() -> int:
             def client():
                 return _FakeClient(_FAKE_C64U_PRESETS)
 
+            fakes.generation_legs(check, {
+                "C64U": client,
+                "U64E": lambda: _FakeClient(_FAKE_U64E_PRESETS),
+            }, prg_path)
             fakes.reporting_legs(check, client, prg_path)
             fakes.rescale_legs(check, client, prg_path)
             fakes.gate_legs(check, client, prg_path)

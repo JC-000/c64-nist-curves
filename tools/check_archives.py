@@ -483,6 +483,21 @@ PRECALC_FULL = PRECALC_SQTAB_SYMS | PRECALC_COMB_SYMS
 PRECALC_VERIFY = PRECALC_SQTAB_SYMS
 PRECALC_CURVE = PRECALC_SQTAB_SYMS
 
+# Documented member exclusions (API.md §8.4): the Lim-Lee comb code + anchor
+# RAM and the Fermat-inverse reference ship ONLY in the archives listed here.
+# The names are read from the BUILT objects, so a new export of one of these
+# TUs is covered without editing a symbol list. Needed because nothing else
+# sees an extra member that imports nothing: closure stays clean, its BSS is
+# footprint-excluded, and no SMOKE link pulls it.
+_FULL_ARCHIVES = ("nistcurves.a", "nistcurves-onchip.a",
+                  "nistcurves-app-owned.a")
+RESTRICTED_TUS = {
+    ("points256_comb", "data_p256_limlee"): _FULL_ARCHIVES + (
+        "nistcurves-p256-comb.a", "nistcurves-p256-comb-onchip.a"),
+    ("points384_comb", "data_p384_limlee"): _FULL_ARCHIVES,
+    ("inv256", "data_p256_invref"): _FULL_ARCHIVES,
+}
+
 MUST_EXPORT = {
     "nistcurves.a": (REU_MUL_PROVIDER_SYMS | MANIFEST_SYMS
                      | PRECALC_FULL | PRECALC_REU_MUL_SYMS | ZP_DEFAULT_SYMS | REU_OUTPUT_SYMS),
@@ -1850,6 +1865,75 @@ def version_identity_check(failures):
         print(f"  IDENTITY FAIL: VERSION file says {'.'.join(want)}, built equates say {'.'.join(got)}")
     else:
         print(f"  identity OK ({'.'.join(got)})")
+
+    # §1 equates under consumer switches. The build above is the default one;
+    # lib_version.o is assembled with the consumer's CONTRACT_DEFINES, so an
+    # equate gated on a deferral switch vanishes from exactly the archives
+    # that consumer links, while every default-build leg stays green. Every
+    # subset of SWITCH_UNITS, plus the documented combinations.
+    #
+    # lib_manifest.o likewise, as an export NAME SET: deferral switches move
+    # its values (the §8.0 masks) but no export in src/lib_manifest.s is
+    # conditional, so every configuration exports exactly the names
+    # MANIFEST_VALUES pins for the full archive.
+    #
+    # Not swept: a §1 equate gated on a knob VALUE, and the bare
+    # LIB_ABI_VERSION alias gated on a switch.
+    reference = {s: od65_value([obj], s) for s in sorted(MANIFEST_VERSION_SYMS)}
+    sets = []
+    for mask in range(1 << len(SWITCH_UNITS)):
+        unit_names = [x for i, u in enumerate(SWITCH_UNITS)
+                      if mask & (1 << i) for x in u]
+        sets.append([a for x in unit_names for a in ("-D", x + "=1")])
+    sets += [d.split() for d in SWITCH_COMBOS.values()]
+    bad, checked, mchecked = [], 0, 0
+    manifest_want = set(MANIFEST_VALUES["nistcurves.a"])
+    with tempfile.TemporaryDirectory() as td:
+        o = Path(td) / "lib_version.o"
+        m = Path(td) / "lib_manifest.o"
+        for dargs in sets:
+            rc, out = sh(["ca65", "--cpu", "6502", "-I", "src", *dargs,
+                          "-o", str(o), "src/lib_version.s"])
+            label = " ".join(a for a in dargs if a != "-D") or "(no switch)"
+            if rc:
+                bad.append(f"[{label}] does not assemble: {out.strip()[:200]}")
+                continue
+            checked += 1
+            note_examined(1, "switch configuration")
+            for sym, want_v in reference.items():
+                v = od65_value([o], sym)
+                if v is None or v != want_v:
+                    bad.append(f"[{label}] {sym} = "
+                               f"{'not exported' if v is None else v}, "
+                               f"default build has {want_v}")
+        for dargs in sets:
+            rc, out = sh(["ca65", "--cpu", "6502", "-I", "src", *dargs,
+                          "-o", str(m), "src/lib_manifest.s"])
+            label = " ".join(a for a in dargs if a != "-D") or "(no switch)"
+            if rc:
+                bad.append(f"[{label}] lib_manifest.s does not assemble: "
+                           f"{out.strip()[:200]}")
+                continue
+            mchecked += 1
+            note_examined(1, "manifest switch configuration")
+            names = od65_names(m, "--dump-exports")
+            for sym in sorted(manifest_want - names):
+                bad.append(f"[{label}] lib_manifest.o: {sym} = not exported")
+            for sym in sorted(names - manifest_want):
+                bad.append(f"[{label}] lib_manifest.o: {sym} exported, not in "
+                           "the §5/§8.0 manifest set")
+    if (not checked or not mchecked or not manifest_want
+            or None in reference.values()):
+        failures.append("version identity: the switch sweep had nothing to "
+                        "compare")
+        print("  IDENTITY FAIL: switch sweep vacuous")
+    for b in bad:
+        failures.append(f"version identity: {b} (SPEC §1/§5)")
+        print(f"  IDENTITY FAIL: {b}")
+    if checked and mchecked and not bad:
+        print(f"  §1 equates OK under {checked} consumer switch configurations")
+        print(f"  manifest export set OK ({len(manifest_want)} names) under "
+              f"{mchecked} consumer switch configurations")
 
 
 @leg
@@ -4355,11 +4439,12 @@ def forbidden_export_source_scan(failures, archives):
     forbidden name, in every arm at once. Before matching, each line has
     every one-line, parameterless `.define` expanded (so `.define NCX
     .export` / `NCX sqtab_lo` is read as the export it is). Exports inside a
-    `.macro` whose exported name is a macro parameter -- bare, or through
+    `.macro` (or `.mac`, ca65's short spelling) whose exported name is a macro parameter -- bare, or through
     `.ident(.sprintf("fmt", p...))` -- are expanded against every invocation
     of that macro (precalc_table.inc's §8.4 rows). Fails closed, as
     UNMODELLED: a parameterised `.define` whose body exports, any other
-    `.ident`, an invocation argument it cannot read, and `.linecont`.
+    `.ident`, an invocation argument it cannot read, an export item that does
+    not start with an identifier, `.feature c_comments` and `.linecont`.
 
     KNOWN LIMITS, accepted (review L3 of #183). This is a text model of
     ca65's preprocessor, not ca65; two shapes still pass it:
@@ -4370,7 +4455,10 @@ def forbidden_export_source_scan(failures, archives):
       (b) a `.define` redefined after a use: definitions are collected
           population-wide, last one wins, so a use is expanded with the
           final body rather than the body in force at that line.
-    Closing them means reimplementing ca65's macro and define semantics.
+      (c) in the other direction, a false red with no instance in the tree:
+          `.export` followed by punctuation inside a string literal reads as
+          an unmodelled form.
+    Closing (a) and (b) means reimplementing ca65's macro and define semantics.
     The threat model is our own developers, not an adversary, and the built
     sweep (forbidden_export_check) plus the measured base pin
     (sqtab_pin_deferral_check) cover the configurations consumers actually
@@ -4419,17 +4507,21 @@ def forbidden_export_source_scan(failures, archives):
             code = ln.split(";", 1)[0]
             if _SRC_DEFINE_RE.match(code):
                 continue
-            mm = re.match(r"^\s*\.macro\s+(\w+)(.*)$", code, re.I)
+            mm = re.match(r"^\s*\.mac(?:ro)?\s+(\w+)(.*)$", code, re.I)
             if mm:
                 macro = mm.group(1)
                 params = [p.strip() for p in mm.group(2).split(",") if p.strip()]
                 continue
-            if re.match(r"^\s*\.endmacro\b", code, re.I):
+            if re.match(r"^\s*\.endmac(?:ro)?\b", code, re.I):
                 macro, params = None, []
                 continue
             if re.search(r"\.linecont\b", code, re.I):
                 unmodelled.append(f"{_rel(f)}:{i}: .linecont")
             code = expand(code)
+            if re.search(r"\.feature\b.*\bc_comments\b", code, re.I):
+                # A `/* */` comment can hide a name from the item parse below,
+                # or join lines; this scan does not model it.
+                unmodelled.append(f"{_rel(f)}:{i}: .feature c_comments")
             m = _SRC_EXPORT_RE.search(code)
             if not m:
                 continue
@@ -4452,6 +4544,8 @@ def forbidden_export_source_scan(failures, archives):
                     continue
                 nm = re.match(r"\s*([A-Za-z_@][\w@]*)", item)
                 if not nm:
+                    if item.strip():     # an item we cannot read is not clean
+                        unmodelled.append(f"{_rel(f)}:{i}: {ln.strip()}")
                     continue
                 if macro and nm.group(1) in params:
                     templates.append((macro, "bare", "%s",
@@ -4470,7 +4564,7 @@ def forbidden_export_source_scan(failures, archives):
             for i, ln in enumerate(texts[f], 1):
                 code = expand(ln.split(";", 1)[0])
                 inv = re.match(rf"^\s*(?:[A-Za-z_]\w*:)?\s*{macro}\b(?!\s*:)(.*)$", code)
-                if not inv or re.match(r"^\s*\.macro\b", code, re.I):
+                if not inv or re.match(r"^\s*\.mac(?:ro)?\b", code, re.I):
                     continue
                 args = [a.strip() for a in _split_top(inv.group(1))]
                 vals = []
@@ -6111,6 +6205,48 @@ def archive_contract_check(failures, archives, name):
         print(f"  EXPORT FAIL: symbols must not ship in this archive: {leaked}")
     if not missing and not leaked:
         print("  provider pins OK (reu_mul_init presence/absence matches contract)")
+
+    # (a2b) documented member exclusions (see RESTRICTED_TUS).
+    excluded_bad, npairs = False, 0
+    modules = {m for objs in archives.values() for m in objs}
+    table_bad = []
+    for tus, allowed in RESTRICTED_TUS.items():
+        table_bad += [f"RESTRICTED_TUS names {a}, which the Makefile does not "
+                      "build" for a in allowed if a not in archives]
+        table_bad += [f"RESTRICTED_TUS names {t}, which no archive the Makefile "
+                      "builds contains" for t in tus if t not in modules]
+    if not any(RESTRICTED_TUS):
+        table_bad.append("RESTRICTED_TUS: the table is empty -- no member "
+                         "exclusion is examined")
+    for b in table_bad:
+        excluded_bad = True
+        failures.append(f"{name}: {b}")
+        print(f"  MEMBER FAIL: {b}")
+    for tus, allowed in RESTRICTED_TUS.items():
+        for tu in tus:
+            npairs += 1
+            names = od65_names(BUILD / (tu + ".o"), "--dump-exports")
+            note_examined(len(names), "restricted-TU export")
+            if not names:
+                excluded_bad = True
+                failures.append(f"{name}: no export read from {tu}.o -- the "
+                                "member exclusion was not examined")
+                print(f"  MEMBER FAIL: {tu}.o exports unreadable")
+            elif name not in allowed and names & exports:
+                excluded_bad = True
+                failures.append(f"{name}: ships {sorted(names & exports)[:6]} "
+                                f"from {tu}, which this archive is documented "
+                                "to exclude")
+                print(f"  MEMBER FAIL: excluded TU {tu} present: "
+                      f"{sorted(names & exports)[:6]}")
+            elif name in allowed and names - exports:
+                excluded_bad = True
+                failures.append(f"{name}: should ship {tu} but lacks "
+                                f"{sorted(names - exports)[:6]}")
+                print(f"  MEMBER FAIL: {tu} missing: {sorted(names - exports)[:6]}")
+    if not excluded_bad:
+        print(f"  member exclusions OK ({npairs} (archive, TU) pair(s) examined: "
+              "comb / Fermat-reference TUs only where documented)")
 
     # (a3) manifest VALUE pins. Symbol presence alone cannot catch a
     # regression that ships the right equate carrying the wrong number --

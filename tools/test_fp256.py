@@ -823,6 +823,46 @@ def test_reu_fetch_mul_row(transport, labels):
     return passed, failed
 
 
+def test_reu_dma_wait_expiry(transport, labels):
+    """SPEC 8.2 bounded spin (issue #130): if END OF BLOCK never shows, the
+    sticky nistcurves_reu_dma_timeout must be 1. VICE sets $DF00 bit 6 at
+    once, so the routine's `bit reu_status` operand is pointed at a RAM byte
+    for the duration of the group; this runs the shipped expiry code, not the
+    REU. Rows: bit 6 set leaves the flag alone, bit 6 clear sets it, and a
+    set flag stays set."""
+    passed = failed = 0
+    wait = labels["nistcurves_reu_dma_wait"]
+    flag = labels["nistcurves_reu_dma_timeout"]
+    status = CANARY_ADDR + 8
+    body = bytes(read_bytes(transport, wait, 16))
+    off = body.find(bytes([0x2C, 0x00, 0xDF]))  # bit $DF00
+    if off < 0:
+        print(f"  FAIL reu_dma_wait: no `bit $DF00` in {body.hex()}")
+        return 0, 1
+    operand = wait + off + 1
+    saved_flag = bytes(read_bytes(transport, flag, 1))
+    write_bytes(transport, operand, bytes([status & 0xFF, status >> 8]))
+    try:
+        for label, st, before, after in (
+                ("bit 6 set, flag 0", 0x40, 0, 0),
+                ("bit 6 clear, flag 0", 0x00, 0, 1),
+                ("bit 6 clear, flag 1", 0x00, 1, 1)):
+            write_bytes(transport, status, bytes([st]))
+            write_bytes(transport, flag, bytes([before]))
+            jsr(transport, wait, timeout=120.0)
+            got = read_bytes(transport, flag, 1)[0]
+            if got == after:
+                passed += 1
+            else:
+                failed += 1
+                print(f"  FAIL reu_dma_wait({label}): timeout flag = {got}, "
+                      f"expected {after}")
+    finally:
+        write_bytes(transport, operand, b"\x00\xDF")
+        write_bytes(transport, flag, saved_flag)
+    return passed, failed
+
+
 # ============================================================================
 # NIST KAT curve-equation anchor
 # ============================================================================
@@ -932,6 +972,9 @@ def run_tests(transport, labels, rng):
              lambda: test_reu_fetch_mul_row(transport, labels)))
     else:
         print("N/A on an onchip build: reu_fetch_mul_row group")
+    raw_test_groups.append(
+        ("reu_dma_wait expiry flag",
+         lambda: test_reu_dma_wait_expiry(transport, labels)))
 
     transport_broken = False
     for name, test_fn in raw_test_groups:
@@ -1061,6 +1104,7 @@ def main():
         "fp_wide", "fp_r0",
         "fp_mod_add", "fp_mod_sub", "fp_mod_reduce256", "fp_mod_mul",
         "fp_mod_sqr", "fp_mod_mul_n", "fp_mod_inv", "ec_p256", "ec_n256",
+        "nistcurves_reu_dma_wait", "nistcurves_reu_dma_timeout",
     ]
     # The row fetch only exists in the REU profile (run_tests skips it on
     # onchip builds, which define og_common).

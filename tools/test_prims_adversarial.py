@@ -494,7 +494,10 @@ def field_section(S, D, curve, rng, full):
 
     # --- mod_inv (non-hanging inputs) -------------------------------------
     D.modp()
-    inv_cases = [("p-1", p - 1), ("rand", r1)]
+    # 1 + 2^(bits-8) differs from 1 only in the top byte: a termination test
+    # of the binary GCD that skips that byte takes it for 1 and returns 1.
+    top1 = 1 + (1 << (8 * nb - 8))
+    inv_cases = [("p-1", p - 1), ("rand", r1), ("1+2^(bits-8)", top1)]
     if full:
         inv_cases += [("2", 2), ("2^(bits-1)", 1 << (8 * nb - 1))]
     for lab, a in inv_cases:
@@ -504,6 +507,9 @@ def field_section(S, D, curve, rng, full):
     D.modn()
     S.timed(sec + "/mod-inv", "mod_inv(n-1) mod n",
             lambda: D.unop_r0("mod_inv", n - 1), pow(n - 1, -1, n),
+            transport=t)
+    S.timed(sec + "/mod-inv", "mod_inv(1+2^(bits-8)) mod n",
+            lambda: D.unop_r0("mod_inv", top1), pow(top1, -1, n),
             transport=t)
     if full:
         S.timed(sec + "/mod-inv", "mod_inv(rand) mod n",
@@ -610,6 +616,7 @@ def comb_section(S, D, curve, rng, full):
                       detail={"k": hex(k)})
         if exp == INFINITY and raw is not None:
             S.case(section, f"{label}: Z==0 encoding", 0, raw[1][2])
+        return raw
 
     for lab, k, fast, cols in comb_edge_set(nb, n):
         if not (full or fast):
@@ -618,6 +625,15 @@ def comb_section(S, D, curve, rng, full):
             S.case(sec + "/13-comb-map", f"{lab}: column/slot map", cols,
                    comb_columns(k, a))
         smul_row(sec + "/13-comb", f"scalar_mul(comb) {lab}", k)
+    # A valid k whose final Jacobian Z has low byte $00: the issue #148 Z test
+    # must OR every byte of Z, not reject on the low one. The fixture row fails
+    # if a change of formulas moves Z, so the case cannot go quietly inert.
+    zk = {"p256": 133, "p384": 368}[curve]
+    label = f"scalar_mul(comb) k={zk} (final Z low byte is $00)"
+    raw = smul_row(sec + "/13-comb", label, zk)
+    if raw is not None:
+        S.case(sec + "/13-comb", f"{label}: fixture, Z & $FF", 0,
+               raw[1][2] & 0xFF)
     k = rng.randrange(1, n)
     exp = kG(curve, k)
     smul_row(sec + "/13-comb", "comb(k) vs hazmat, random k", k)

@@ -7,7 +7,8 @@
 #   tools/build_release.sh --check
 #       Run this file list and its completeness check against HEAD and publish
 #       nothing, so a missing file is found before the tag is cut
-#       (`make check-release-state` runs it). SKIPs outside the git tree.
+#       (`make check-release-state` runs it). Fails if this script has
+#       uncommitted changes. SKIPs outside the git tree.
 #
 # Output: c64-nist-curves-<tag>.tar.gz in the repo root, plus the byte
 # size and SHA256 printed to stdout. The script is location-aware and
@@ -52,8 +53,9 @@
 # whole build has succeeded, so a failed run leaves earlier files alone.
 # A build from this list also fails if the tarball lacks any file the tag
 # tracks under src/ or cfg/, a root doc or VERSION, a tools/docs/cfg file that
-# its Makefile or API.md names, any file under a tools/ directory they name, or
-# a tools/ module a shipped script imports or names in a string literal.
+# its Makefile, API.md or README.md names, any file under a tools/ directory
+# they name, or a tools/ module a shipped script imports or names in a string
+# literal (with or without the .py).
 #
 # The MODULES list in the Makefile is the authoritative source — if
 # you add a new src/*.s file, add it both to MODULES (Makefile:19)
@@ -103,12 +105,22 @@ CHECK_ONLY=""
 if [[ "$TAG" == "--check" ]]; then
   # In an extracted tarball there is no tag to build from (and any enclosing
   # repository is somebody else's).
+  # Known limits: this is a string compare, so a differently-cased path on
+  # macOS SKIPs; and in --check mode the missing-release-notes message below
+  # names tag 'HEAD'.
   if [[ "$(git rev-parse --show-toplevel 2>/dev/null)" != "$(pwd -P)" ]]; then
     echo "SKIP: tarball completeness needs the git tree"
     exit 0
   fi
   CHECK_ONLY=1
   TAG=HEAD
+  # The file list is this script, the contents are HEAD's: the two must be the
+  # same commit or the verdict is about neither.
+  if ! git show HEAD:tools/build_release.sh | cmp -s - tools/build_release.sh; then
+    echo "tools/build_release.sh differs from HEAD's copy, so --check cannot" \
+      "judge HEAD's file list; commit it first" >&2
+    exit 1
+  fi
 fi
 
 if ! git rev-parse "$TAG" >/dev/null 2>&1; then
@@ -196,17 +208,22 @@ git archive \
   tools/negative tools/debug_u64_hang.py \
   tools/bench_p256.py tools/bench_p384.py \
   README.md API.md docs/precalc-tables.md CHANGELOG.md CLAUDE.md VERSION \
-  "$NOTES" \
+  'docs/RELEASE_NOTES_v*.md' \
+  tools/test_fp256.py tools/test_fp384.py \
+  tools/test_points256.py tools/test_points384.py \
+  tools/test_ecdsa_adversarial.py tools/test_prims_adversarial.py \
+  tools/adv_helpers.py \
   | gzip -n -9 > "$TMP/$OUT"
 
-# Completeness: the sources and root files, everything the shipped Makefile and
-# API.md name, and every tools/ module a shipped script imports, must be in the
+# Completeness: the sources and root files, everything the shipped Makefile,
+# API.md and README.md name, and every tools/ module a shipped script imports,
+# must be in the
 # tarball (a named file only if the tag has it at all -- prose also names files
 # of other repositories).
 mkdir "$TMP/x"
 tar -xzf "$TMP/$OUT" -C "$TMP/x"
 ROOT="$TMP/x/$PREFIX"
-REFS=$(cat "${ROOT}Makefile" "${ROOT}API.md" |
+REFS=$(cat "${ROOT}Makefile" "${ROOT}API.md" "${ROOT}README.md" |
   grep -oE '(tools|docs|cfg)/[A-Za-z0-9_./-]+\.(py|sh|md|json|cfg)' | sort -u)
 MODS=$(grep -rhE --include='*.py' '^[[:space:]]*(from|import) +[A-Za-z_]' "${ROOT}tools" |
   awk '{print $2}' | tr -d ',' | sed 's/^tools\.//' | tr . / | sort -u)
@@ -226,7 +243,7 @@ for f in $REFS; do
   fi
 done
 # `make -C tools/negative` names a directory, not its files.
-for d in $(cat "${ROOT}Makefile" "${ROOT}API.md" |
+for d in $(cat "${ROOT}Makefile" "${ROOT}API.md" "${ROOT}README.md" |
     grep -oE 'tools/[A-Za-z0-9_]+' | sort -u); do
   for f in $(git ls-tree -r --name-only "$TAG" -- "$d/"); do
     if [[ ! -e "$ROOT$f" ]]; then
@@ -235,9 +252,10 @@ for d in $(cat "${ROOT}Makefile" "${ROOT}API.md" |
   done
 done
 # importlib.import_module takes its module name from a variable, so a quoted
-# tool name counts as a use too.
-MODS="$MODS $(grep -rhoE --include='*.py' "[\"'][a-z][a-z0-9_]*[\"']" "${ROOT}tools" |
-  tr -d "\"'" | sort -u)"
+# tool name counts as a use too; so does a quoted file name, which is how a
+# tool is launched as a script.
+MODS="$MODS $(grep -rhoE --include='*.py' "[\"'][a-z][a-z0-9_]*(\.py)?[\"']" "${ROOT}tools" |
+  tr -d "\"'" | sed 's/\.py$//' | sort -u)"
 for m in $MODS; do
   for f in "tools/$m.py" "tools/$m/__init__.py"; do
     if git cat-file -e "${TAG}:$f" 2>/dev/null && [[ ! -e "$ROOT$f" ]]; then
@@ -252,7 +270,7 @@ if [[ -n "$MISSING" ]]; then
 fi
 
 if [[ -n "$CHECK_ONLY" ]]; then
-  echo "tarball file list is complete for HEAD"
+  echo "tarball file list is complete for HEAD (HEAD's files, HEAD's list)"
   exit 0
 fi
 

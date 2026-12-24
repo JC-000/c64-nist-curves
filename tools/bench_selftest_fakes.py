@@ -10,6 +10,8 @@ count and done sentinel.  Each routine can be scripted to misbehave:
 
     "wrong"    write garbage into the output
     "noop"     write no output at all
+    "unreduced"  write fp_mod_add's / fp_mod_sub's result without the
+                 reduction by p (the carry-free row's wrong value is p itself)
     "timeout"  never set the done sentinel (the routine stays in flight)
 
 A `jiffies` entry may be a callable of the trampoline's loop count, and
@@ -129,7 +131,8 @@ class FakeMachine:
             for _ in range(min(loops, 2)):
                 for addr, value in reload:
                     self.mem[addr] = value
-                self._result(name, garbage=(outcome == "wrong"))
+                self._result(name, garbage=(outcome == "wrong"),
+                             unreduced=(outcome == "unreduced"))
         self.done_at = time.monotonic() + self.slow.get(name, 0.0)
         self.mem[DONE] = 0x42
 
@@ -142,7 +145,7 @@ class FakeMachine:
             data = bytes(b ^ 0x5A for b in data)
         self.mem[addr:addr + n] = data
 
-    def _result(self, name, garbage):
+    def _result(self, name, garbage, unreduced=False):
         from tools.vectors import P256_P, P384_P, scalar_mul_oracle
         lab = self.labels
         wide384 = "384" in name
@@ -173,6 +176,7 @@ class FakeMachine:
             return
         a = self._get(ptr("fp_src1"), n)
         op = name.replace("_384", "").replace("384", "")
+        assert not unreduced or op in ("fp_mod_add", "fp_mod_sub"), op
         if op == "fp_mod_inv":
             self._store(lab[f"{fam}_r0"], pow(a, -1, p), n, garbage)
             # src/mod256.s, mod384.s: on return fp_src1 points at the GCD's
@@ -187,7 +191,7 @@ class FakeMachine:
                       garbage)
         elif op in ("fp_mod_add", "fp_mod_sub"):
             v = a + b if op == "fp_mod_add" else a - b
-            self._store(ptr("fp_dst"), v % p, n, garbage)
+            self._store(ptr("fp_dst"), v if unreduced else v % p, n, garbage)
         elif op in ("fp_mul", "fp_sqr"):
             self._store(lab[f"{fam}_wide"], a * b, 2 * n, garbage)
         elif op in ("fp_mod_mul", "fp_mod_sqr"):
@@ -405,6 +409,69 @@ def reporting_legs(check, client_factory, prg_path):
               f"runs={mc.runs} line={_call_line(out, row2)!r}")
 
 
+#: (tool, positional argv, its MHz flag): the diag tools that also reboot.
+_DIAG_CASES = (("diag_verify384_turbo", [], "--target-mhz"),
+               ("debug_u64_hang", ["fp_mul"], "--mhz"))
+
+
+def generation_legs(check, generations, prg_path):
+    """Each tool's REAL main() and run_sweep_for_speed() on each generation.
+
+    The bare run keeps the arguments the tool itself hands
+    reboot_and_prepare, so a boot speed the device lacks (init_mhz=64 on a
+    U64E) reaches set_turbo_mhz here, as it would mid-run after a reboot.
+    `generations` maps a device name to a factory for its fake client.
+    """
+    _diag_generation_legs(check, generations, prg_path)
+    for tool, ((row, _label), _second) in _CASES.items():
+        for dev, make_client in generations.items():
+            client, machine = make_client(), FakeMachine()
+            rc, _out = drive(tool, machine, client, plan=[row],
+                             prg_path=prg_path)
+            set_speeds = [e[2]["CPU Speed"] for e in client.events
+                          if e[0] == "set" and "CPU Speed" in e[2]]
+            check(f"{tool}: {dev} bare run boots and sweeps only speeds the "
+                  f"device has",
+                  rc in (0, None) and bool(machine.runs) and bool(set_speeds)
+                  and all(s in client.cpu_presets for s in set_speeds),
+                  f"rc={rc!r} runs={len(machine.runs)} set={set_speeds}")
+
+        # The leg's own control: the same run with a U64E booted at 64 MHz.
+        m = importlib.import_module(tool)
+        real = m.reboot_and_prepare
+
+        def boot_at_64(*a, **kw):
+            return real(*a, **{**kw, "init_mhz": 64})
+
+        machine = FakeMachine()
+        rc, _out = drive(tool, machine, generations["U64E"](), plan=[row],
+                         prg_path=prg_path,
+                         extra={"reboot_and_prepare": boot_at_64})
+        check(f"{tool}: control -- a 64 MHz boot on a U64E is caught",
+              _unsupported(rc, 64) and not machine.runs,
+              f"rc={rc!r} runs={len(machine.runs)}")
+
+
+def _diag_generation_legs(check, generations, prg_path):
+    """The same question for the diag tools, at their own default speed."""
+    for tool, argv, _flag in _DIAG_CASES:
+        for dev, make_client in generations.items():
+            client = make_client()
+            rc, ev = _drive_diag(tool, argv, client, prg_path)
+            set_speeds = [e[2]["CPU Speed"] for e in ev
+                          if e[0] == "set" and "CPU Speed" in e[2]]
+            check(f"{tool}: {dev} bare run boots at only speeds the device has",
+                  isinstance(rc, _PastTheCheck) and ("reboot",) in ev
+                  and bool(set_speeds)
+                  and all(s in client.cpu_presets for s in set_speeds),
+                  f"rc={rc!r} set={set_speeds}")
+
+
+def _unsupported(rc, mhz):
+    """The harness refusing a speed the device lacks -- not any failure."""
+    return isinstance(rc, ValueError) and f"speed {mhz} not supported" in str(rc)
+
+
 def rescale_legs(check, client_factory, prg_path):
     """A healthy call shorter than one jiffy must still yield a figure."""
     for tool, row in (("bench_p256_u64", "fp_mod_inv"),
@@ -530,6 +597,19 @@ def arm_legs(check, client_factory, prg_path):
                                 prg_path=prg_path)
                 check(f"{tool}: {hits[0]} gates and times cleanly",
                       rc in (0, None), f"rc={rc!r}")
+            for hit in hits:
+                label = hit.split(":")[0]
+                for bad in ("unreduced", "wrong"):
+                    machine = FakeMachine(script={label: [bad] * 20})
+                    rc, out = drive(tool, machine, client_factory(),
+                                    plan=[hit], argv=["--speeds", "16"],
+                                    prg_path=prg_path)
+                    line, rows = _call_line(out, hit), _table_rows(out, hit)
+                    check(f"{tool}: {hit} gate rejects the {bad} result",
+                          rc == 1 and bool(machine.runs)
+                          and "UNVERIFIED" in line
+                          and bool(rows) and "UNVRF" in rows[0],
+                          f"rc={rc!r} line={line!r} rows={rows}")
 
 
 def vice_gate_legs(check):
@@ -542,14 +622,16 @@ def vice_gate_legs(check):
         m = importlib.import_module(tool)
         rows = {r[0]: r for r in m.BENCH_PLAN}
 
-        def run(machine, row, computes=True):
-            """True if the row's gate accepted the output."""
+        def run(machine, row, computes=True, bad=None):
+            """True if the row's gate accepted the output.  `bad` is a
+            FakeMachine outcome: "wrong" or "unreduced"."""
             name, loops, setup, verify, timeout = rows[row]
             label = name.split(":")[0]
 
             def jsr(t, addr, timeout=None):
                 if computes and addr == machine.labels[label]:
-                    machine._result(label, garbage=False)
+                    machine._result(label, garbage=(bad == "wrong"),
+                                    unreduced=(bad == "unreduced"))
 
             with _patched(m, jsr=jsr,
                           write_bytes=lambda t, a, d: t.write_memory(a, d),
@@ -606,6 +688,9 @@ def vice_gate_legs(check):
                       run(FakeMachine(), hit))
                 check(f"{tool}: {hit} gate rejects no output",
                       not run(FakeMachine(), hit, computes=False))
+                for bad in ("unreduced", "wrong"):
+                    check(f"{tool}: {hit} gate rejects the {bad} result",
+                          not run(FakeMachine(), hit, bad=bad))
 
 
 def debug_stream_legs(check, client_factory, prg_path):
@@ -832,9 +917,7 @@ def _drive_diag(modname, argv, client, prg_path):
 
 def diag_legs(check, client, prg_path):
     """t8 finding 8b: the diag tools take a MHz argument and reboot too."""
-    for tool, argv, flag in (
-            ("diag_verify384_turbo", [], "--target-mhz"),
-            ("debug_u64_hang", ["fp_mul"], "--mhz")):
+    for tool, argv, flag in _DIAG_CASES:
         rc, ev = _drive_diag(tool, argv + [flag, "5"], client(), prg_path)
         writes = [e[0] for e in ev if e[0] in ("set", "reboot", "run_prg")]
         check(f"{tool}.main(): C64U {flag} 5 exits 2 before any config "
