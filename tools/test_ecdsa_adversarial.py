@@ -521,6 +521,23 @@ def cases_for(curve, rng, full):
         else:
             A(Case("random", f"seeded random #{i}, s bit flipped", rr,
                    ss ^ bit, hh, px, py, ee))
+
+    # --- 7. cofactor compare loops must reach byte 0 -----------------------
+    # h = 0 and r = s give u1 = 0, u2 = 1: R = Q with Z = 1, so r*Z^2 differs
+    # from R.X exactly where r differs from x(Q). r = x ^ 1 differs in the
+    # least significant byte only, the last one the first compare reads.
+    # Kept at the end so the rng draws above are unchanged.
+    xl, yl = find_point_with_x_in(curve, rng, 2, n - 1)
+    assert 1 <= xl ^ 1 < n
+    A(Case("7-cofactor", "control: r=s=Qx<n, h=0 VALID", xl, xl, H(0), xl, yl,
+           0))
+    A(Case("7-cofactor", "r=s=Qx^1 (byte 0 only), h=0: first compare INVALID",
+           xl ^ 1, xl ^ 1, H(0), xl, yl, 0))
+    # Same for the r + n compare: Qx in [n, p), r = (Qx ^ 1) - n.
+    rl = (xr ^ 1) - n
+    assert 1 <= rl < n and rl + n < p
+    A(Case("7-cofactor", "r+n = Qx^1 (byte 0 only), h=0: second compare "
+           "INVALID", rl, rl, H(0), xr, yr, 0))
     return out
 
 
