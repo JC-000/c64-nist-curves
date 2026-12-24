@@ -415,6 +415,18 @@ def archmut_leg():
             lv.write_bytes(body.replace(
                 line, b".ifndef SHARED_SQTAB_INIT\n" + line + b"\n.endif"))
 
+            # A manifest export gated on one deferral switch without its pair.
+            lm = td / "src" / "lib_manifest.s"
+            line = b".export LIB_NISTCURVES_SHARED_CONSUMES:abs"
+            body = lm.read_bytes()
+            if body.count(line) != 1:
+                fail("archmut", "lib_manifest.s: CONSUMES export line not "
+                                "found once")
+            lm.write_bytes(body.replace(
+                line, b".if .not (.defined(SHARED_SQTAB_INIT) .and "
+                      b"(.not .defined(SHARED_REU_MUL_INIT)))\n" + line
+                      + b"\n.endif"))
+
             def identity_planted(f):
                 os.chdir(td)
                 try:
@@ -424,11 +436,14 @@ def archmut_leg():
 
             expect("gated version equate", ca.version_identity_check,
                    identity_planted, "LIB_NISTCURVES_ABI_VERSION = not exported")
+            expect("gated manifest export", ca.version_identity_check,
+                   identity_planted,
+                   "LIB_NISTCURVES_SHARED_CONSUMES = not exported")
     finally:
         os.chdir(old_cwd)
     if len(failures) == n0:
-        print("[archmut] PASS: excluded member, unreadable export and gated "
-              "version equate are each caught")
+        print("[archmut] PASS: excluded member, unreadable and .mac exports, "
+              "gated version equate and gated manifest export are each caught")
 
 
 def main():

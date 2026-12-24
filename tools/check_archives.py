@@ -1871,6 +1871,14 @@ def version_identity_check(failures):
     # equate gated on a deferral switch vanishes from exactly the archives
     # that consumer links, while every default-build leg stays green. Every
     # subset of SWITCH_UNITS, plus the documented combinations.
+    #
+    # lib_manifest.o likewise, as an export NAME SET: deferral switches move
+    # its values (the §8.0 masks) but no export in src/lib_manifest.s is
+    # conditional, so every configuration exports exactly the names
+    # MANIFEST_VALUES pins for the full archive.
+    #
+    # Not swept: a §1 equate gated on a knob VALUE, and the bare
+    # LIB_ABI_VERSION alias gated on a switch.
     reference = {s: od65_value([obj], s) for s in sorted(MANIFEST_VERSION_SYMS)}
     sets = []
     for mask in range(1 << len(SWITCH_UNITS)):
@@ -1878,9 +1886,11 @@ def version_identity_check(failures):
                       if mask & (1 << i) for x in u]
         sets.append([a for x in unit_names for a in ("-D", x + "=1")])
     sets += [d.split() for d in SWITCH_COMBOS.values()]
-    bad, checked = [], 0
+    bad, checked, mchecked = [], 0, 0
+    manifest_want = set(MANIFEST_VALUES["nistcurves.a"])
     with tempfile.TemporaryDirectory() as td:
         o = Path(td) / "lib_version.o"
+        m = Path(td) / "lib_manifest.o"
         for dargs in sets:
             rc, out = sh(["ca65", "--cpu", "6502", "-I", "src", *dargs,
                           "-o", str(o), "src/lib_version.s"])
@@ -1896,15 +1906,34 @@ def version_identity_check(failures):
                     bad.append(f"[{label}] {sym} = "
                                f"{'not exported' if v is None else v}, "
                                f"default build has {want_v}")
-    if not checked or None in reference.values():
+        for dargs in sets:
+            rc, out = sh(["ca65", "--cpu", "6502", "-I", "src", *dargs,
+                          "-o", str(m), "src/lib_manifest.s"])
+            label = " ".join(a for a in dargs if a != "-D") or "(no switch)"
+            if rc:
+                bad.append(f"[{label}] lib_manifest.s does not assemble: "
+                           f"{out.strip()[:200]}")
+                continue
+            mchecked += 1
+            note_examined(1, "manifest switch configuration")
+            names = od65_names(m, "--dump-exports")
+            for sym in sorted(manifest_want - names):
+                bad.append(f"[{label}] lib_manifest.o: {sym} = not exported")
+            for sym in sorted(names - manifest_want):
+                bad.append(f"[{label}] lib_manifest.o: {sym} exported, not in "
+                           "the §5/§8.0 manifest set")
+    if (not checked or not mchecked or not manifest_want
+            or None in reference.values()):
         failures.append("version identity: the switch sweep had nothing to "
                         "compare")
         print("  IDENTITY FAIL: switch sweep vacuous")
     for b in bad:
-        failures.append(f"version identity: {b} (SPEC §1)")
+        failures.append(f"version identity: {b} (SPEC §1/§5)")
         print(f"  IDENTITY FAIL: {b}")
-    if checked and not bad:
+    if checked and mchecked and not bad:
         print(f"  §1 equates OK under {checked} consumer switch configurations")
+        print(f"  manifest export set OK ({len(manifest_want)} names) under "
+              f"{mchecked} consumer switch configurations")
 
 
 @leg
