@@ -398,6 +398,13 @@ def archmut_leg():
                        lambda f: ca.forbidden_export_source_scan(f, archives),
                        scan_planted, want)
 
+            # The same export through ca65's short macro spelling.
+            planted.write_text(".mac LEAKX m\n  .export m:abs\n.endmac\n"
+                               "LEAKX LIB_SHARED_PRIMITIVES_SQTAB\n")
+            expect("export through .mac",
+                   lambda f: ca.forbidden_export_source_scan(f, archives),
+                   scan_planted, "exports ['LIB_SHARED_PRIMITIVES_SQTAB']")
+
             # A §1 equate gated on a consumer deferral switch.
             shutil.copytree(ROOT / "src", td / "src")
             lv = td / "src" / "lib_version.s"

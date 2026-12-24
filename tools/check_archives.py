@@ -4410,7 +4410,7 @@ def forbidden_export_source_scan(failures, archives):
     forbidden name, in every arm at once. Before matching, each line has
     every one-line, parameterless `.define` expanded (so `.define NCX
     .export` / `NCX sqtab_lo` is read as the export it is). Exports inside a
-    `.macro` whose exported name is a macro parameter -- bare, or through
+    `.macro` (or `.mac`, ca65's short spelling) whose exported name is a macro parameter -- bare, or through
     `.ident(.sprintf("fmt", p...))` -- are expanded against every invocation
     of that macro (precalc_table.inc's §8.4 rows). Fails closed, as
     UNMODELLED: a parameterised `.define` whose body exports, any other
@@ -4426,7 +4426,10 @@ def forbidden_export_source_scan(failures, archives):
       (b) a `.define` redefined after a use: definitions are collected
           population-wide, last one wins, so a use is expanded with the
           final body rather than the body in force at that line.
-    Closing them means reimplementing ca65's macro and define semantics.
+      (c) in the other direction, a false red with no instance in the tree:
+          `.export` followed by punctuation inside a string literal reads as
+          an unmodelled form.
+    Closing (a) and (b) means reimplementing ca65's macro and define semantics.
     The threat model is our own developers, not an adversary, and the built
     sweep (forbidden_export_check) plus the measured base pin
     (sqtab_pin_deferral_check) cover the configurations consumers actually
@@ -4475,12 +4478,12 @@ def forbidden_export_source_scan(failures, archives):
             code = ln.split(";", 1)[0]
             if _SRC_DEFINE_RE.match(code):
                 continue
-            mm = re.match(r"^\s*\.macro\s+(\w+)(.*)$", code, re.I)
+            mm = re.match(r"^\s*\.mac(?:ro)?\s+(\w+)(.*)$", code, re.I)
             if mm:
                 macro = mm.group(1)
                 params = [p.strip() for p in mm.group(2).split(",") if p.strip()]
                 continue
-            if re.match(r"^\s*\.endmacro\b", code, re.I):
+            if re.match(r"^\s*\.endmac(?:ro)?\b", code, re.I):
                 macro, params = None, []
                 continue
             if re.search(r"\.linecont\b", code, re.I):
@@ -4532,7 +4535,7 @@ def forbidden_export_source_scan(failures, archives):
             for i, ln in enumerate(texts[f], 1):
                 code = expand(ln.split(";", 1)[0])
                 inv = re.match(rf"^\s*(?:[A-Za-z_]\w*:)?\s*{macro}\b(?!\s*:)(.*)$", code)
-                if not inv or re.match(r"^\s*\.macro\b", code, re.I):
+                if not inv or re.match(r"^\s*\.mac(?:ro)?\b", code, re.I):
                     continue
                 args = [a.strip() for a in _split_top(inv.group(1))]
                 vals = []
