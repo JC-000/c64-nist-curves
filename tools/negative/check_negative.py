@@ -274,6 +274,15 @@ def survivors_leg():
     explain the finding."""
     n0 = len(failures)
     version = (ROOT / "VERSION").read_text().strip()
+    # The checker's own test: the release tarball ships this leg, and without
+    # this tree's own git it skips the tag half, so that finding cannot appear.
+    sys.path.insert(0, str(ROOT / "tools"))
+    import check_release_state as crs
+    try:
+        crs._require_own_repo()
+        no_tag = ["`## [0.0.1]` has no tag"]
+    except crs.NoGitRepo:
+        no_tag = []
 
     def run(cmd):
         return subprocess.run([sys.executable, *cmd], capture_output=True,
@@ -290,8 +299,7 @@ def survivors_leg():
                  ROOT / "CHANGELOG.md",
                  r"(?m)^(## \[" + re.escape(version) + r"\].*\n)",
                  "\\1\n## [0.0.1] - 2000-01-01\n",
-                 [f"`## [{version}]` section is empty",
-                  "`## [0.0.1]` has no tag"])):
+                 [f"`## [{version}]` section is empty", *no_tag])):
             copy = Path(td) / path.name
             for mutated in (False, True):
                 text, n = path.read_text(), 1
