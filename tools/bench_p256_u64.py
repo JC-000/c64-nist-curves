@@ -176,7 +176,8 @@ def setup_field_wrap(transport, labels):
 
 def setup_field_nocarry(transport, labels):
     """p <= A + B with no carry out: the other route into the subtract-p
-    arm, through fp_cmp."""
+    arm, through fp_cmp.  A + B is exactly p, so fp_cmp walks every byte:
+    the row times the SLOWEST carry-free case."""
     setup_field_ab(transport, labels)
     write_le(transport, labels["fp_tmp1"], P256_P - 1, 32)
     write_le(transport, labels["fp_tmp2"], 1, 32)
