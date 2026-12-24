@@ -1374,9 +1374,9 @@ make lib CONTRACT_DEFINES='-D LIB_NISTCURVES_REU_OFFSET_COMB_P384=0x4000'
 ```
 
 To combine overrides, put several `-D` flags inside one `CONTRACT_DEFINES`.
-A comb offset is rejected at assemble time unless it is page-aligned and its
-table ends inside the bank: P-256 (16 KB) at most `0xC000`, P-384 (24 KB) at
-most `0xA000`. A build that carries both combs also rejects overlapping
+A comb offset is rejected at assemble time unless it is page-aligned, not
+negative, and its table ends inside the bank: P-256 (16 KB) at most `0xC000`,
+P-384 (24 KB) at most `0xA000`. A build that carries both combs also rejects overlapping
 tables. (A P-256-comb-only archive has no P-384 table to check against.)
 
 **§5 manifest equates** (consumer imports for cfg-side fit checks):

@@ -93,6 +93,9 @@ REU_BANKS_INC_INCLUDED = 1
 ; multiply-table banks is NISTCURVES_ASSERT_COMB_BANK, below.
 .assert (LIB_NISTCURVES_REU_OFFSET_COMB_P256 & $00ff) = 0, error, "LIB_NISTCURVES_REU_OFFSET_COMB_P256 must be page-aligned (the code adds only its high byte)"
 .assert (LIB_NISTCURVES_REU_OFFSET_COMB_P384 & $00ff) = 0, error, "LIB_NISTCURVES_REU_OFFSET_COMB_P384 must be page-aligned (the code adds only its high byte)"
+; ca65 compares signed, so a negative offset passes the upper bounds alone.
+.assert LIB_NISTCURVES_REU_OFFSET_COMB_P256 >= 0, error, "LIB_NISTCURVES_REU_OFFSET_COMB_P256 must not be negative"
+.assert LIB_NISTCURVES_REU_OFFSET_COMB_P384 >= 0, error, "LIB_NISTCURVES_REU_OFFSET_COMB_P384 must not be negative"
 .assert LIB_NISTCURVES_REU_OFFSET_COMB_P256 <= $10000 - $4000, error, "P-256 comb table (16 KB) runs past the end of its REU bank: LIB_NISTCURVES_REU_OFFSET_COMB_P256 must be <= $C000"
 .assert LIB_NISTCURVES_REU_OFFSET_COMB_P384 <= $10000 - $6000, error, "P-384 comb table (24 KB) runs past the end of its REU bank: LIB_NISTCURVES_REU_OFFSET_COMB_P384 must be <= $A000"
 
