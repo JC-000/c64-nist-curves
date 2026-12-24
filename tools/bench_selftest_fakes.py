@@ -442,8 +442,13 @@ def generation_legs(check, generations, prg_path):
                          prg_path=prg_path,
                          extra={"reboot_and_prepare": boot_at_64})
         check(f"{tool}: control -- a 64 MHz boot on a U64E is caught",
-              rc not in (0, None) and not machine.runs,
+              _unsupported(rc, 64) and not machine.runs,
               f"rc={rc!r} runs={len(machine.runs)}")
+
+
+def _unsupported(rc, mhz):
+    """The harness refusing a speed the device lacks -- not any failure."""
+    return isinstance(rc, ValueError) and f"speed {mhz} not supported" in str(rc)
 
 
 def rescale_legs(check, client_factory, prg_path):
