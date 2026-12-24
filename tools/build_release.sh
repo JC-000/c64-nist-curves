@@ -7,7 +7,8 @@
 #   tools/build_release.sh --check
 #       Run this file list and its completeness check against HEAD and publish
 #       nothing, so a missing file is found before the tag is cut
-#       (`make check-release-state` runs it). SKIPs outside the git tree.
+#       (`make check-release-state` runs it). Fails if this script has
+#       uncommitted changes. SKIPs outside the git tree.
 #
 # Output: c64-nist-curves-<tag>.tar.gz in the repo root, plus the byte
 # size and SHA256 printed to stdout. The script is location-aware and
@@ -109,6 +110,13 @@ if [[ "$TAG" == "--check" ]]; then
   fi
   CHECK_ONLY=1
   TAG=HEAD
+  # The file list is this script, the contents are HEAD's: the two must be the
+  # same commit or the verdict is about neither.
+  if ! git show HEAD:tools/build_release.sh | cmp -s - tools/build_release.sh; then
+    echo "tools/build_release.sh differs from HEAD's copy, so --check cannot" \
+      "judge HEAD's file list; commit it first" >&2
+    exit 1
+  fi
 fi
 
 if ! git rev-parse "$TAG" >/dev/null 2>&1; then
@@ -252,7 +260,7 @@ if [[ -n "$MISSING" ]]; then
 fi
 
 if [[ -n "$CHECK_ONLY" ]]; then
-  echo "tarball file list is complete for HEAD"
+  echo "tarball file list is complete for HEAD (HEAD's files, HEAD's list)"
   exit 0
 fi
 
