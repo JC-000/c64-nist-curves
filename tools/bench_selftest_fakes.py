@@ -409,6 +409,11 @@ def reporting_legs(check, client_factory, prg_path):
               f"runs={mc.runs} line={_call_line(out, row2)!r}")
 
 
+#: (tool, positional argv, its MHz flag): the diag tools that also reboot.
+_DIAG_CASES = (("diag_verify384_turbo", [], "--target-mhz"),
+               ("debug_u64_hang", ["fp_mul"], "--mhz"))
+
+
 def generation_legs(check, generations, prg_path):
     """Each tool's REAL main() and run_sweep_for_speed() on each generation.
 
@@ -417,6 +422,7 @@ def generation_legs(check, generations, prg_path):
     U64E) reaches set_turbo_mhz here, as it would mid-run after a reboot.
     `generations` maps a device name to a factory for its fake client.
     """
+    _diag_generation_legs(check, generations, prg_path)
     for tool, ((row, _label), _second) in _CASES.items():
         for dev, make_client in generations.items():
             client, machine = make_client(), FakeMachine()
@@ -444,6 +450,21 @@ def generation_legs(check, generations, prg_path):
         check(f"{tool}: control -- a 64 MHz boot on a U64E is caught",
               _unsupported(rc, 64) and not machine.runs,
               f"rc={rc!r} runs={len(machine.runs)}")
+
+
+def _diag_generation_legs(check, generations, prg_path):
+    """The same question for the diag tools, at their own default speed."""
+    for tool, argv, _flag in _DIAG_CASES:
+        for dev, make_client in generations.items():
+            client = make_client()
+            rc, ev = _drive_diag(tool, argv, client, prg_path)
+            set_speeds = [e[2]["CPU Speed"] for e in ev
+                          if e[0] == "set" and "CPU Speed" in e[2]]
+            check(f"{tool}: {dev} bare run boots at only speeds the device has",
+                  isinstance(rc, _PastTheCheck) and ("reboot",) in ev
+                  and bool(set_speeds)
+                  and all(s in client.cpu_presets for s in set_speeds),
+                  f"rc={rc!r} set={set_speeds}")
 
 
 def _unsupported(rc, mhz):
@@ -896,9 +917,7 @@ def _drive_diag(modname, argv, client, prg_path):
 
 def diag_legs(check, client, prg_path):
     """t8 finding 8b: the diag tools take a MHz argument and reboot too."""
-    for tool, argv, flag in (
-            ("diag_verify384_turbo", [], "--target-mhz"),
-            ("debug_u64_hang", ["fp_mul"], "--mhz")):
+    for tool, argv, flag in _DIAG_CASES:
         rc, ev = _drive_diag(tool, argv + [flag, "5"], client(), prg_path)
         writes = [e[0] for e in ev if e[0] in ("set", "reboot", "run_prg")]
         check(f"{tool}.main(): C64U {flag} 5 exits 2 before any config "
