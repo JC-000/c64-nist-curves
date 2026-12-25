@@ -9,10 +9,10 @@
 ;       the CPU for the transfer (never observed; 0 of 19 416 calls on
 ;       U64E fw 3.15 @ 48 MHz needed a second read), and
 ;   (b) leave a post-execute settle meeting the empirically bracketed
-;       floor -- the hazard that WAS observed: on U64E fw 3.15 at 48 MHz
-;       the REU's post-transfer autoload/restore outlasts the turbo CPU,
-;       and the very next REU register write lands on a busy controller
-;       (wrong row -> wrong products -> silent wrong crypto). Measured
+;       floor. On U64E fw 3.15 @ 48 MHz, no settle = silent wrong crypto; a delay alone fixes
+;       it. No measurement says which next access is sensitive: a REU register write or the
+;       first landing-buffer read (contract#144). The asserts below measure ONLY the write
+;       distance (the fp_sqr diagonal reads the buffer ~15 cy after execute). Measured
 ;       floor: >= 49 cycles @ 48 MHz, U64E fw 3.15. UNBRACKETED at 64 MHz.
 ;
 ; Two forms, chosen per site by how soon the NEXT REU register access is:

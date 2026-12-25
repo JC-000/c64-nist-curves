@@ -76,7 +76,7 @@ def build_nested_trampoline(routine_addr, outer):
     Layout (verified offsets):
         00 A9 outer    ; LDA #outer
         02 8D 21 C0    ; STA $C021         (outer counter)
-        05 A9 FF       ; LDA #$FF          (outer_top:)
+        05 A9 00       ; LDA #$00          (outer_top:)
         07 8D 20 C0    ; STA $C020         (reset inner counter)
         0A 20 lo hi    ; JSR routine       (inner_loop:)
         0D CE 20 C0    ; DEC $C020
@@ -85,15 +85,15 @@ def build_nested_trampoline(routine_addr, outer):
         15 D0 EE       ; BNE outer_top     (back 18 bytes to $05)
         17 60          ; RTS
 
-    Inner runs 256 iterations (LDA #$FF=255 stores, DEC, BNE), the
-    iteration on which DEC produces $00 falls through. So per outer-lap
-    the routine is JSR'd exactly 256 times (the $FF→$FE→...→$00 path).
+    The inner counter starts at 0, so the first DEC gives $FF and the
+    256th gives $00 and falls through: exactly 256 JSRs per outer lap.
+    (Starting at $FF made 255.)
     """
     assert 1 <= outer <= 255
     return bytes([
         0xA9, outer,
         0x8D, 0x21, 0xC0,
-        0xA9, 0xFF,
+        0xA9, 0x00,
         0x8D, 0x20, 0xC0,
         0x20, routine_addr & 0xFF, (routine_addr >> 8) & 0xFF,
         0xCE, 0x20, 0xC0,
@@ -127,6 +127,19 @@ def bench_loop(transport, labels, routine_addr, trampoline, iters_per_call,
     return jiffies, total_cycles, total_cycles / total_iters
 
 
+def poison_wide(transport, addr, n):
+    write_bytes(transport, addr, bytes([0xA5]) * (2 * n))
+
+
+def gate_product(transport, name, addr, n, expected, bad):
+    """One-shot oracle gate: the last call's double-width product."""
+    got = int.from_bytes(read_bytes(transport, addr, 2 * n), "little")
+    if got != expected:
+        bad.append(name)
+        print(f"UNVERIFIED: {name} product does not match Python's; "
+              f"its cycle figure is invalid")
+
+
 def main():
     os.chdir(PROJECT_ROOT)
 
@@ -147,7 +160,8 @@ def main():
         "reu_fetch_mul_row", "mul_8x8", "mul_cached_a",
         "fp_mul", "fp_sqr", "fp_mul_384", "fp_sqr_384",
         "fp_src1", "fp_src2", "fp_dst",
-        "fp_tmp1", "fp_tmp2", "fp_tmp3",
+        "fp_tmp1", "fp_tmp2", "fp_tmp3", "fp_wide",
+        "fp384_tmp1", "fp384_tmp2", "fp384_tmp3", "fp384_wide",
         "bench_start", "bench_stop", "bench_ticks",
         "vic_blank", "vic_unblank",
     ]
@@ -196,8 +210,8 @@ def main():
         # and the comment claiming it picked "a representative DMA target" was
         # false the moment #153 landed.
         #
-        # build_nested_trampoline's inner counter reset is `LDA #$FF` /
-        # `STA $C020`, so A is $FF at the JSR and row 255 is what gets fetched.
+        # build_nested_trampoline's inner counter reset is `LDA #$00` /
+        # `STA $C020`, so A is 0 at the first JSR of each lap (row 0).
         # That is fine and is now deliberate rather than accidental: the DMA
         # cost is a fixed 512-byte transfer regardless of row, which is why
         # this failed silently instead of showing up as a wrong number.
@@ -243,16 +257,20 @@ def main():
         loop_overhead = noop_per_iter
 
         # --- 4. fp_mul / fp_sqr (P-256) ---
+        bad = []
         write_bytes(transport, labels["fp_tmp1"], int_to_le_bytes(OPERAND_A_256, 32))
         write_bytes(transport, labels["fp_tmp2"], int_to_le_bytes(OPERAND_B_256, 32))
         set_ptr(transport, labels["fp_src1"], labels["fp_tmp1"])
         set_ptr(transport, labels["fp_src2"], labels["fp_tmp2"])
         set_ptr(transport, labels["fp_dst"], labels["fp_tmp3"])
         tramp_fpmul = build_single_loop_trampoline(labels["fp_mul"], 20)
+        poison_wide(transport, labels["fp_wide"], 32)
         j, total, per_iter = bench_loop(
             transport, labels, labels["fp_mul"],
             tramp_fpmul, iters_per_call=20, timeout=120.0)
         fp_mul_256 = per_iter
+        gate_product(transport, "fp_mul", labels["fp_wide"], 32,
+                     OPERAND_A_256 * OPERAND_B_256, bad)
         print(f"fp_mul   (P-256) : {j:5d} jiffies, {total:>9.0f} cy total, "
               f"{per_iter:>8.0f} cy/call (20 calls)")
 
@@ -260,38 +278,51 @@ def main():
         set_ptr(transport, labels["fp_src1"], labels["fp_tmp1"])
         set_ptr(transport, labels["fp_dst"], labels["fp_tmp3"])
         tramp_fpsqr = build_single_loop_trampoline(labels["fp_sqr"], 20)
+        poison_wide(transport, labels["fp_wide"], 32)
         j, total, per_iter = bench_loop(
             transport, labels, labels["fp_sqr"],
             tramp_fpsqr, iters_per_call=20, timeout=120.0)
         fp_sqr_256 = per_iter
+        gate_product(transport, "fp_sqr", labels["fp_wide"], 32,
+                     OPERAND_A_256 * OPERAND_A_256, bad)
         print(f"fp_sqr   (P-256) : {j:5d} jiffies, {total:>9.0f} cy total, "
               f"{per_iter:>8.0f} cy/call (20 calls)")
 
         # --- 5. fp_mul_384 / fp_sqr_384 ---
-        write_bytes(transport, labels["fp_tmp1"], int_to_le_bytes(OPERAND_A_384, 48))
-        write_bytes(transport, labels["fp_tmp2"], int_to_le_bytes(OPERAND_B_384, 48))
-        set_ptr(transport, labels["fp_src1"], labels["fp_tmp1"])
-        set_ptr(transport, labels["fp_src2"], labels["fp_tmp2"])
-        set_ptr(transport, labels["fp_dst"], labels["fp_tmp3"])
+        write_bytes(transport, labels["fp384_tmp1"], int_to_le_bytes(OPERAND_A_384, 48))
+        write_bytes(transport, labels["fp384_tmp2"], int_to_le_bytes(OPERAND_B_384, 48))
+        set_ptr(transport, labels["fp_src1"], labels["fp384_tmp1"])
+        set_ptr(transport, labels["fp_src2"], labels["fp384_tmp2"])
+        set_ptr(transport, labels["fp_dst"], labels["fp384_tmp3"])
         tramp_fpmul384 = build_single_loop_trampoline(labels["fp_mul_384"], 10)
+        poison_wide(transport, labels["fp384_wide"], 48)
         j, total, per_iter = bench_loop(
             transport, labels, labels["fp_mul_384"],
             tramp_fpmul384, iters_per_call=10, timeout=180.0)
         fp_mul_384 = per_iter
+        gate_product(transport, "fp_mul_384", labels["fp384_wide"], 48,
+                     OPERAND_A_384 * OPERAND_B_384, bad)
         print(f"fp_mul_384       : {j:5d} jiffies, {total:>9.0f} cy total, "
               f"{per_iter:>8.0f} cy/call (10 calls)")
 
-        set_ptr(transport, labels["fp_src1"], labels["fp_tmp1"])
-        set_ptr(transport, labels["fp_dst"], labels["fp_tmp3"])
+        set_ptr(transport, labels["fp_src1"], labels["fp384_tmp1"])
+        set_ptr(transport, labels["fp_dst"], labels["fp384_tmp3"])
         tramp_fpsqr384 = build_single_loop_trampoline(labels["fp_sqr_384"], 10)
+        poison_wide(transport, labels["fp384_wide"], 48)
         j, total, per_iter = bench_loop(
             transport, labels, labels["fp_sqr_384"],
             tramp_fpsqr384, iters_per_call=10, timeout=180.0)
         fp_sqr_384 = per_iter
+        gate_product(transport, "fp_sqr_384", labels["fp384_wide"], 48,
+                     OPERAND_A_384 * OPERAND_A_384, bad)
         print(f"fp_sqr_384       : {j:5d} jiffies, {total:>9.0f} cy total, "
               f"{per_iter:>8.0f} cy/call (10 calls)")
 
         mgr.release(inst)
+
+    if bad:
+        print(f"FAILED: UNVERIFIED {', '.join(bad)}; no derived figures")
+        sys.exit(1)
 
     # ------------------------------------------------------------------
     # Derived quantities

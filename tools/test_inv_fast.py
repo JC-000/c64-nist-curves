@@ -6,6 +6,8 @@ using the C64 jiffy clock, comparing to the legacy binary-GCD fp_mod_inv.
 
 Usage:
     python3 tools/test_inv_fast.py [--seed S] [--skip-slow] [--verbose]
+
+    C64_PRG_NAME / C64_LABELS_NAME select another build under build/.
 """
 
 import os
@@ -20,24 +22,16 @@ from c64_test_harness import (
 )
 
 PROJECT_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-PRG_PATH = os.path.join(PROJECT_ROOT, "build", "nist-curves.prg")
-LABELS_PATH = os.path.join(PROJECT_ROOT, "build", "labels.txt")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from audit_common import (  # noqa: E402
+    LABELS_PATH, PRG_PATH, exit_status, init_timeout, reject_unknown_args,
+    vice_reu_args, warn_if_vice_running,
+)
 
 P256 = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
 
 VERBOSE = False
 SKIP_SLOW = False
-
-
-def _warn_if_vice_running():
-    import subprocess, sys
-    try:
-        res = subprocess.run(["pgrep", "-c", "x64sc"], capture_output=True, text=True, timeout=2)
-        n = int(res.stdout.strip() or "0")
-        if n > 0:
-            print(f"WARNING: {n} other x64sc instance(s) already running - wall-clock timings may be unreliable.", file=sys.stderr)
-    except Exception:
-        pass  # preflight must never block test execution
 
 
 def int_to_le(v, n=32):
@@ -194,11 +188,12 @@ def run_tests(transport, labels, seed):
 
 def main():
     global VERBOSE, SKIP_SLOW
-    _warn_if_vice_running()
+    warn_if_vice_running()
     os.chdir(PROJECT_ROOT)
 
     seed = random.randint(0, 2**32 - 1)
     args = sys.argv[1:]
+    reject_unknown_args(args, __doc__, ("--verbose", "--skip-slow"), ("--seed",))
     i = 0
     while i < len(args):
         if args[i] == "--seed" and i + 1 < len(args):
@@ -223,6 +218,7 @@ def main():
     if not os.path.exists(PRG_PATH):
         print(f"FATAL: {PRG_PATH} not found")
         sys.exit(1)
+    print(f"PRG under test: {PRG_PATH}")
 
     labels = Labels.from_file(LABELS_PATH)
     required = ["fp_mod_inv_fast", "fp_mod_mul", "fp_src1", "fp_src2",
@@ -234,7 +230,7 @@ def main():
             sys.exit(1)
 
     config = ViceConfig(prg_path=PRG_PATH, warp=True, ntsc=True, sound=False,
-                        extra_args=["-reu", "-reusize", "512"])
+                        extra_args=vice_reu_args())
     with ViceInstanceManager(config=config,
                              port_range_start=6531,
                              port_range_end=6551) as mgr:
@@ -252,7 +248,7 @@ def main():
         print("Waiting for init sentinel...")
         start = time.time()
         sentinel_ok = False
-        while time.time() - start < 600.0:
+        while time.time() - start < init_timeout(600):
             sentinel = read_bytes(transport, 0x02A7, 1)
             if sentinel[0] == 0x42:
                 sentinel_ok = True
@@ -279,8 +275,9 @@ def main():
         mgr.release(inst)
 
     total = passed + failed
-    print(f"\nResults: {passed}/{total} passed")
-    sys.exit(0 if failed == 0 else 1)
+    print(f"\nResults: {passed}/{total} passed (seed {seed})")
+    print(f"PRG under test: {PRG_PATH}")
+    sys.exit(exit_status(passed, failed))
 
 
 if __name__ == "__main__":

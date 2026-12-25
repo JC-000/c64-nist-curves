@@ -20,9 +20,10 @@ sys.path.insert(0, os.path.join(PROJECT_ROOT, "tools"))
 
 from c64_test_harness import (  # noqa: E402
     Labels, ViceConfig, ViceInstanceManager,
-    read_bytes, write_bytes, jsr, wait_for_text,
+    read_bytes, write_bytes, jsr,
 )
 from vectors import P256  # noqa: E402
+from diag_fp_mul import wait_for_init  # noqa: E402
 
 PRG_PATH = os.path.join(PROJECT_ROOT, "build", "nist-curves.prg")
 LABELS_PATH = os.path.join(PROJECT_ROOT, "build", "labels.txt")
@@ -47,19 +48,20 @@ def main():
         inst = mgr.acquire()
         print(f"VICE PID={inst.pid}, port={inst.port}")
         transport = inst.transport
-        wait_for_text(transport, "READY.", timeout=600.0, verbose=False)
+        print("Waiting for init sentinel...")
+        if not wait_for_init(transport):
+            print("FATAL: init sentinel not set within timeout")
+            mgr.release(inst)
+            sys.exit(1)
         write_bytes(transport, 0x0339, bytes([0x4C, 0x39, 0x03]))
-        print("Init tables...")
-        jsr(transport, labels["sqtab_init"], timeout=30.0)
-        jsr(transport, labels["reu_mul_init"], timeout=300.0)
-        print("Tables ready.")
 
         # Write a fixed pattern to fp_tmp3
         pattern = bytes([0xA5, 0x5A] * 16)
         write_bytes(transport, labels["fp_tmp3"], pattern)
         # Verify initial write matches
         first = read_bytes(transport, labels["fp_tmp3"], 32)
-        if first != pattern:
+        first_bad = first != pattern
+        if first_bad:
             print(f"FAIL: first read != pattern\n  pattern={pattern.hex()}\n  first  ={first.hex()}")
 
         mismatches = 0
@@ -102,7 +104,7 @@ def main():
 
         mgr.release(inst)
 
-    sys.exit(0 if (mismatches + mismatches2) == 0 else 1)
+    sys.exit(0 if (first_bad + mismatches + mismatches2) == 0 else 1)
 
 
 if __name__ == "__main__":

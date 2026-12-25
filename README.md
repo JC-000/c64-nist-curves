@@ -80,10 +80,10 @@ python3 tools/test_reu_mul_u64.py # SPEC §8.2 REU DMA settle probe on U64 hardw
                                   #    need no device.)
 python3 tools/test_ecdsa_verify.py       # ECDSA verify (RFC 6979 + CAVP SigVer, Result codes asserted)
 python3 tools/test_ecdsa_adversarial.py  # adversarial ECDSA verify (hazmat oracle; Q-gate, range, h>=n, cofactor ...)
-python3 tools/test_prims_adversarial.py  # adversarial field/point/SHA (flags, degeneracies, k edges; F-1 hangs RED(known))
+python3 tools/test_prims_adversarial.py  # adversarial field/point/SHA (flags, degeneracies, k edges; F-1 hang cases, fixed by issue #132)
 ```
 
-U64 benchmarks require `U64_HOST` set or the device at the default address.
+U64 benchmarks require `U64_HOST=<ip>`; there is no default address.
 They use `DeviceLock` for cross-process serialization and oracle-gate every
 routine identically to the VICE benches.
 
@@ -219,8 +219,8 @@ a 51.7 s floor. Quadrupling the clock 16→64 MHz improves verify wall by
 only ~1.5×.
 
 The **`FP_ONCHIP_MUL` turbo profile** (v0.5.0) computes multiply rows
-on-chip via the quarter-square `ct_mul_8x8` instead of DMA-fetching
-them. Measured, oracle-gated (C64U):
+on-chip with an inline quarter-square (not constant-time; only the `a*a`
+diagonal term calls `ct_mul_8x8`) instead of DMA-fetching them. Measured, oracle-gated (C64U):
 
 | `ecdsa_verify_256` wall | 16 MHz | 48 MHz | 64 MHz |
 |---|---|---|---|
@@ -258,8 +258,9 @@ curves: P-256 `ec_scalar_mul` drops from 91.9M cycles (89.87 s) to 47.8M
 cycles (46.73 s), a further **-48.0%** on top of Wave 5. P-384
 `ec_scalar_mul_384` drops from 270.6M (264.57 s) to 134.4M (131.43 s),
 **-50.3%**. Cumulatively versus the wNAF-5 baseline both curves are now
-~4.3-5.0x faster in scalar multiply. Boot time grows by ~90 seconds to
-build the 16 KB / 24 KB precompute tables in REU bank 2.
+~4.3-5.0x faster in scalar multiply. Building the 16 KB / 24 KB precompute
+tables in REU bank 2 costs ~51 minutes of 1 MHz time at boot (default
+profile; see the boot-cost note below).
 
 ### ECDSA verify / variable-base scalar_mul bench (U64E)
 
@@ -572,7 +573,7 @@ Inputs are big-endian because that's the wire format for X.509 / ASN.1
 signatures and the SHA-2 digest spec. Internally the verifier calls
 `fp_reverse32` / `fp_reverse48` to translate to the library's native
 little-endian layout before driving `ec_scalar_mul`, `ec_scalar_mul_var`,
-`ec_point_add`, and `fp_mod_inv` under the hood.
+`ec_point_add_jj`, and `fp_mod_inv` under the hood.
 
 ### c64-https wiring example (ca65)
 

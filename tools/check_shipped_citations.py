@@ -28,6 +28,16 @@ FILE_LINE = re.compile(
 # "line 85", "lines 85, 140", "(lines 76, 196 ...)" -- also when the number
 # wraps onto the next comment line ("lines\n; 76, ...", "lines\n    # 76").
 LINE_WORD = re.compile(r"\blines?(?:\s|[;#])+\d+", re.IGNORECASE)
+# The permalink spelling, `src/fp256.s#L206`, `...?plain=1#L206-L210`.
+# Known limits: it also flags an immediate such as `lda #L1`; no pattern sees
+# `file.s:L206`, `file.s L206`, `file.s#206` or `line ~206`.
+LINE_ANCHOR = re.compile(r"#L\d+")
+PATTERNS = (FILE_LINE, LINE_WORD, LINE_ANCHOR)
+
+# One match each, and none: a pattern that rots would otherwise pass silently.
+CONTROLS = ("src/fp256.s:206", "fp256.s(206)", "see lines\n; 76",
+            "src/fp256.s#L206", "fp256.s?plain=1#L206")
+ANTI_CONTROLS = ("src/fp256.s `fp_mul`", "#LIB_NISTCURVES", "lda #<label")
 
 # Known members of the shipped set; their absence means the scan is looking
 # at the wrong directory or `make lib` stopped shipping them.
@@ -48,6 +58,12 @@ def shipped_files(lib_dir):
 def main():
     lib_dir = sys.argv[1] if len(sys.argv) > 1 else "build/lib"
     failures = []
+    for sample in CONTROLS:
+        if not any(rx.search(sample) for rx in PATTERNS):
+            failures.append(f"self-test: citation {sample!r} is not seen")
+    for sample in ANTI_CONTROLS:
+        if any(rx.search(sample) for rx in PATTERNS):
+            failures.append(f"self-test: non-citation {sample!r} is flagged")
     files = shipped_files(lib_dir)
     names = {os.path.basename(p) for p in files}
     if not files:
@@ -66,7 +82,7 @@ def main():
             failures.append(f"{path}: not UTF-8 text ({e.reason}); a "
                             "non-text file in the shipped set is itself wrong")
             continue
-        for rx in (FILE_LINE, LINE_WORD):
+        for rx in PATTERNS:
             for m in rx.finditer(text):
                 hits += 1
                 n = text.count("\n", 0, m.start()) + 1

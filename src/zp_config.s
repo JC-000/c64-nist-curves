@@ -38,8 +38,8 @@
 ; cannot drift from the address defined here. Issue #154, ruled upstream at
 ; SPEC v1.2.2 (c64-lib-contract#188).
 ;
-; Default layout below mirrors the historical c64-x25519 allocation and
-; leaves the BASIC/KERNAL ZP regions free.
+; Layout mirrors c64-x25519's. It OVERLAPS BASIC's zero page, incl. TXTTAB/VARTAB ($2C/$2D):
+; before returning to BASIC restore $2B-$2E, or relocate fp_mul_i/_j (API.md §4).
 ; =============================================================================
 
 .segment "ZEROPAGE"
@@ -86,6 +86,40 @@
   ec_scalar_ptr  = $3b                  ; ZP pointer to 32-byte scalar k
 .endif
 
+; --- Legacy bare names are not override knobs ---
+; `-D zp_tmp1=<addr>` must fail: the slot is nistcurves_zp_tmp1, and a silently
+; ignored override leaves the library on the default address. Defining the
+; bare name here (NOT exporting it) makes that -D collide:
+; "Symbol 'zp_tmp1' is already defined".
+zp_tmp1 = nistcurves_zp_tmp1
+zp_tmp2 = nistcurves_zp_tmp2
+zp_ptr1 = nistcurves_zp_ptr1
+zp_ptr2 = nistcurves_zp_ptr2
+
+; --- Claimed slots must stay in zero page and must not overlap ---
+; $00/$01 are the 6510 port, and a 2-byte pointer at $FF has its high byte at
+; $00.
+; Only the slots an arm claims (exports, below) are compared: a slot no object
+; in that archive uses is free for the consumer to reuse.
+.macro zp_apart n1, s1, n2, s2
+  .assert (n1 + s1 <= n2) .or (n2 + s2 <= n1), error, .concat("ZP slots overlap: ", .string(n1), " and ", .string(n2))
+.endmacro
+; One slot against every slot listed after it.
+.macro zp_one n1,s1, n2,s2, n3,s3, n4,s4, n5,s5, n6,s6, n7,s7, n8,s8, n9,s9, n10,s10, n11,s11, n12,s12
+  .ifnblank n2
+    zp_apart n1,s1, n2,s2
+    zp_one n1,s1, n3,s3, n4,s4, n5,s5, n6,s6, n7,s7, n8,s8, n9,s9, n10,s10, n11,s11, n12,s12
+  .endif
+.endmacro
+; Every slot of the list in range, and every pair apart.
+.macro zp_disjoint n1,s1, n2,s2, n3,s3, n4,s4, n5,s5, n6,s6, n7,s7, n8,s8, n9,s9, n10,s10, n11,s11, n12,s12
+  .ifnblank n1
+    .assert (n1 >= $02) .and (n1 + s1 <= $100), error, .concat("ZP slot outside $02..$FF: ", .string(n1))
+    zp_one n1,s1, n2,s2, n3,s3, n4,s4, n5,s5, n6,s6, n7,s7, n8,s8, n9,s9, n10,s10, n11,s11, n12,s12
+    zp_disjoint n2,s2, n3,s3, n4,s4, n5,s5, n6,s6, n7,s7, n8,s8, n9,s9, n10,s10, n11,s11, n12,s12
+  .endif
+.endmacro
+
 ; --- Exports ---
 ; Each archive exports only the slots its own objects `.importzp`
 ; (issues #88 / #90). Over-claiming is NOT harmless on this machine: on a C64
@@ -128,12 +162,15 @@
 .if .defined(LIB_P256_VERIFY_ONLY) .or .defined(LIB_P384_VERIFY_ONLY) .or .defined(LIB_P384_CURVE_ONLY)
   .exportzp fp_src1, fp_src2, fp_dst, fp_misc, fp_carry, fp_mul_i, fp_mul_j
   .exportzp ec_scalar_ptr, nistcurves_zp_ptr2
+  zp_disjoint fp_src1,2, fp_src2,2, fp_dst,2, fp_misc,2, fp_carry,1, fp_mul_i,1, fp_mul_j,1, ec_scalar_ptr,2, nistcurves_zp_ptr2,2
 .elseif .defined(LIB_P256_COMB_ONLY)
   .exportzp fp_src1, fp_src2, fp_dst, fp_misc, fp_carry, fp_mul_i, fp_mul_j
   .exportzp ec_scalar_ptr, nistcurves_zp_ptr1, nistcurves_zp_ptr2
+  zp_disjoint fp_src1,2, fp_src2,2, fp_dst,2, fp_misc,2, fp_carry,1, fp_mul_i,1, fp_mul_j,1, ec_scalar_ptr,2, nistcurves_zp_ptr1,2, nistcurves_zp_ptr2,2
 .else
   .exportzp nistcurves_zp_tmp1, nistcurves_zp_tmp2
   .exportzp nistcurves_zp_ptr1, nistcurves_zp_ptr2
   .exportzp fp_src1, fp_src2, fp_dst, fp_misc, fp_carry, fp_mul_i, fp_mul_j
   .exportzp ec_scalar_ptr
+  zp_disjoint fp_src1,2, fp_src2,2, fp_dst,2, fp_misc,2, fp_carry,1, fp_mul_i,1, fp_mul_j,1, ec_scalar_ptr,2, nistcurves_zp_tmp1,1, nistcurves_zp_tmp2,1, nistcurves_zp_ptr1,2, nistcurves_zp_ptr2,2
 .endif

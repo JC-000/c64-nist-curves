@@ -44,8 +44,9 @@ Four layers, from most authoritative to least:
    used only for point addition / point doubling reference
    values, because `cryptography` does not expose affine add.
    Every such helper is self-checked at test startup
-   (`self_check()` verifies `affine_add(kG, G) == (k+1)G` against
-   the oracle).
+   (`self_check()` verifies `affine_add(kG, G) == (k+1)G`,
+   `affine_double(kG) == (2k)G` and a `jacobian_to_affine` round
+   trip against the oracle).
 
 Plus two process invariants for the Python test code itself:
 
@@ -83,6 +84,8 @@ Plus two process invariants for the Python test code itself:
 | `nist_p384_ecdh.rsp` | 25 NIST CAVP KAS ECC CDH KATs for P-384 (scalar, scalar * G). |
 | `nist_p256_kat.rsp` | Field-KAT bundle: FIPS 186-5 curve params + `[KG k=N]` + `[EcPoint tcId=N]` for P-256. |
 | `nist_p384_kat.rsp` | Field-KAT bundle: FIPS 186-5 curve params + `[KG k=N]` + `[EcPoint tcId=N]` for P-384. |
+| `nist_p256_sigver.rsp` | NIST CAVP ECDSA SigVer vectors for P-256. |
+| `nist_p384_sigver.rsp` | NIST CAVP ECDSA SigVer vectors for P-384. |
 | `README.md` | This file. |
 
 ## Sources
@@ -119,8 +122,9 @@ per curve.
 * **Sections:** D.1.2.3 (P-256), D.1.2.4 (P-384)
 * Used directly in `constants.py`. `constants.py` has a
   module-load-time self-check asserting `Gy^2 == Gx^3 + a*Gx + b
-  mod p` for both curves, so tampering with a single constant
-  breaks import.
+  mod p` for both curves, and `loader.py` asserts at import that
+  `(n-1)G == -G` (the equation does not involve n), so tampering
+  with a single constant breaks import.
 
 ### Wycheproof ECDH EcPoint (for the `[EcPoint tcId=N]` anchors)
 

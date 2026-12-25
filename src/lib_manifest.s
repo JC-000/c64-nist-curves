@@ -346,6 +346,10 @@
 ; entry is gone and the total returns to the first six blocks plus
 ; reu_fetch_mul_row's 20.
 ;
+; Since issue #130 the measured DMA-profile cold set is 1844 (1850
+; declared). check-archives now measures it from the built
+; members and requires COLD_BYTES >= that.
+;
 ; The re-measurement (od65 segment sums cross-validated against
 ; `ld65 -m` links, which is why it lands 3 B off this labels.txt address
 ; sweep) gives 1835; declared 1840 below, margin ~0.3%.
@@ -370,11 +374,12 @@
 ; variable-base scalar mul. That isn't code+rodata though, so it stays
 ; out of this number per SPEC §5 wording.
 ; -----------------------------------------------------------------------------
-; FP_ONCHIP_MUL: the cold set is materially the same blocks minus one --
-; sqtab_init remains the one mandatory boot step, ct_mul_8x8 remains
-; boot/diag-only (the issue #71 row generator inlines its own
-; quarter-square), but the onchip ARCHIVES do not ship reu_mul_init.o at
-; all (issue #81), so its ~186-200 B boot-only body drops out. Unlike
+; FP_ONCHIP_MUL: sqtab_init remains the one mandatory boot step and is cold,
+; but ct_mul_8x8 and its product cells (63 B) are RESIDENT here: og_common
+; jsr's the body once per generated row, for the diagonal product (only the
+; off-diagonal products are inlined, issue #71). The onchip ARCHIVES also do
+; not ship reu_mul_init.o at all (issue #81), so its ~186-200 B boot-only
+; body drops out. Unlike
 ; RESIDENT_BYTES that difference does NOT fall inside ±5%: it is 9% on
 ; the full archive and 26-35% on the minimal ones, so COLD is keyed on
 ; variant AND profile (nested form below, same shape as
@@ -389,18 +394,19 @@
 ; LIB_P256_VERIFY_ONLY / LIB_P384_VERIFY_ONLY / LIB_P384_CURVE_ONLY
 ; (issue #90): none of the three ships ec_precompute_* (no comb),
 ; inv256.o (no fp_mod_inv_fast / fp_inv_exp_p2), or the other curve, so
-; their cold set is sqtab_init + ct_mul_8x8 + reu_fetch_mul_row, plus
-; reu_mul_init only in the DMA profile:
+; their cold set is sqtab_init + ct_mul_8x8 + reu_fetch_mul_row +
+; reu_mul_init in the DMA profile, and sqtab_init alone onchip:
 ;
 ;   variant                | DMA | onchip
 ;   -----------------------+-----+-------
-;   LIB_P256_VERIFY_ONLY   | 430 |  240
-;   LIB_P384_VERIFY_ONLY   | 430 |  240
-;   LIB_P384_CURVE_ONLY    | 430 |  240
+;   LIB_P256_VERIFY_ONLY   | 440 |  250
+;   LIB_P384_VERIFY_ONLY   | 440 |  250
+;   LIB_P384_CURVE_ONLY    | 440 |  250
 ;
-; Cross-check: each row's DMA/onchip delta is 190, the reu_mul_init body
-; the onchip archives omit (~186-200 B, matching the full archive's
-; 1840/1650 split). LIB_P384_CURVE_ONLY equals LIB_P384_VERIFY_ONLY
+; Measured today (check-archives measures these from the built members):
+; 438 DMA (mul_8x8 246 + reu_mul_init 192) / 160 onchip. 430 was under.
+; The onchip 250 is an upper bound on its 160. 1650 likewise covers the full
+; onchip archive's measured cold set. LIB_P384_CURVE_ONLY equals LIB_P384_VERIFY_ONLY
 ; because the message wrapper it adds is not cold.
 ;
 ; All three variants now share ONE arm. Through issue #90 they could not:
@@ -408,7 +414,7 @@
 ; 530/340, and that 190 B gap was exactly the 288 B vs 96 B of RFC 6979
 ; self-test vectors the two curve objects carried. Issue #91 deleted
 ; those vectors, the gap closed, and the three variants now measure
-; identically (429 DMA / 243 onchip) -- so this grouping matches
+; identically (then 429 DMA / 243 onchip) -- so this grouping matches
 ; REU_BANKS_USED's above rather than deliberately differing from it.
 ; The convergence is a measured outcome, not a tidy-up: if a future
 ; change gives one variant cold bytes the others lack, split the arm
@@ -416,13 +422,12 @@
 .ifndef LIB_NISTCURVES_COLD_BYTES
   .if .defined(LIB_P256_VERIFY_ONLY) .or .defined(LIB_P384_VERIFY_ONLY) .or .defined(LIB_P384_CURVE_ONLY)
     .if .defined(FP_ONCHIP_MUL)
-      ; §6.6: MUST be >= measured (243). 240 was under by 3. The 256-byte
-      ; fleet convention would be +5.3% here, not safe-direction under SPEC §5 at this
-      ; size, so this value keeps fine granularity: >= measured, minimal
-      ; headroom.
+      ; §6.6: MUST be >= measured (160; check-archives measures it). The
+      ; 250 was sized when the 63 B §8.3 cells and body were miscounted as
+      ; cold; it stays, as an upper bound.
       LIB_NISTCURVES_COLD_BYTES = 250
     .else
-      LIB_NISTCURVES_COLD_BYTES = 430
+      LIB_NISTCURVES_COLD_BYTES = 440
     .endif
   .elseif .defined(LIB_P256_COMB_ONLY)
     ; Issue #117: the verify-variant cold set plus ec_precompute_256
@@ -432,7 +437,7 @@
     ;           + reu_mul_init 186 + ec_precompute_256 616  = 1045
     ;           (issue #130: reu_fetch_mul_row 23, reu_mul_init 192 -> 1054;
     ;            nistcurves_reu_dma_wait is RESIDENT, not cold)
-    ;   onchip: mul_8x8_onchip cold 243 + ec_precompute_256 616 = 859
+    ;   onchip: mul_8x8_onchip cold 160 + ec_precompute_256 616 = 776
     ;
     ; The 186 B reu_mul_init delta is 18% -- outside ±5% like every other
     ; variant's DMA/onchip cold split, so COLD stays keyed on variant AND
@@ -443,12 +448,12 @@
     .if .defined(FP_ONCHIP_MUL)
       LIB_NISTCURVES_COLD_BYTES = 870
     .else
-      LIB_NISTCURVES_COLD_BYTES = 1050
+      LIB_NISTCURVES_COLD_BYTES = 1060
     .endif
   .elseif .defined(FP_ONCHIP_MUL)
     LIB_NISTCURVES_COLD_BYTES = 1650
   .else
-    LIB_NISTCURVES_COLD_BYTES = 1840
+    LIB_NISTCURVES_COLD_BYTES = 1850
   .endif
 .endif
 
@@ -566,8 +571,8 @@
 ;                          entirely. No provider obligation at all.
 ;
 ; This library is the worked example of the ambiguity: our
-; SHARED_REU_MUL_INIT deferral build and our FP_ONCHIP_MUL profile build
-; BOTH export LIB_NISTCURVES_SHARED_PRIMITIVES = $0005, while the first
+; SHARED_REU_MUL_INIT + SHARED_REU_MUL_FETCH deferral build and our
+; FP_ONCHIP_MUL profile build BOTH export LIB_NISTCURVES_SHARED_PRIMITIVES = $0005, while the first
 ; requires a §8.2 provider in the link and the second requires none.
 ;
 ; The consumes bit is set iff this build configuration consumes the
@@ -583,7 +588,9 @@
 ;   build config                      | PRIMITIVES | CONSUMES
 ;   ----------------------------------+------------+----------
 ;   default, standalone               |   $0007    |  $0007
-;   default + SHARED_REU_MUL_INIT     |   $0005    |  $0007
+;   default + SHARED_REU_MUL_INIT     |            |
+;           + SHARED_REU_MUL_FETCH    |   $0005    |  $0007
+;   (the two switches move together: either one alone stops the build)
 ;   FP_ONCHIP_MUL                     |   $0005    |  $0005
 ;
 ; §8.1 sqtab and §8.3 ct_mul_8x8 are consumed unconditionally, so neither
@@ -591,17 +598,13 @@
 ; issue #71 inline quarter-square reads it per product) where in the
 ; default profile it is boot-only -- consumed either way.
 ;
-; ct_mul_8x8 under FP_ONCHIP_MUL deserves a note, since the runtime path
-; never calls it (the issue #71 row generator inlines its own
-; quarter-square; ct_mul_8x8 remains boot/diag-only). SPEC §8.0 is
-; explicit that this still counts as consumption: "exporting a
-; primitive's canonical body or init per its §8.x clause counts as
-; consuming it, even when no runtime path in that build config invokes
-; it" -- the body is present, callable, and available for a co-linked
-; sibling to defer to. The clause names this library's FP_ONCHIP_MUL
-; build as its worked example and warns specifically against resolving
-; it by dropping the ownership bit, because a sibling's deferral may
-; depend on that body being here.
+; ct_mul_8x8 under FP_ONCHIP_MUL deserves a note: the runtime path calls it
+; once per row, for the diagonal product (og_common; the off-diagonal
+; products are inlined, issue #71). SPEC §8.0 would count it anyway:
+; "exporting a primitive's canonical body or init per its §8.x clause
+; counts as consuming it, even when no runtime path in that build config
+; invokes it" -- and it warns against dropping the ownership bit, because
+; a sibling's deferral may depend on that body being here.
 ; -----------------------------------------------------------------------------
 ; sqtab and ct_mul_8x8 are consumed by every build; only the profile gates
 ; reu_mul.

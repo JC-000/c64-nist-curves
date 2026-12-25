@@ -93,7 +93,11 @@ def build_mode(wt, tmp, targets, mode, make_args):
     tag's archive targets. `make_args` selects the mode: none for the default
     build; a separate BUILD_DIR plus CONTRACT_DEFINES for nobare, so neither
     build's knob stamp or objects touch the other's."""
-    run(["make", "-C", str(wt), *make_args, *targets])
+    # Both knobs are always given on the command line, empty unless make_args
+    # sets them: the Makefile's `?=` would otherwise take whatever the
+    # operator has exported, and the digest would certify those rows.
+    run(["make", "-C", str(wt), "CONTRACT_DEFINES=", "CONTRACT_ZP_DEFINES=",
+         *make_args, *targets])
     libdir = wt / ("build-nobare" if make_args else "build") / "lib"
     archives, abis = {}, set()
     for a in sorted(libdir.glob("*.a")):

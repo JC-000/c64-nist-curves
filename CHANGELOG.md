@@ -12,7 +12,115 @@ contract).
 
 ## [Unreleased]
 
+No P-256 or P-384 arithmetic changed, and the default test PRG is
+byte-identical to the one built before these changes.
+`LIB_NISTCURVES_ABI_VERSION` stays 6: no export was added or removed.
+
+### Changed
+
+- **Placement knobs are now honoured or rejected.** A build that passed with
+  one of these values before may now stop with an error.
+  - `LIB_NISTCURVES_REU_OFFSET_COMB_P256` is now honoured. It was exported but
+    no code read it, so the P-256 comb table stayed at `$0000`.
+  - `LIB_NISTCURVES_REU_OFFSET_COMB_P256` / `_P384` are rejected if not
+    page-aligned, if the table would run past the end of its bank (P-256
+    above `$C000`, P-384 above `$A000`), or if the two tables overlap.
+  - `LIB_NISTCURVES_REU_BANK_COMB`, `LIB_NISTCURVES_REU_BANK_MUL` and
+    `LIB_SHARED_REU_MUL_BANK`: a comb bank that overlaps the multiply-table
+    banks now fails the link of a DMA-profile program that links a comb.
+    `FP_ONCHIP_MUL` builds and programs without a comb are not constrained.
+  - `LIB_SHARED_REU_MUL_STAGE_HI` without `_LO` is now an error; it was
+    silently dropped. Staging pages that overlap the `sqtab` window are
+    rejected.
+  - `SHARED_CT_MUL_8X8` on its own now links: `reu_mul_init` calls
+    `ct_mul_8x8`, not the `mul_8x8` alias a §8.3 provider does not owe.
+  - `-D zp_tmp1=`, `zp_tmp2=`, `zp_ptr1=`, `zp_ptr2=` are rejected; they were
+    silently ignored. The override names are `nistcurves_zp_*`.
+  - Zero-page overrides that leave `$02`-`$FF`, or make two slots claimed by
+    the same archive overlap, are rejected.
+- **`cfg/nistcurves-example.cfg`: the `ZP` memory area is now `$3D`-`$7F`**
+  (67 B; it was `$02`-`$FF`), so a consumer's own `ZEROPAGE` variables no
+  longer land on the library's default slots. If you copied the old file,
+  copy the new area.
+- **`COLD_BYTES` raised in five archives**; the old figures were under the
+  measured cold set. `nistcurves.a` 1840 → 1850; `nistcurves-p256-verify.a`,
+  `nistcurves-p384-verify.a` and `nistcurves-p384-curve.a` 430 → 440;
+  `nistcurves-p256-comb.a` 1050 → 1060. Onchip figures and `RESIDENT_BYTES`
+  are unchanged.
+- **`nistcurves.inc` declares `ec_mulp_384`, `ec_sqrp_384` and
+  `fp_chk_one_384`.** The archives already exported them.
+
+### Added
+
+- **`make check-knobs`**: checks the built artifacts at non-default knob
+  values (comb addresses from the linked PRG, rejected layouts, a link through
+  the example cfg, zero-page overrides).
+- **`make check-reu-probe`**: the REU probe's offline self-test against a
+  freshly built PRG (`--require-prg`).
+- **`make check-negative`**: the fixtures under `tools/negative/`, with
+  asserted outcomes.
+
+### Fixed
+
+- **Build:** a killed or failed build no longer leaves a half-written object,
+  archive or PRG that the next `make` accepts. A PRG whose labels file has
+  been deleted is relinked. `make -j clean all` runs serially. A checkout path
+  containing spaces now builds (`libs/sha2` must then be a real directory); a
+  `BUILD_DIR` containing spaces is refused.
+- **`make dist`:** a failed run leaves an existing tarball and sidecar alone;
+  an older tag is built by its own copy of `tools/build_release.sh`; and the
+  tarball now includes the bench tools, `tools/vectors/` and
+  `docs/precalc-tables.md`, with the build failing if a required file is
+  missing. `make check-release-state` runs the same completeness check against
+  HEAD (`tools/build_release.sh --check`).
+
+### Tests and tools
+
+- **The field, point and inversion suites and the VICE benches honour
+  `C64_PRG_NAME` / `C64_LABELS_NAME`** and print the PRG under test.
+- **A skipped group or a run with no tests now exits non-zero**, an unknown
+  argument exits 2, and `--seed N` replays the random inputs of the field
+  and ECDSA verify suites.
+- **New rows**, including ones for each ECDSA / comb guard (planted comb
+  slots, on-curve and range gates, cofactor bounds, REU register residue,
+  struct pointer page crossing), the literal `Z = 0` infinity encoding, and
+  `reu_fetch_mul_row`.
+- **Ultimate benches:** a row that passed only on retry is marked (`*`,
+  `RETRIED`); a sweep with any unverified, timed-out or unreached row exits 1;
+  rows under 50 jiffies are flagged `~`; a 0-jiffy P-256 / P-384 row is re-run
+  with 64x the loops (`^`); the PAL jiffy length is used on a PAL boot; and no
+  bus-trace delta is printed for a capture that dropped packets.
+- **VICE and REU benches:** output buffers are poisoned before the oracle
+  gate, `fp_mod_add:wrap` / `fp_mod_sub:borrow` rows time the correction arm,
+  and `bench_reu_mult.py` exits 1 on a wrong product. `fp_mod_add:nocarry`
+  rows (VICE and Ultimate benches) take the carry-free reduce route, and
+  `make check-bench-tools` now drives the VICE benches' gates too.
+- **REU settle probe (`test_reu_mul_u64.py`):** a ladder on which nothing
+  failed now reads `ANCHORING: INCONCLUSIVE`; a wrong host read or a DMA
+  timeout is a FAIL; new exit status 6 (device not restored) and 7
+  (crosscheck halt); bad `--speeds` / `--rows` / `--ladder` values are refused.
+- **Diag tools:** they exit non-zero on the fault they look for and wait for
+  the `$02A7` boot sentinel. `diag_verify384_turbo.py` and
+  `debug_u64_hang.py` need `U64_HOST` (no default address), refuse an
+  unsupported speed before rebooting, and restore the debug stream mode.
+- **Gates** (`check-archives`, `check-docs`, `check-release-state`,
+  `check-inc-deps`, `check-harness-routing`) now fail in several cases where
+  they passed without examining anything. `check-archives` and `check-docs`
+  honour `BUILD_DIR`.
+
 ### Documentation
+
+- **`API.md` contract corrections:**
+  - `fp_mod_mul_n[_384]` writes `(fp_dst)`, not `fp_r0` / `fp384_r0`.
+  - `fp_mod_inv[_384]` does not preserve `fp_dst`.
+  - The `-D` override examples are now shell-safe: the unquoted `$4000` form
+    passed `000` and moved the P-384 comb table to offset 0.
+  - `LIB_NISTCURVES_P384_BSS` is `rw`, not `bss`.
+  - Out-of-range `fp_mod_add` / `fp_mod_sub` inputs can give wrong results,
+    not only unreduced ones.
+  - Added: the decimal-flag, operand-aliasing, point-operand, BASIC zero-page
+    and interrupt/REU preconditions, and an `ec_scalar_mul_var` row. The
+    scalar multiplies are for public scalars only.
 
 - **README: ECDSA bench table for v0.17.0 on an Ultimate 64-II** (firmware
   3.15a development build, C64 core 1.51, 2026-12-15) at 16, 48 and 64 MHz.

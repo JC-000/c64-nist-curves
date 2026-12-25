@@ -32,6 +32,7 @@ self-checked affine group law in tools/vectors/loader.py.
 
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -61,12 +62,124 @@ FLAG_Z = 0x02
 FLAG_N = 0x80
 
 
+# Scratch destination for the bounds checks: plain RAM, clear of the bench
+# trampoline ($C000-$C020).
+CANARY_ADDR = 0xC100
+CANARY = bytes([0xC7]) * 8
+
+
+def init_timeout(default):
+    """C64_INIT_TIMEOUT, else `default` seconds (onchip builds boot slower)."""
+    return float(os.environ.get("C64_INIT_TIMEOUT", default))
+
+
+def vice_reu_args():
+    """C64_NO_REU=1 launches VICE without an REU (onchip variant PRGs)."""
+    if os.environ.get("C64_NO_REU"):
+        return ["+reu"]
+    return ["-reu", "-reusize", "512"]
+
+
+def exit_status(passed, failed, skipped=0):
+    """A run is green only if rows ran, none failed and no group was skipped."""
+    if passed + failed == 0:
+        print("ERROR: zero rows ran")
+    if skipped:
+        print(f"ERROR: {skipped} test group(s) skipped")
+    return 0 if passed > 0 and failed == 0 and skipped == 0 else 1
+
+
+def check_dst_bounds(transport, labels, nbytes, p, suffix=""):
+    """The fp_dst writers below must write exactly `nbytes` at (fp_dst): the
+    right value, and nothing into the canaries on either side. suffix is ""
+    (P-256) or "_384". Returns (passed, failed).
+    """
+    tmp = "fp384_tmp" if suffix else "fp_tmp"
+    dst = CANARY_ADDR + len(CANARY)
+    top = 1 << (8 * nbytes)
+    passed = failed = 0
+
+    def le_of(v):
+        return v.to_bytes(nbytes, "little")
+
+    cases = [
+        ("fp_copy", 0x5A5A, None, 0x5A5A),
+        ("fp_zero", None, None, 0),
+        ("fp_add", top - 1, top - 1, top - 2),
+        ("fp_sub", 0, 1, top - 1),
+        ("fp_mod_add", 1, 1, 2),
+        ("fp_mod_add", p - 1, p - 1, p - 2),
+        ("fp_mod_sub", 1, 0, 1),
+        ("fp_mod_sub", 0, 1, p - 1),
+    ]
+    for name, a, b, expected in cases:
+        routine = name + suffix
+        for val, slot, zp in ((a, "1", "fp_src1"), (b, "2", "fp_src2")):
+            if val is not None:
+                write_bytes(transport, labels[tmp + slot], le_of(val))
+                set_ptr(transport, labels[zp], labels[tmp + slot])
+        set_ptr(transport, labels["fp_dst"], dst)
+        prefill = bytes([0x00 if name == "fp_copy" else 0xA5]) * nbytes
+        write_bytes(transport, CANARY_ADDR, CANARY + prefill + CANARY)
+        jsr(transport, labels[routine], timeout=60.0)
+        got = bytes(read_bytes(transport, CANARY_ADDR, nbytes + 2 * len(CANARY)))
+        if got == CANARY + le_of(expected) + CANARY:
+            passed += 1
+        else:
+            failed += 1
+            print(f"  FAIL {routine} bounds: a={a!r} b={b!r}")
+            print(f"    below={got[:8].hex()} above={got[-8:].hex()} (want {CANARY.hex()})")
+            print(f"    value={got[8:-8].hex()}")
+
+    return passed, failed
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
+def reject_unknown_args(argv, usage, flags=(), valued=(), joined=()):
+    """Exit 2 on anything that is not one of `flags`, `valued` <arg> or
+    `joined`=<arg>, so a mistyped flag cannot silently run the default test.
+
+    A `valued` flag may also be written --flag=<arg>: `argv` is rewritten IN
+    PLACE to the two-item form, so the caller reads one spelling. A `joined`
+    flag (--only) is read only as --flag=<arg> and is left as it is."""
+    split = []
+    for a in argv:
+        flag, eq, value = a.partition("=")
+        split += [flag, value] if eq and value and flag in valued else [a]
+    argv[:] = split
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("-h", "--help"):
+            print(usage)
+            sys.exit(0)
+        flag, eq, value = a.partition("=")
+        if a in flags or (flag in joined and any(value.split(","))):
+            i += 1
+        elif a in valued and i + 1 < len(argv):
+            i += 2
+        else:
+            why = ("missing value for" if flag in valued or flag in joined
+                   else "unknown argument")
+            print(f"ERROR: {why} {a!r}", file=sys.stderr)
+            print(usage, file=sys.stderr)
+            sys.exit(2)
+
+
 def parse_args(argv, usage):
-    """Common flags: --seed N, --full, --verbose, --strict, --record PATH."""
+    """Common flags: --seed N, --full, --verbose, --strict, --record PATH.
+    A suite's own flags are accepted only if its usage text names them; one
+    the text writes as `--flag=` takes its value that way and no other."""
+    named = set(re.findall(r"(?<![\w-])--[a-z0-9][a-z0-9-]*", usage))
+    joined = set(re.findall(r"(?<![\w-])(--[a-z0-9][a-z0-9-]*)=", usage))
+    reject_unknown_args(
+        argv, usage,
+        flags=named - joined - {"--seed", "--record"}
+        | {"--full", "--verbose", "--strict"},
+        valued=("--seed", "--record"), joined=joined)
     opts = {"seed": None, "full": False, "verbose": False, "strict": False,
             "record": None, "extra": []}
     i = 0
@@ -87,9 +200,6 @@ def parse_args(argv, usage):
         elif a == "--strict":
             opts["strict"] = True
             i += 1
-        elif a in ("-h", "--help"):
-            print(usage)
-            sys.exit(0)
         else:
             opts["extra"].append(a)
             i += 1
@@ -99,15 +209,22 @@ def parse_args(argv, usage):
 
 
 def warn_if_vice_running():
+    """Advisory only. macOS pgrep has no -c, so count the PID lines; exit 1
+    means no match and anything above it means the check did not run."""
     try:
-        res = subprocess.run(["pgrep", "-c", "x64sc"], capture_output=True,
-                             text=True, timeout=2)
-        n = int(res.stdout.strip() or "0")
-        if n > 0:
-            print(f"WARNING: {n} other x64sc instance(s) already running - "
-                  f"wall-clock timings may be unreliable.", file=sys.stderr)
-    except Exception:
-        pass
+        res = subprocess.run(["pgrep", "x64sc"], capture_output=True,
+                             text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"WARNING: VICE preflight unavailable: {e}", file=sys.stderr)
+        return
+    if res.returncode > 1:
+        print(f"WARNING: VICE preflight unavailable: pgrep exit "
+              f"{res.returncode}", file=sys.stderr)
+        return
+    n = len(res.stdout.split())
+    if n > 0:
+        print(f"WARNING: {n} other x64sc instance(s) already running - "
+              f"wall-clock timings may be unreliable.", file=sys.stderr)
 
 
 def build_prg():
@@ -125,7 +242,7 @@ def build_prg():
     if not os.path.exists(PRG_PATH):
         print(f"FATAL: {PRG_PATH} not found after build")
         sys.exit(1)
-    print(f"Built: {PRG_PATH}")
+    print(f"PRG under test: {PRG_PATH}")
 
 
 def load_labels(required=()):
@@ -317,9 +434,11 @@ class Suite:
         if dt is not None:
             line += f" ({dt:.1f}s)"
         if verdict != "PASS" or self.verbose:
-            line += f"\n      expected={_short(expected)}\n      got     ={_short(got)}"
+            # A FAIL prints its values whole: they are what replays it.
+            show = repr if verdict == "FAIL" else _short
+            line += f"\n      expected={show(expected)}\n      got     ={show(got)}"
             if detail:
-                line += f"\n      detail  ={_short(detail)}"
+                line += f"\n      detail  ={show(detail)}"
         print(line, flush=True)
 
     def timed(self, section, label, fn, expected, *, transport,
@@ -384,6 +503,9 @@ class Suite:
                     "red": self.n_red, "info": self.n_info, "time": time.time()})
         if self.fp:
             self.fp.close()
+        if self.n_pass + self.n_fail + self.n_red == 0:
+            print("ERROR: zero rows ran")
+            return False
         return self.n_fail == 0
 
 

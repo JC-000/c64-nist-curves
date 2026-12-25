@@ -1,5 +1,20 @@
 #!/usr/bin/env python3
-"""debug_u64_hang.py -- diagnose hangs in U64 monolithic trampoline benching."""
+"""debug_u64_hang.py -- diagnose hangs in U64 monolithic trampoline benching.
+
+Usage:
+    U64_HOST=<ip> python3 tools/debug_u64_hang.py <routine label>
+
+Exit status: 0 the routine finished within the capture window; 1 it did not
+(hung, or still running: raise --capture-seconds) or nothing was captured;
+2 the run could not start.
+
+--skip-reboot needs the previous run to have finished ($02A8 == $42); after a
+NOT DONE run, reboot.
+
+The histogram is of bus addresses on CPU cycles.  The stream has no opcode
+fetch marker, so operand reads and writes are counted with fetches, and above
+1 MHz it is a 1-in-N sample.
+"""
 from __future__ import annotations
 
 import argparse
@@ -14,17 +29,22 @@ sys.path.insert(0, PROJECT_ROOT)
 sys.path.insert(0, os.path.join(PROJECT_ROOT, "tools"))
 
 from bench_u64_common import (
-    Ultimate64Client, Ultimate64Transport, DeviceLock, probe_u64,
+    Ultimate64Client, Ultimate64Transport, probe_u64,
     set_turbo_mhz, set_reu, snapshot_state, restore_state,
     Labels,
     reboot_and_prepare, park_main_loop, hijack_main_loop,
     build_sweep_trampoline, TRAMPOLINE_ADDR, DONE_SENTINEL_ADDR,
-    set_ptr, write_le,
+    DONE_SENTINEL_VAL,
+    set_ptr, write_le, install_shim,
+    acquire_device_lock_or_exit, resolve_sweep_speeds,
+)
+from diag_verify384_turbo import (  # noqa: E402
+    require_host, check_skip_reboot_preconditions,
 )
 
 from c64_test_harness.backends.u64_debug_capture import DebugCapture
 from c64_test_harness.backends.ultimate64_helpers import (
-    set_debug_stream_mode, DEBUG_MODE_6510,
+    set_debug_stream_mode, get_debug_stream_mode, DEBUG_MODE_6510,
 )
 
 PRG_PATH = os.path.join(PROJECT_ROOT, "build", "nist-curves.prg")
@@ -76,6 +96,22 @@ def nearest_symbol(syms, addr):
     return sym_name, addr - sym_addr
 
 
+# Partition of the whole address space, for the standalone PRG's memory map
+# (sqtab at its default base; BASIC banked out by main.s).
+REGIONS = (
+    ("zero page", 0x0000, 0x00FF),
+    ("stack", 0x0100, 0x01FF),
+    ("low RAM", 0x0200, 0x07FF),
+    ("prg area", 0x0800, 0x9BFF),
+    ("sqtab", 0x9C00, 0x9FFF),
+    ("RAM, BASIC off", 0xA000, 0xBFFF),
+    ("trampoline", 0xC000, 0xC0FF),
+    ("free RAM", 0xC100, 0xCFFF),
+    ("I/O", 0xD000, 0xDFFF),
+    ("KERNAL ROM", 0xE000, 0xFFFF),
+)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("routine")
@@ -84,10 +120,11 @@ def main():
     ap.add_argument("--mhz", type=int, default=8)
     ap.add_argument("--init-timeout", type=float, default=360.0)
     ap.add_argument("--skip-reboot", action="store_true",
-                    help="Skip reboot (assume PRG already initialized)")
+                    help="Skip reboot (PRG initialized and the previous "
+                         "run finished)")
     args = ap.parse_args()
 
-    host = os.environ.get("U64_HOST", "192.168.1.81")
+    host = require_host()
     password = os.environ.get("U64_PASSWORD")
 
     print(f"Loading PRG: {PRG_PATH}")
@@ -105,10 +142,17 @@ def main():
     local = _local_ip(host)
     print(f"  local IP: {local}")
 
-    lock = DeviceLock(host)
-    with lock:
+    rc = 1
+    lock = acquire_device_lock_or_exit(host)
+    transport = None
+    try:
         client = Ultimate64Client(host=host, password=password, timeout=60.0)
         transport = Ultimate64Transport(host=host, password=password, client=client)
+        try:
+            resolve_sweep_speeds(client, [args.mhz])
+        except ValueError as e:
+            print(f"ERROR: {e}")
+            sys.exit(2)
 
         orig_state = snapshot_state(client)
         try:
@@ -119,6 +163,11 @@ def main():
                     print("FATAL: init sentinel not observed")
                     sys.exit(2)
             else:
+                why = check_skip_reboot_preconditions(transport, labels)
+                if why:
+                    print(f"FATAL: --skip-reboot refused: {why}")
+                    sys.exit(2)
+                install_shim(transport)
                 set_turbo_mhz(client, args.mhz)
                 time.sleep(0.5)
 
@@ -142,26 +191,34 @@ def main():
             transport.write_memory(TRAMPOLINE_ADDR, code)
             transport.write_memory(DONE_SENTINEL_ADDR, bytes([0x00]))
 
-            set_debug_stream_mode(client, DEBUG_MODE_6510)
-
-            cap = DebugCapture(port=11002)
-            cap.start()
+            # Read first: a mode we cannot read is one we cannot restore.
+            prior_mode = get_debug_stream_mode(client)
             try:
-                client.stream_debug_start(f"{local}:11002")
-                time.sleep(0.05)
-                hijack_main_loop(transport, main_loop, TRAMPOLINE_ADDR)
+                set_debug_stream_mode(client, DEBUG_MODE_6510)
+                cap = DebugCapture(port=11002)
+                cap.start()
                 try:
-                    transport.resume()
-                except Exception:
-                    pass
-                time.sleep(args.capture_seconds)
+                    client.stream_debug_start(f"{local}:11002")
+                    time.sleep(0.05)
+                    hijack_main_loop(transport, main_loop, TRAMPOLINE_ADDR)
+                    try:
+                        transport.resume()
+                    except Exception:
+                        pass
+                    time.sleep(args.capture_seconds)
+                finally:
+                    try:
+                        client.stream_debug_stop()
+                    except Exception as e:
+                        print(f"  WARN: stream_debug_stop failed: {e}")
+                    time.sleep(0.2)
+                    result = cap.stop()
             finally:
                 try:
-                    client.stream_debug_stop()
-                except Exception:
-                    pass
-                time.sleep(0.2)
-                result = cap.stop()
+                    set_debug_stream_mode(client, prior_mode)
+                except Exception as e:
+                    print(f"  WARN: Debug Stream Mode not restored to "
+                          f"{prior_mode!r}: {e}")
 
             park_main_loop(transport, main_loop)
 
@@ -172,58 +229,65 @@ def main():
                   f"dropped={result.packets_dropped} "
                   f"dur={result.duration_seconds:.2f}s")
 
+            if done != DONE_SENTINEL_VAL:
+                print("  NOT DONE: routine did not finish within the capture "
+                      "window")
+
             cpu_trace = [c for c in result.trace if c.is_cpu]
             print(f"  CPU cycles: {len(cpu_trace)}")
             if not cpu_trace:
                 print("NO CPU CYCLES CAPTURED")
-                return
-
-            pc_counter = Counter()
-            irq_asserted = 0
-            for c in cpu_trace:
-                pc_counter[c.address] += 1
-                if c.irq:
-                    irq_asserted += 1
-
-            total_cpu = max(1, len(cpu_trace))
-            print(f"\n  IRQ# asserted: {irq_asserted} / {total_cpu} "
-                  f"({100.0 * irq_asserted / total_cpu:.2f}%)")
-
-            print("\n  Top 30 PC addresses:")
-            print(f"    {'addr':>6}  {'count':>8}  symbol+offset")
-            for addr, cnt in pc_counter.most_common(30):
-                name, off = nearest_symbol(syms, addr)
-                label = f"{name}+{off}" if name else "?"
-                print(f"    ${addr:04x}  {cnt:>8d}  {label}")
-
-            def in_range(lo, hi):
-                return sum(v for a, v in pc_counter.items() if lo <= a <= hi)
-
-            print("\n  Region distribution (CPU fetches):")
-            print(f"    trampoline  $C000-$C0FF : {in_range(0xC000, 0xC0FF)}")
-            print(f"    zero page   $0000-$00FF : {in_range(0x0000, 0x00FF)}")
-            print(f"    stack       $0100-$01FF : {in_range(0x0100, 0x01FF)}")
-            print(f"    prg area    $0800-$7FFF : {in_range(0x0800, 0x7FFF)}")
-            print(f"    BASIC ROM   $A000-$BFFF : {in_range(0xA000, 0xBFFF)}")
-            print(f"    KERNAL ROM  $E000-$FFFF : {in_range(0xE000, 0xFFFF)}")
-
-            sym_counter = Counter()
-            for addr, cnt in pc_counter.items():
-                name, _off = nearest_symbol(syms, addr)
-                sym_counter[name or "?"] += cnt
-            print("\n  Top 10 symbols by total PC hits:")
-            for name, cnt in sym_counter.most_common(10):
-                print(f"    {cnt:>8d}  {name}")
+            else:
+                print_report(cpu_trace, syms)
+                if done == DONE_SENTINEL_VAL:
+                    rc = 0
 
         finally:
             try:
                 restore_state(client, orig_state)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"WARN: restore_state failed: {e}")
+    finally:
+        if transport is not None:
             try:
                 transport.close()
             except Exception:
                 pass
+        lock.release()
+    sys.exit(rc)
+
+
+def print_report(cpu_trace, syms):
+    addr_counter = Counter()
+    irq_asserted = 0
+    for c in cpu_trace:
+        addr_counter[c.address] += 1
+        if c.irq:
+            irq_asserted += 1
+
+    total_cpu = len(cpu_trace)
+    print(f"\n  IRQ# asserted: {irq_asserted} / {total_cpu} "
+          f"({100.0 * irq_asserted / total_cpu:.2f}%)")
+
+    print("\n  Top 30 bus addresses (fetches, operand reads and writes):")
+    print(f"    {'addr':>6}  {'count':>8}  symbol+offset")
+    for addr, cnt in addr_counter.most_common(30):
+        name, off = nearest_symbol(syms, addr)
+        label = f"{name}+{off}" if name else "?"
+        print(f"    ${addr:04x}  {cnt:>8d}  {label}")
+
+    print("\n  Region distribution (CPU bus cycles):")
+    for region, lo, hi in REGIONS:
+        n = sum(v for a, v in addr_counter.items() if lo <= a <= hi)
+        print(f"    {region:<15} ${lo:04X}-${hi:04X} : {n}")
+
+    sym_counter = Counter()
+    for addr, cnt in addr_counter.items():
+        name, _off = nearest_symbol(syms, addr)
+        sym_counter[name or "?"] += cnt
+    print("\n  Top 10 symbols by total bus hits:")
+    for name, cnt in sym_counter.most_common(10):
+        print(f"    {cnt:>8d}  {name}")
 
 
 if __name__ == "__main__":

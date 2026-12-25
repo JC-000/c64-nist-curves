@@ -12,9 +12,8 @@ Oracle model (see tools/vectors/README.md for the full invariant):
      change the oracle.
 
   2. Random operands come from `secrets.token_bytes()`, i.e. the OS CSPRNG.
-     There is NO fixed seed by default; every test run exercises a fresh
-     sample. A `--seed N` flag is provided for reproducing specific
-     failures (seeded runs use `random.Random` explicitly).
+     There is NO fixed seed by default; every test run draws a fresh seed
+     from the CSPRNG and prints it. `--seed N` replays that run.
 
   3. NIST-derived KAT anchors come from `tools/vectors/nist_p256_kat.rsp`.
      These are (x, y) points that satisfy y^2 = x^3 - 3x + b mod p and
@@ -26,7 +25,10 @@ Oracle model (see tools/vectors/README.md for the full invariant):
      primitive, not an editable helper.
 
 Usage:
-    python3 tools/test_fp256.py [--seed S] [--verbose]
+    python3 tools/test_fp256.py [--seed S] [--verbose] [--full] [--slow-inv]
+
+    C64_PRG_NAME / C64_LABELS_NAME select another build under build/
+    (pair with C64_SKIP_BUILD=1; C64_INIT_TIMEOUT, C64_NO_REU as usual).
 """
 
 import os
@@ -34,11 +36,12 @@ import random
 import secrets
 import subprocess
 import sys
+import time
 import traceback
 
 from c64_test_harness import (
     Labels, ViceConfig, ViceInstanceManager,
-    read_bytes, read_bytes_verified, write_bytes, jsr, wait_for_text,
+    read_bytes, read_bytes_verified, write_bytes, jsr,
 )
 
 # Shared oracle constants + NIST KAT loader. DO NOT redefine P256 here.
@@ -49,25 +52,17 @@ from vectors import (  # type: ignore
 )
 
 PROJECT_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-PRG_PATH = os.path.join(PROJECT_ROOT, "build", "nist-curves.prg")
-LABELS_PATH = os.path.join(PROJECT_ROOT, "build", "labels.txt")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from audit_common import (  # noqa: E402
+    LABELS_PATH, PRG_PATH, CANARY_ADDR, check_dst_bounds, exit_status,
+    init_timeout, reject_unknown_args, vice_reu_args, warn_if_vice_running,
+)
 
 VERBOSE = False
 
 # Per-routine random-case count. Set above 20 per the "un-gameable"
 # contract so each run covers a broad sample from the OS CSPRNG.
 RANDOM_CASES = 20
-
-
-def _warn_if_vice_running():
-    import subprocess, sys
-    try:
-        res = subprocess.run(["pgrep", "-c", "x64sc"], capture_output=True, text=True, timeout=2)
-        n = int(res.stdout.strip() or "0")
-        if n > 0:
-            print(f"WARNING: {n} other x64sc instance(s) already running - wall-clock timings may be unreliable.", file=sys.stderr)
-    except Exception:
-        pass  # preflight must never block test execution
 
 
 # ============================================================================
@@ -291,7 +286,8 @@ def test_fp_add(transport, labels, rng):
         else:
             failed += 1
             _report(f"add {name}", expected_low, result,
-                    f"    carry    exp={expected_carry} got={carry}")
+                    f"    carry    exp={expected_carry} got={carry}\n"
+                    f"    a = {a:#066x}\n    b = {b:#066x}")
     return passed, failed
 
 
@@ -325,7 +321,8 @@ def test_fp_sub(transport, labels, rng):
         else:
             failed += 1
             _report(f"sub {name}", expected, result,
-                    f"    borrow   exp={expected_borrow} got={borrow}")
+                    f"    borrow   exp={expected_borrow} got={borrow}\n"
+                    f"    a = {a:#066x}\n    b = {b:#066x}")
     return passed, failed
 
 
@@ -578,7 +575,8 @@ def test_fp_mod_add(transport, labels, rng):
             if VERBOSE: print(f"  PASS mod_add {name}")
         else:
             failed += 1
-            _report(f"mod_add {name}", expected, result)
+            _report(f"mod_add {name}", expected, result,
+                    f"    a = {a:#066x}\n    b = {b:#066x}")
     return passed, failed
 
 
@@ -605,7 +603,8 @@ def test_fp_mod_sub(transport, labels, rng):
             if VERBOSE: print(f"  PASS mod_sub {name}")
         else:
             failed += 1
-            _report(f"mod_sub {name}", expected, result)
+            _report(f"mod_sub {name}", expected, result,
+                    f"    a = {a:#066x}\n    b = {b:#066x}")
     return passed, failed
 
 
@@ -769,6 +768,101 @@ def test_fp_mod_inv(transport, labels, rng):
     return passed, failed
 
 
+def c64_fp_mod_sqr(transport, labels, a):
+    write_field_elem(transport, labels["fp_tmp1"], a)
+    set_fp_ptrs(transport, labels, src1=labels["fp_tmp1"])
+    jsr(transport, labels["fp_mod_sqr"], timeout=120.0)
+    return read_field_elem(transport, labels["fp_r0"])
+
+
+def test_fp_mod_sqr(transport, labels, rng):
+    passed = failed = 0
+    cases = [("0", 0), ("1", 1), ("3", 3), ("7", 7), ("p-1", P256 - 1),
+             ("NIST KAT #1 Gx", GX256), ("NIST KAT #2 Gy", GY256)]
+    for i in range(RANDOM_CASES):
+        cases.append((f"rand#{i}", rng.rand_field_elem()))
+    for name, a in cases:
+        expected = (a * a) % P256
+        result = c64_fp_mod_sqr(transport, labels, a)
+        if result == expected:
+            passed += 1
+            if VERBOSE: print(f"  PASS mod_sqr {name}")
+        else:
+            failed += 1
+            _report(f"mod_sqr {name}", expected, result, f"    a = {a:#066x}")
+    return passed, failed
+
+
+def test_reu_fetch_mul_row(transport, labels):
+    """Exported SPEC 8.2 row fetch: nothing in the library calls it, so only
+    this reads the row it delivers. A = a; all 512 bytes must be a*b, b in
+    0..255, and the cached-a byte must follow."""
+    passed = failed = 0
+    cached = labels["nistcurves_mul_cached_a"]
+    lo = labels["nistcurves_mul_dma_lo"]
+    hi = labels["nistcurves_mul_dma_hi"]
+    entry = labels["reu_fetch_mul_row"]
+    for a in (0, 1, 127, 128, 255):
+        write_bytes(transport, cached, bytes([a ^ 0x55]))
+        write_bytes(transport, lo, b"\xEE" * 256)
+        write_bytes(transport, hi, b"\xEE" * 256)
+        # LDA #a / JSR reu_fetch_mul_row / RTS
+        write_bytes(transport, CANARY_ADDR,
+                    bytes([0xA9, a, 0x20, entry & 0xFF, entry >> 8, 0x60]))
+        jsr(transport, CANARY_ADDR, timeout=10.0)
+        got_lo = bytes(read_bytes(transport, lo, 256))
+        got_hi = bytes(read_bytes(transport, hi, 256))
+        got_a = read_bytes(transport, cached, 1)[0]
+        bad = [b for b in range(256) if got_lo[b] | (got_hi[b] << 8) != a * b]
+        if not bad and got_a == a:
+            passed += 1
+        else:
+            failed += 1
+            print(f"  FAIL reu_fetch_mul_row(A={a}): {len(bad)} wrong products "
+                  f"(first b={bad[:4]}), cached_a={got_a}")
+    return passed, failed
+
+
+def test_reu_dma_wait_expiry(transport, labels):
+    """SPEC 8.2 bounded spin (issue #130): if END OF BLOCK never shows, the
+    sticky nistcurves_reu_dma_timeout must be 1. VICE sets $DF00 bit 6 at
+    once, so the routine's `bit reu_status` operand is pointed at a RAM byte
+    for the duration of the group; this runs the shipped expiry code, not the
+    REU. Rows: bit 6 set leaves the flag alone, bit 6 clear sets it, and a
+    set flag stays set."""
+    passed = failed = 0
+    wait = labels["nistcurves_reu_dma_wait"]
+    flag = labels["nistcurves_reu_dma_timeout"]
+    status = CANARY_ADDR + 8
+    body = bytes(read_bytes(transport, wait, 16))
+    off = body.find(bytes([0x2C, 0x00, 0xDF]))  # bit $DF00
+    if off < 0:
+        print(f"  FAIL reu_dma_wait: no `bit $DF00` in {body.hex()}")
+        return 0, 1
+    operand = wait + off + 1
+    saved_flag = bytes(read_bytes(transport, flag, 1))
+    write_bytes(transport, operand, bytes([status & 0xFF, status >> 8]))
+    try:
+        for label, st, before, after in (
+                ("bit 6 set, flag 0", 0x40, 0, 0),
+                ("bit 6 clear, flag 0", 0x00, 0, 1),
+                ("bit 6 clear, flag 1", 0x00, 1, 1)):
+            write_bytes(transport, status, bytes([st]))
+            write_bytes(transport, flag, bytes([before]))
+            jsr(transport, wait, timeout=120.0)
+            got = read_bytes(transport, flag, 1)[0]
+            if got == after:
+                passed += 1
+            else:
+                failed += 1
+                print(f"  FAIL reu_dma_wait({label}): timeout flag = {got}, "
+                      f"expected {after}")
+    finally:
+        write_bytes(transport, operand, b"\x00\xDF")
+        write_bytes(transport, flag, saved_flag)
+    return passed, failed
+
+
 # ============================================================================
 # NIST KAT curve-equation anchor
 # ============================================================================
@@ -791,7 +885,7 @@ def test_nist_kat_curve_equation(transport, labels):
     print(f"    Loaded {len(pts)} KAT points from nist_p256_kat.rsp")
     for label, x, y in pts:
         # lhs = y^2 mod p
-        lhs = c64_fp_mod_mul(transport, labels, y, y)
+        lhs = c64_fp_mod_sqr(transport, labels, y)
         # x^2 mod p
         x2 = c64_fp_mod_mul(transport, labels, x, x)
         # x^3 mod p
@@ -867,7 +961,20 @@ def run_tests(transport, labels, rng):
         ("fp_mul",    lambda: test_fp_mul(transport, labels, rng)),
         ("fp_sqr (+cross-check vs fp_mul)",
          lambda: test_fp_sqr(transport, labels, rng)),
+        ("destination bounds",
+         lambda: check_dst_bounds(transport, labels, 32, P256)),
     ]
+    # The FP_ONCHIP_MUL profile (og_common present) never builds the REU
+    # multiply table, so there is no row to fetch.
+    if labels.address("og_common") is None:
+        raw_test_groups.append(
+            ("reu_fetch_mul_row (row contents)",
+             lambda: test_reu_fetch_mul_row(transport, labels)))
+    else:
+        print("N/A on an onchip build: reu_fetch_mul_row group")
+    raw_test_groups.append(
+        ("reu_dma_wait expiry flag",
+         lambda: test_reu_dma_wait_expiry(transport, labels)))
 
     transport_broken = False
     for name, test_fn in raw_test_groups:
@@ -878,6 +985,10 @@ def run_tests(transport, labels, rng):
             continue
         try:
             p, f = test_fn()
+            if p + f == 0:
+                total_skipped += 1
+                print("  SKIP: group ran zero rows")
+                continue
             total_passed += p
             total_failed += f
             status = "OK" if f == 0 else "FAIL"
@@ -902,10 +1013,12 @@ def run_tests(transport, labels, rng):
          lambda: test_fp_mod_reduce256(transport, labels, rng)),
         ("fp_mod_mul", ["fp_mod_mul"],
          lambda: test_fp_mod_mul(transport, labels, rng)),
+        ("fp_mod_sqr", ["fp_mod_sqr"],
+         lambda: test_fp_mod_sqr(transport, labels, rng)),
         ("fp_mod_mul_n (group order)", ["fp_mod_mul_n", "ec_n256"],
          lambda: test_fp_mod_mul_n(transport, labels, rng)),
         ("NIST KAT curve-equation anchor",
-         ["fp_mod_mul", "fp_mod_add", "fp_mod_sub", "ec_p256"],
+         ["fp_mod_mul", "fp_mod_sqr", "fp_mod_add", "fp_mod_sub", "ec_p256"],
          lambda: test_nist_kat_curve_equation(transport, labels)),
         ("fp_mod_inv", ["fp_mod_inv", "ec_p256"],
          lambda: test_fp_mod_inv(transport, labels, rng)),
@@ -924,6 +1037,10 @@ def run_tests(transport, labels, rng):
             continue
         try:
             p, f = test_fn()
+            if p + f == 0:
+                total_skipped += 1
+                print("  SKIP: group ran zero rows")
+                continue
             total_passed += p
             total_failed += f
             status = "OK" if f == 0 else "FAIL"
@@ -942,26 +1059,25 @@ def run_tests(transport, labels, rng):
 
 def main():
     global VERBOSE
-    _warn_if_vice_running()
+    warn_if_vice_running()
     os.chdir(PROJECT_ROOT)
 
     seed = None
     args = sys.argv[1:]
+    reject_unknown_args(args, __doc__, ("--verbose", "--full", "--slow-inv"), ("--seed",))
     i = 0
     while i < len(args):
-        if args[i] == "--seed" and i + 1 < len(args):
+        if args[i] == "--seed":
             seed = int(args[i + 1])
             i += 2
-        elif args[i] == "--verbose":
+            continue
+        if args[i] == "--verbose":
             VERBOSE = True
-            i += 1
-        else:
-            i += 1
+        i += 1
 
     if seed is None:
-        print("Random source: secrets.token_bytes (unseeded, per-run CSPRNG)")
-    else:
-        print(f"Random source: random.Random(seed={seed}) [REPRODUCIBLE]")
+        seed = secrets.randbits(64)
+    print(f"Random source: random.Random(seed={seed}) (reproduce with --seed {seed})")
     rng = RandomSource(seed=seed)
 
     # Build
@@ -976,36 +1092,33 @@ def main():
     if not os.path.exists(PRG_PATH):
         print(f"FATAL: {PRG_PATH} not found after build")
         sys.exit(1)
-    print(f"Built: {PRG_PATH}")
+    print(f"PRG under test: {PRG_PATH}")
 
     labels = Labels.from_file(LABELS_PATH)
 
     required = [
-        "fp_src1", "fp_src2", "fp_dst", "fp_carry",
-        "fp_copy", "fp_zero", "fp_cmp",
+        "fp_src1", "fp_src2", "fp_dst", "fp_misc", "fp_carry",
+        "fp_copy", "fp_zero", "fp_cmp", "fp_is_zero", "fp_rshift1",
         "fp_add", "fp_sub", "fp_mul", "fp_sqr",
         "fp_tmp1", "fp_tmp2", "fp_tmp3", "fp_tmp4",
         "fp_wide", "fp_r0",
-        "sqtab_init", "reu_mul_init",
+        "fp_mod_add", "fp_mod_sub", "fp_mod_reduce256", "fp_mod_mul",
+        "fp_mod_sqr", "fp_mod_mul_n", "fp_mod_inv", "ec_p256", "ec_n256",
+        "nistcurves_reu_dma_wait", "nistcurves_reu_dma_timeout",
     ]
+    # The row fetch only exists in the REU profile (run_tests skips it on
+    # onchip builds, which define og_common).
+    if labels.address("og_common") is None:
+        required += ["reu_fetch_mul_row", "nistcurves_mul_cached_a",
+                     "nistcurves_mul_dma_lo", "nistcurves_mul_dma_hi"]
     missing = [name for name in required if labels.address(name) is None]
     if missing:
         print(f"FATAL: required labels not found: {', '.join(missing)}")
         sys.exit(1)
     print(f"Labels loaded: {len(required)} required labels verified")
 
-    mod_labels = ["fp_mod_add", "fp_mod_sub", "fp_mod_reduce256",
-                  "fp_mod_mul", "fp_mod_mul_n", "fp_mod_inv",
-                  "ec_p256", "ec_n256", "ec_set_modp"]
-    mod_available = [lbl for lbl in mod_labels if labels.address(lbl) is not None]
-    mod_missing = [lbl for lbl in mod_labels if labels.address(lbl) is None]
-    if mod_missing:
-        print(f"Optional mod256 labels missing: {', '.join(mod_missing)}")
-    if mod_available:
-        print(f"Optional mod256 labels present: {', '.join(mod_available)}")
-
     config = ViceConfig(prg_path=PRG_PATH, warp=True, ntsc=True, sound=False,
-                        extra_args=["-reu", "-reusize", "512"])
+                        extra_args=vice_reu_args())
 
     with ViceInstanceManager(config=config) as mgr:
         inst = mgr.acquire()
@@ -1013,27 +1126,30 @@ def main():
 
         transport = inst.transport
 
-        grid = wait_for_text(transport, "READY.", timeout=600.0, verbose=False)
-        if grid is None:
-            print("FATAL: Program did not reach READY state")
+        # $02A7 = $42 is the last step of boot, after every table is built.
+        print("Waiting for init sentinel...")
+        start = time.time()
+        sentinel_ok = False
+        while time.time() - start < init_timeout(600):
+            if read_bytes(transport, 0x02A7, 1)[0] == 0x42:
+                sentinel_ok = True
+                break
+            try:
+                transport.resume()
+            except Exception:
+                pass
+            time.sleep(0.5)
+        if not sentinel_ok:
+            print("FATAL: init sentinel not set within timeout")
             mgr.release(inst)
             sys.exit(1)
-
-        print("VICE ready, program initialized.")
+        print(f"Init complete after {time.time()-start:.1f}s")
 
         write_bytes(transport, 0x0339, bytes([0x4C, 0x39, 0x03]))
 
-        print("Initializing quarter-square table (sqtab_init)...")
-        jsr(transport, labels["sqtab_init"], timeout=30.0)
-        print("Initializing REU multiply tables (reu_mul_init)...")
-        print("  (this takes ~2 minutes in warp mode)")
-        jsr(transport, labels["reu_mul_init"], timeout=300.0)
-        print("Tables initialized.")
-
-        if labels.address("ec_p256") is not None:
-            p256_addr = labels["ec_p256"]
-            set_ptr(transport, labels["fp_misc"], p256_addr)
-            print(f"Set fp_misc -> ec_p256 (${p256_addr:04X})")
+        p256_addr = labels["ec_p256"]
+        set_ptr(transport, labels["fp_misc"], p256_addr)
+        print(f"Set fp_misc -> ec_p256 (${p256_addr:04X})")
 
         passed, failed, skipped = run_tests(transport, labels, rng)
 
@@ -1042,8 +1158,9 @@ def main():
     total = passed + failed
     print(f"\n{'='*60}")
     print(f"Results: {passed}/{total} passed, {failed} failed, {skipped} skipped")
+    print(f"Seed: {seed}  PRG under test: {PRG_PATH}")
     print(f"{'='*60}")
-    sys.exit(0 if failed == 0 else 1)
+    sys.exit(exit_status(passed, failed, skipped))
 
 
 if __name__ == "__main__":

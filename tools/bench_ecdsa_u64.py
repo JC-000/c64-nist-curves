@@ -60,6 +60,7 @@ from bench_u64_common import (  # noqa: E402
     get_turbo_mhz, set_turbo_mhz, set_reu, snapshot_state, restore_state,
     Labels,
     reboot_and_prepare, run_one_routine, park_main_loop,
+    poison, short_reason, row_mark, line_tags, report_status,
     set_ptr, write_le, read_le,
     acquire_device_lock_or_exit, liveness_probe,
 )
@@ -146,6 +147,7 @@ def _pack_verify_struct_384(r, s, h_bytes, qx, qy):
 
 def setup_scalar_mul_var_256(t, l):
     """Stage k and point ec_base_{x,y} at G for the P-256 scalar_mul_var."""
+    poison(t, l["ec_p3"], 32, 3)
     k_be = SCALAR_MUL_VAR_256_K.to_bytes(32, "big")
     t.write_memory(SCALAR_BUF_256, k_be)
     set_ptr(t, l["ec_scalar_ptr"], SCALAR_BUF_256)
@@ -155,6 +157,7 @@ def setup_scalar_mul_var_256(t, l):
 
 def setup_scalar_mul_var_384(t, l):
     """Stage k and point ec_base384_{x,y} at G for the P-384 scalar_mul_var."""
+    poison(t, l["ec384_p3"], 48, 3)
     k_be = SCALAR_MUL_VAR_384_K.to_bytes(48, "big")
     t.write_memory(SCALAR_BUF_384, k_be)
     set_ptr(t, l["ec_scalar_ptr"], SCALAR_BUF_384)
@@ -383,6 +386,7 @@ def run_sweep_for_speed(client, transport, prg_data, labels, mhz, args):
         # Stop & parse the debug-stream capture.
         dbg_cycles = None
         dbg_start_count = dbg_stop_count = 0
+        dbg_dropped = 0
         if dbg_cap is not None:
             try:
                 client.stream_debug_stop()
@@ -392,12 +396,18 @@ def run_sweep_for_speed(client, transport, prg_data, labels, mhz, args):
                 result = dbg_cap.stop()
                 dbg_cycles, dbg_start_count, dbg_stop_count = \
                     debug_stream_cycle_delta(result.trace, mk_start, mk_stop)
+                # The delta is an index difference in the trace: any lost
+                # packet shortens it, so a lossy capture gives no figure.
+                dbg_dropped = getattr(result, "packets_dropped", 0)
+                if dbg_dropped:
+                    dbg_cycles = None
             except Exception as e:
                 print(f"[dbg stop failed: {e}]", end=" ")
 
         res["dbg_cycles"] = dbg_cycles
         res["dbg_start_count"] = dbg_start_count
         res["dbg_stop_count"] = dbg_stop_count
+        res["dbg_dropped"] = dbg_dropped
         speed_results[disp_name] = res
 
         print(format_call_line(res, mhz))
@@ -407,6 +417,7 @@ def run_sweep_for_speed(client, transport, prg_data, labels, mhz, args):
 
 def jiffy_seconds_per_call(res):
     """Per-call wall time from the C64 jiffy clock: jiffies / 60 / loops.
+    On a PAL-latch boot the jiffy is 16421 cycles, and `cycles` with it.
 
     `res["cycles"]` is jiffies x NTSC_CYCLES_PER_JIFFY / loops -- a
     1-MHz-EQUIVALENT figure, not machine cycles at turbo.  The NTSC jiffy
@@ -417,7 +428,8 @@ def jiffy_seconds_per_call(res):
     jiffies / 60 is chosen over cycles / 1e6 because the jiffy IS 1/60 s;
     cycles / 1e6 reads 2.3 % high (NTSC_CPU_HZ is 1 022 700, not 1e6).
     """
-    return res["cycles"] / NTSC_CPU_HZ
+    return res["cycles"] / (
+        res.get("cycles_per_jiffy", NTSC_CYCLES_PER_JIFFY) * 60)
 
 
 def format_call_line(res, mhz):
@@ -432,12 +444,15 @@ def format_call_line(res, mhz):
     # trampoline body).
     cyc = res["cycles"]
     jsec = jiffy_seconds_per_call(res)
-    extra = ""
+    extra = line_tags(res)
+    if res.get("dbg_dropped"):
+        extra += (f"  [dbg: {res['dbg_dropped']} packets dropped, "
+                  f"no cycle delta]")
     dbg_cycles = res.get("dbg_cycles")
     if dbg_cycles is not None:
         diff = dbg_cycles - cyc
         pct = (100.0 * diff / cyc) if cyc else 0.0
-        extra = (f"  [dbg={dbg_cycles} Δ={diff:+d} ({pct:+.2f}%)]")
+        extra += (f"  [dbg={dbg_cycles} Δ={diff:+d} ({pct:+.2f}%)]")
     return (f"{res['jiffies']:>6d}j  {cyc:>12d}cy@1MHz-eq  "
             f"jiffy {jsec:>7.2f}s  [wall {res['wall']:.1f}s]{extra}")
 
@@ -457,7 +472,8 @@ def print_summary(all_results, speeds):
     print()
     print("=" * 96)
     print("  ECDSA / scalar_mul_var U64E bench -- 1-MHz-equivalent cycles/call"
-          f" (jiffies x {NTSC_CYCLES_PER_JIFFY}; not machine cycles at turbo)")
+          " (jiffy-derived, not machine cycles at turbo; * retried, "
+          "~ jiffy floor)")
     print("=" * 96)
     names = [disp for (_t, disp, *_r) in BENCH_PLAN]
     hdr = f"  {'Primitive':<24}"
@@ -470,13 +486,9 @@ def print_summary(all_results, speeds):
         for mhz in speeds:
             res = all_results.get(mhz, {}).get(name)
             if res is None or not res.get("ok"):
-                reason = res["reason"] if res else "-"
-                short = {"UNVERIFIED": "UNVRF", "SKIP(0 jiffies)": "SKIP0",
-                         "TIMEOUT": "T/O", "INIT_TIMEOUT": "INIT"}.get(
-                    reason, "-")
-                row += f" {short:>16}"
+                row += f" {short_reason(res):>16}"
             else:
-                row += f" {_fmt_cy(res['cycles']):>16}"
+                row += f" {_fmt_cy(res['cycles']) + row_mark(res):>16}"
         print(row)
 
     print()
@@ -497,7 +509,7 @@ def print_summary(all_results, speeds):
                 row += f" {'-':>16}"
             else:
                 s = jiffy_seconds_per_call(res)
-                row += f" {s:>13.3f} s"
+                row += f" {s:>13.3f} s{row_mark(res)}"
         print(row)
     print("=" * 96)
 
@@ -523,7 +535,7 @@ def print_summary(all_results, speeds):
                 if dbg is None:
                     row += f" {'-':>16}"
                 else:
-                    row += f" {_fmt_cy(dbg):>16}"
+                    row += f" {_fmt_cy(dbg) + row_mark(res):>16}"
             print(row)
         print("=" * 96)
 
@@ -817,6 +829,9 @@ def main():
         lock.release()
 
     print_summary(all_results, speeds)
+    rc = report_status(all_results, speeds, [r[1] for r in BENCH_PLAN])
+    if rc:
+        sys.exit(rc)
 
 
 if __name__ == "__main__":

@@ -10,7 +10,8 @@ Mirrors `tools/bench_p256.py` (same BENCH_PLAN, same oracle gate) but:
   * Full reboot + REU + turbo + run_prg + init-sentinel wait between
     each of the 16 speeds
   * Per-speed oracle correctness gate; mismatch -> UNVERIFIED (cycles
-    dropped); 0 jiffies -> SKIP
+    dropped); 0 jiffies -> one re-run with more loops, marked '^', and
+    SKIP if it still reads 0
 
 Usage:
     U64_HOST=192.168.1.81 python3 tools/bench_p256_u64.py
@@ -38,6 +39,7 @@ from bench_u64_common import (  # noqa: E402
     get_turbo_mhz, set_turbo_mhz, set_reu, snapshot_state, restore_state,
     Labels,
     reboot_and_prepare, run_one_routine, park_main_loop,
+    poison, short_reason, row_mark, line_tags, report_status,
     set_ptr, write_le, read_le,
     acquire_device_lock_or_exit, liveness_probe,
 )
@@ -65,7 +67,16 @@ SCALAR_MUL_BUF = 0x033C
 # Setup functions (DMA-equivalent versions of the VICE bench setups)
 # ---------------------------------------------------------------------------
 
+def _poison_outputs(transport, labels):
+    """Every buffer a gate reads, before the inputs are staged."""
+    poison(transport, labels["fp_tmp3"], 32)
+    poison(transport, labels["fp_wide"], 64)
+    poison(transport, labels["fp_r0"], 32)
+    poison(transport, labels["ec_p3"], 32, 3)
+
+
 def setup_field_ab(transport, labels):
+    _poison_outputs(transport, labels)
     write_le(transport, labels["fp_tmp1"], OPERAND_A, 32)
     write_le(transport, labels["fp_tmp2"], OPERAND_B, 32)
     set_ptr(transport, labels["fp_src1"], labels["fp_tmp1"])
@@ -74,17 +85,20 @@ def setup_field_ab(transport, labels):
 
 
 def setup_field_a(transport, labels):
+    _poison_outputs(transport, labels)
     write_le(transport, labels["fp_tmp1"], OPERAND_A, 32)
     set_ptr(transport, labels["fp_src1"], labels["fp_tmp1"])
     set_ptr(transport, labels["fp_dst"], labels["fp_tmp3"])
 
 
 def setup_reduce(transport, labels):
+    _poison_outputs(transport, labels)
     wide = (OPERAND_A * OPERAND_B) & ((1 << 512) - 1)
     write_le(transport, labels["fp_wide"], wide, 64)
 
 
 def setup_point_double(transport, labels):
+    _poison_outputs(transport, labels)
     ec_p1 = labels["ec_p1"]
     write_le(transport, ec_p1 + 0, GX, 32)
     write_le(transport, ec_p1 + 32, GY, 32)
@@ -117,6 +131,7 @@ def _lift_to_jacobian_p256(k, z):
 
 
 def setup_point_add_jj(transport, labels):
+    _poison_outputs(transport, labels)
     jx1, jy1, jz1 = _lift_to_jacobian_p256(JJ_K1, JJ_Z1)
     jx2, jy2, jz2 = _lift_to_jacobian_p256(JJ_K2, JJ_Z2)
     ec_p1 = labels["ec_p1"]
@@ -137,6 +152,7 @@ MODN_B = OPERAND_B % P256_N
 
 
 def setup_fp_mod_mul_n(transport, labels):
+    _poison_outputs(transport, labels)
     write_le(transport, labels["fp_tmp1"], MODN_A, 32)
     write_le(transport, labels["fp_tmp2"], MODN_B, 32)
     set_ptr(transport, labels["fp_src1"], labels["fp_tmp1"])
@@ -145,9 +161,33 @@ def setup_fp_mod_mul_n(transport, labels):
 
 
 def setup_scalar_mul(transport, labels):
+    _poison_outputs(transport, labels)
     k_be = SCALAR_MUL_K.to_bytes(32, "big")
     transport.write_memory(SCALAR_MUL_BUF, k_be)
     set_ptr(transport, labels["ec_scalar_ptr"], SCALAR_MUL_BUF)
+
+
+def setup_field_wrap(transport, labels):
+    """A + B >= p: fp_mod_add takes its subtract-p arm."""
+    setup_field_ab(transport, labels)
+    write_le(transport, labels["fp_tmp1"], P256_P - 1, 32)
+    write_le(transport, labels["fp_tmp2"], P256_P - 2, 32)
+
+
+def setup_field_nocarry(transport, labels):
+    """p <= A + B with no carry out: the other route into the subtract-p
+    arm, through fp_cmp.  A + B is exactly p, so fp_cmp walks every byte:
+    the row times the SLOWEST carry-free case."""
+    setup_field_ab(transport, labels)
+    write_le(transport, labels["fp_tmp1"], P256_P - 1, 32)
+    write_le(transport, labels["fp_tmp2"], 1, 32)
+
+
+def setup_field_borrow(transport, labels):
+    """B - A with A > B: fp_mod_sub takes its add-p arm."""
+    setup_field_ab(transport, labels)
+    write_le(transport, labels["fp_tmp1"], OPERAND_B, 32)
+    write_le(transport, labels["fp_tmp2"], OPERAND_A, 32)
 
 
 # ---------------------------------------------------------------------------
@@ -171,6 +211,15 @@ def verify_fp_mod_add(t, l):
 
 def verify_fp_mod_sub(t, l):
     return read_le(t, l["fp_tmp3"], 32) == (OPERAND_A - OPERAND_B) % P256_P
+
+def verify_fp_mod_add_wrap(t, l):
+    return read_le(t, l["fp_tmp3"], 32) == P256_P - 3
+
+def verify_fp_mod_add_nocarry(t, l):
+    return read_le(t, l["fp_tmp3"], 32) == 0
+
+def verify_fp_mod_sub_borrow(t, l):
+    return read_le(t, l["fp_tmp3"], 32) == (OPERAND_B - OPERAND_A) % P256_P
 
 def verify_fp_mod_reduce(t, l):
     wide = (OPERAND_A * OPERAND_B) & ((1 << 512) - 1)
@@ -230,7 +279,10 @@ BENCH_PLAN = [
     ("fp_mul",            30, setup_field_ab,     verify_fp_mul,        180.0),
     ("fp_sqr",            30, setup_field_a,      verify_fp_sqr,        180.0),
     ("fp_mod_add",       500, setup_field_ab,     verify_fp_mod_add,     60.0),
+    ("fp_mod_add:wrap", 500, setup_field_wrap, verify_fp_mod_add_wrap, 60.0),
+    ("fp_mod_add:nocarry", 500, setup_field_nocarry, verify_fp_mod_add_nocarry, 60.0),
     ("fp_mod_sub",       500, setup_field_ab,     verify_fp_mod_sub,     60.0),
+    ("fp_mod_sub:borrow", 500, setup_field_borrow, verify_fp_mod_sub_borrow, 60.0),
     ("fp_mod_reduce256", 100, setup_reduce,       verify_fp_mod_reduce, 120.0),
     ("fp_mod_mul",        20, setup_field_ab,     verify_fp_mod_mul,    180.0),
     ("fp_mod_sqr",        20, setup_field_a,      verify_fp_mod_sqr,    180.0),
@@ -285,14 +337,15 @@ def run_sweep_for_speed(client, transport, prg_data, labels, mhz, args):
               flush=True, end=" ")
         res = run_one_routine(
             transport, labels, main_loop,
-            name, loops, setup_fn, verify_fn, timeout)
+            name, loops, setup_fn, verify_fn, timeout,
+            rescale=True)
         speed_results[name] = res
-        tag = res["reason"]
         if res["ok"]:
             print(f"{res['jiffies']:>7d}j  {res['cycles']:>10d}c/call  "
-                  f"{res['ms']:>8.3f}ms  [wall {res['wall']:.1f}s]")
+                  f"{res['ms']:>8.3f}ms  [wall {res['wall']:.1f}s]"
+                  f"{line_tags(res)}")
         else:
-            print(f"{tag:<22}  [wall {res['wall']:.1f}s]")
+            print(f"{res['reason']:<22}  [wall {res['wall']:.1f}s]")
 
     return speed_results
 
@@ -304,8 +357,8 @@ def run_sweep_for_speed(client, transport, prg_data, labels, mhz, args):
 def print_summary(all_results, speeds):
     print()
     print("=" * 100)
-    print("  P-256 U64 Turbo Sweep Summary -- cycles/call (NTSC 1 jiffy = "
-          f"{NTSC_CYCLES_PER_JIFFY} cycles)")
+    print("  P-256 U64 Turbo Sweep Summary -- cycles/call (1-MHz-equivalent; "
+          "* retried, ~ jiffy floor, ^ re-run)")
     print("=" * 100)
 
     names = [name for (name, *_rest) in BENCH_PLAN]
@@ -319,12 +372,9 @@ def print_summary(all_results, speeds):
         for mhz in speeds:
             res = all_results.get(mhz, {}).get(name)
             if res is None or not res["ok"]:
-                reason = res["reason"] if res else "-"
-                short = {"UNVERIFIED": "UNVRF", "SKIP(0 jiffies)": "SKIP0",
-                         "TIMEOUT": "T/O", "INIT_TIMEOUT": "INIT"}.get(reason, "-")
-                row += f" {short:>8}"
+                row += f" {short_reason(res):>8}"
             else:
-                row += f" {res['cycles']:>8d}"
+                row += f" {str(res['cycles']) + row_mark(res):>8}"
         print(row)
 
     print()
@@ -343,7 +393,7 @@ def print_summary(all_results, speeds):
             if res is None:
                 row += f" {'-':>8}"
             else:
-                row += f" {res['wall']:>7.1f}s"
+                row += f" {res['wall']:>7.1f}s{row_mark(res)}"
         print(row)
     print("=" * 100)
 
@@ -389,7 +439,7 @@ def main():
         "bench_ticks", "vic_blank", "vic_unblank",
         "ec_p256", "ec_p1", "ec_p2", "ec_p3", "ec_scalar_ptr",
     ]
-    required += [n for (n, *_r) in BENCH_PLAN]
+    required += [n.split(":")[0] for (n, *_r) in BENCH_PLAN]
     missing = [n for n in required if labels.address(n) is None]
     if missing:
         print(f"FATAL: missing labels: {missing}")
@@ -455,6 +505,9 @@ def main():
         lock.release()
 
     print_summary(all_results, speeds)
+    rc = report_status(all_results, speeds, [r[0] for r in BENCH_PLAN])
+    if rc:
+        sys.exit(rc)
 
 
 if __name__ == "__main__":

@@ -98,6 +98,25 @@ ALL_SPEEDS = sorted(CPU_SPEED_BY_MHZ)
 
 NTSC_CYCLES_PER_JIFFY = 17045
 NTSC_CPU_HZ = NTSC_CYCLES_PER_JIFFY * 60
+# The KERNAL picks the CIA1 Timer A latch per boot from its PAL/NTSC flag at
+# $02A6 ($4295 when zero, $4025 otherwise), so cycles per jiffy is a property
+# of the boot, not a constant.  reboot_and_prepare reads the flag.
+PAL_CYCLES_PER_JIFFY = 16421
+PALNTSC_FLAG_ADDR = 0x02A6
+
+# A figure from fewer jiffies than this carries more than 2 % quantisation
+# (+-1 jiffy) and is marked in every output.
+MIN_JIFFIES = 50
+
+# A sweep row that reads 0 jiffies (a call shorter than one jiffy) is run once
+# more with this many times the loops.  Only if the first run was over within
+# RESCALE_MAX_WALL seconds: a 0 from a long call means the clock did not
+# count, and repeating that call 64 times would only reach the timeout.
+RESCALE_FACTOR = 64
+RESCALE_MAX_WALL = 5.0
+MAX_LOOPS = 65535
+
+POISON_BYTE = 0xA5
 
 INIT_SENTINEL_ADDR = 0x02A7
 INIT_SENTINEL_VAL = 0x42
@@ -118,6 +137,7 @@ def build_sweep_trampoline(
     main_loop_addr: int = 0x0835,
     bench_start_addr: int | None = None,
     bench_stop_addr: int | None = None,
+    reload: tuple = (),
 ) -> bytes:
     """Build the monolithic benchmark program starting at TRAMPOLINE_ADDR.
 
@@ -126,6 +146,9 @@ def build_sweep_trampoline(
     respectively). After the snapshot it restores main_loop via a
     single-byte write to $0836 (atomic), sets the done sentinel ($42
     at $0350), and JMPs back to main_loop.
+
+    `reload` is (address, byte) pairs stored before every call, for operand
+    pointers the routine does not preserve.
     """
     assert 1 <= loops <= 65535, f"loops {loops} out of 1..65535"
     assert bench_start_addr is not None and bench_stop_addr is not None
@@ -155,6 +178,9 @@ def build_sweep_trampoline(
     sta_abs(hi)
 
     loop_top = TRAMPOLINE_ADDR + len(code)
+    for addr, value in reload:
+        lda_imm(value)
+        sta_abs(addr)
     jsr(routine_addr)
     lda_abs(lo)
     emit(0xD0, 0x03)                 # BNE +3
@@ -230,6 +256,7 @@ def reboot_and_prepare(client, transport, prg_data, mhz,
     client.reboot()
     time.sleep(8.0)
     print(" ok")
+    transport.routine_in_flight = False   # the reboot stopped whatever ran
 
     set_reu(client, enabled=True, size=reu_size)
     print(f"    [init turbo {init_mhz} MHz]", flush=True, end="")
@@ -248,6 +275,12 @@ def reboot_and_prepare(client, transport, prg_data, mhz,
         print(f"    [init sentinel] TIMEOUT after {time.monotonic()-t0:.1f}s")
         return False
     print(f"    [init sentinel] ok after {time.monotonic()-t0:.1f}s")
+
+    flag = transport.read_memory(PALNTSC_FLAG_ADDR, 1)[0]
+    cpj = PAL_CYCLES_PER_JIFFY if flag else NTSC_CYCLES_PER_JIFFY
+    transport.cycles_per_jiffy = cpj
+    print(f"    [video] $02A6={flag} ({'PAL' if flag else 'NTSC'} CIA latch, "
+          f"{cpj} cycles/jiffy)")
 
     # Install the shim at $0800 (JMP $C000) once, now that init is done
     # and the BASIC stub area is safe to overwrite.
@@ -337,8 +370,15 @@ def hijack_main_loop(transport, main_loop_addr, target):
 
 
 def _run_one_routine_once(transport, labels, main_loop_addr,
-                          routine_name, loops, setup_fn, verify_fn, timeout):
-    routine_addr = labels[routine_name]
+                          routine_name, loops, setup_fn, verify_fn, timeout,
+                          restage=False):
+    if getattr(transport, "routine_in_flight", False):
+        # An earlier call never signalled done.  Installing a new trampoline
+        # at $C000 under it would let the old call return into the new code
+        # and report the new routine's output with the old start time.
+        return _failed("NOT_RUN")
+    # "name:variant" runs routine `name` on a second operand set.
+    routine_addr = labels[routine_name.split(":")[0]]
     bench_ticks = labels["bench_ticks"]
     vic_blank = labels["vic_blank"]
     vic_unblank = labels["vic_unblank"]
@@ -348,11 +388,20 @@ def _run_one_routine_once(transport, labels, main_loop_addr,
     if setup_fn is not None:
         setup_fn(transport, labels)
 
+    # fp_mod_inv[_384] returns with fp_src1 on its own work buffer, so a
+    # second call in the loop would invert the wrong value.
+    reload = []
+    if restage:
+        for name in ("fp_src1", "fp_src2", "fp_dst"):
+            zp = labels[name]
+            for i, value in enumerate(transport.read_memory(zp, 2)):
+                reload.append((zp + i, value))
+
     code = build_sweep_trampoline(
         routine_addr, loops, bench_ticks, vic_blank, vic_unblank,
         main_loop_addr=main_loop_addr,
         bench_start_addr=labels["bench_start"],
-        bench_stop_addr=labels["bench_stop"])
+        bench_stop_addr=labels["bench_stop"], reload=tuple(reload))
     transport.write_memory(TRAMPOLINE_ADDR, code)
     # Belt-and-braces: zero done sentinel twice with a brief settle, in
     # case the U64 REST API reorders or buffers writes around fast bursts.
@@ -369,6 +418,7 @@ def _run_one_routine_once(transport, labels, main_loop_addr,
     # Zero bench_ticks too so a stale read from a missed trampoline
     # produces an obvious 0-jiffy (SKIP) rather than stale nonsense.
     transport.write_memory(bench_ticks, bytes([0x00, 0x00, 0x00]))
+    transport.routine_in_flight = True
     hijack_main_loop(transport, main_loop_addr, TRAMPOLINE_ADDR)
     try:
         transport.resume()
@@ -379,6 +429,8 @@ def _run_one_routine_once(transport, labels, main_loop_addr,
     poll_iv = 0.2 if timeout < 30 else 0.5
     ok = poll_done_sentinel(transport, timeout, poll_interval=poll_iv)
     wall = time.monotonic() - wall_start
+    if ok:
+        transport.routine_in_flight = False
 
     park_main_loop(transport, main_loop_addr)
     try:
@@ -402,11 +454,106 @@ def _run_one_routine_once(transport, labels, main_loop_addr,
         return {"ok": False, "jiffies": 0, "cycles": None, "ms": None,
                 "wall": wall, "reason": "SKIP(0 jiffies)"}
 
-    total_cycles = jiffies * NTSC_CYCLES_PER_JIFFY
-    cycles_per_call = total_cycles // loops
-    ms_per_call = (cycles_per_call / NTSC_CPU_HZ) * 1000.0
+    cpj = getattr(transport, "cycles_per_jiffy", NTSC_CYCLES_PER_JIFFY)
+    cycles_per_call = (jiffies * cpj) // loops
+    ms_per_call = (cycles_per_call / (cpj * 60)) * 1000.0
     return {"ok": True, "jiffies": jiffies, "cycles": cycles_per_call,
-            "ms": ms_per_call, "wall": wall, "reason": "OK"}
+            "ms": ms_per_call, "wall": wall, "reason": "OK",
+            "cycles_per_jiffy": cpj}
+
+
+def _failed(reason, wall=0.0):
+    return {"ok": False, "jiffies": 0, "cycles": None, "ms": None,
+            "wall": wall, "reason": reason}
+
+
+def poison(transport, addr, length, count=1):
+    """Fill `count` consecutive `length`-byte fields with POISON_BYTE, one
+    write per field, so a gate cannot pass on an earlier call's output."""
+    for i in range(count):
+        transport.write_memory(addr + i * length,
+                               bytes([POISON_BYTE]) * length)
+
+
+# ---------------------------------------------------------------------------
+# Result marking and exit status (shared by the three sweep tools)
+# ---------------------------------------------------------------------------
+
+_SHORT_REASONS = {"UNVERIFIED": "UNVRF", "SKIP(0 jiffies)": "SKIP0",
+                  "TIMEOUT": "T/O", "INIT_TIMEOUT": "INIT",
+                  "NOT_RUN": "NOTRUN"}
+
+
+def short_reason(res):
+    if res is None:
+        return "-"
+    reason = res["reason"]
+    return "EXC" if reason.startswith("EXC:") else _SHORT_REASONS.get(
+        reason, reason)
+
+
+def row_mark(res):
+    """Table suffix: '*' passed only after a retry, '~' at the jiffy floor,
+    '^' re-run with more loops after reading 0 jiffies."""
+    if not res or not res.get("ok"):
+        return ""
+    return (("*" if res.get("failed_attempts") else "")
+            + ("~" if res.get("floor") else "")
+            + ("^" if res.get("rescaled_from") else ""))
+
+
+def line_tags(res):
+    """The same marks, spelled out for the per-call result line."""
+    out = ""
+    if res.get("ok") and res.get("failed_attempts"):
+        out += f"  RETRIED(after {', '.join(res['failed_attempts'])})"
+    if res.get("ok") and res.get("floor"):
+        out += f"  JIFFY-FLOOR(+-{100.0 / res['jiffies']:.0f}%)"
+    if res.get("ok") and res.get("rescaled_from"):
+        out += f"  RESCALED(loops {res['rescaled_from']}->{res['loops']})"
+    return out
+
+
+def report_status(all_results, speeds, names):
+    """Print the sweep's flags and failures; return the exit status.
+
+    1 if any planned (speed, row) has no verified figure -- UNVERIFIED,
+    TIMEOUT, never booted, or never reached (interrupted); else 0.
+    """
+    rows = [((mhz, n), all_results.get(mhz, {}).get(n))
+            for mhz in speeds for n in names]
+    retried = [k for k, r in rows if "*" in row_mark(r)]
+    floor = [k for k, r in rows if "~" in row_mark(r)]
+    rescaled = [k for k, r in rows if "^" in row_mark(r)]
+    failed = [(k, r) for k, r in rows if r is None or not r.get("ok")]
+
+    cpj = {mhz: sorted({r["cycles_per_jiffy"]
+                        for r in all_results.get(mhz, {}).values()
+                        if r.get("cycles_per_jiffy")}) for mhz in speeds}
+    seen = sorted({c for v in cpj.values() for c in v})
+    if seen:
+        print("  cycles per jiffy from each boot's $02A6: " + ", ".join(
+            f"{mhz} MHz={'/'.join(map(str, v))}"
+            for mhz, v in cpj.items() if v))
+    if len(seen) > 1:
+        print("  WARNING: boots disagree on PAL/NTSC; figures from different "
+              "speeds are not comparable")
+    if retried:
+        print(f"  * {len(retried)} row(s) passed only after a retry: "
+              + ", ".join(f"{n}@{m}" for m, n in retried))
+    if floor:
+        print(f"  ~ {len(floor)} row(s) at the jiffy floor (< {MIN_JIFFIES} "
+              f"jiffies; +-1 jiffy is over 2%): "
+              + ", ".join(f"{n}@{m}" for m, n in floor))
+    if rescaled:
+        print(f"  ^ {len(rescaled)} row(s) read 0 jiffies and were re-run "
+              f"with more loops: "
+              + ", ".join(f"{n}@{m}" for m, n in rescaled))
+    if failed:
+        print(f"  FAILED: {len(failed)} row(s) without a verified figure: "
+              + ", ".join(f"{n}@{m}={short_reason(r)}"
+                          for (m, n), r in failed))
+    return 1 if failed else 0
 
 
 def set_ptr(transport, zp_addr, target):
@@ -582,14 +729,30 @@ def acquire_device_lock_or_exit(host, *,
 
 def run_one_routine(transport, labels, main_loop_addr,
                     routine_name, loops, setup_fn, verify_fn, timeout,
-                    retries: int = 2):
-    """Run a routine with up to `retries` attempts on UNVERIFIED/TIMEOUT.
+                    retries: int = 2, rescale: bool = False):
+    """Run a routine with up to `retries` retries on UNVERIFIED / EXC.
 
-    On each retry the main_loop is parked and a brief settle delay is
-    inserted before re-attempting. The first OK result wins; otherwise
-    the last attempt's result is returned.
+    Every failed attempt is printed and kept in res["failed_attempts"]: an
+    intermittent wrong result must not look like a first-time pass.  No
+    retry after a 0-jiffy reading (retrying until a tick lands biases the
+    figure upward) or while a call is still in flight (TIMEOUT).
+
+    rescale=True: a 0-jiffy reading is instead re-run once at RESCALE_FACTOR
+    times the loops (not an attempt; res["rescaled_from"] records it), and
+    any retry after that keeps the larger count.
     """
-    last = None
+    failed = []
+    rescaled_from = None
+
+    def once():
+        try:
+            return _run_one_routine_once(
+                transport, labels, main_loop_addr,
+                routine_name, loops, setup_fn, verify_fn, timeout,
+                restage=rescaled_from is not None)
+        except Exception as e:
+            return _failed(f"EXC:{type(e).__name__}")
+
     for attempt in range(retries + 1):
         if attempt > 0:
             try:
@@ -597,19 +760,27 @@ def run_one_routine(transport, labels, main_loop_addr,
             except Exception:
                 pass
             time.sleep(0.3)
-        try:
-            res = _run_one_routine_once(
-                transport, labels, main_loop_addr,
-                routine_name, loops, setup_fn, verify_fn, timeout)
-        except Exception as e:
-            res = {"ok": False, "jiffies": 0, "cycles": None, "ms": None,
-                   "wall": 0.0, "reason": f"EXC:{type(e).__name__}"}
-        last = res
-        if res["ok"]:
-            if attempt > 0:
-                res["reason"] = f"OK(retry{attempt})"
-            return res
-    return last
+        res = once()
+        if (rescale and rescaled_from is None
+                and res["reason"] == "SKIP(0 jiffies)"
+                and res["wall"] < RESCALE_MAX_WALL and loops < MAX_LOOPS):
+            rescaled_from = loops
+            loops = min(MAX_LOOPS, loops * RESCALE_FACTOR)
+            print(f"[0 jiffies; re-run at loops={loops}]", end=" ",
+                  flush=True)
+            res = once()
+        if (res["ok"] or res["reason"] == "SKIP(0 jiffies)"
+                or getattr(transport, "routine_in_flight", False)):
+            break
+        if attempt < retries:
+            print(f"[attempt {attempt + 1} {res['reason']}]", end=" ",
+                  flush=True)
+            failed.append(res["reason"])
+    res["failed_attempts"] = failed
+    res["rescaled_from"] = rescaled_from
+    res["loops"] = loops
+    res["floor"] = res["ok"] and res["jiffies"] < MIN_JIFFIES
+    return res
 
 
 # --------------------------------------------------------------------------
@@ -739,7 +910,8 @@ def _drive_bench_main(modname, argv, client, prg_path):
     def sweep(client_, transport_, prg_data, labels, mhz, args):
         client_.events.append(("sweep", mhz))
         m.reboot_and_prepare(client_, transport_, prg_data, mhz)
-        return {}
+        col = 1 if modname == "bench_ecdsa_u64" else 0
+        return {row[col]: {"ok": True} for row in m.BENCH_PLAN}
 
     patches = {
         "probe_u64": lambda host, **kw: _Obj(reachable=True),
@@ -855,10 +1027,20 @@ def self_test() -> int:
             fails.append(name)
 
     def mutations(events):
-        return sum(1 for e in events if e[0] in ("reboot", "run_prg"))
+        # config writes ("set": REU, turbo) count: a refusal that has already
+        # changed the device's settings has not refused up front.
+        return sum(1 for e in events if e[0] in ("set", "reboot", "run_prg"))
 
-    real_sleep = time.sleep
-    time.sleep = lambda s: None
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    sys.path.insert(1, os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))))
+    import bench_selftest_fakes as fakes
+
+    # Fake clock: sleeps are free and poll deadlines still expire.
+    real_sleep, real_monotonic = time.sleep, time.monotonic
+    now = [0.0]
+    time.sleep = lambda s: now.__setitem__(0, now[0] + s)
+    time.monotonic = lambda: now[0]
     try:
         for dev, presets, foreign in (("C64U", _FAKE_C64U_PRESETS, 5),
                                       ("U64E", _FAKE_U64E_PRESETS, 64)):
@@ -950,6 +1132,41 @@ def self_test() -> int:
                       rc in (0, None) and swept == bare,
                       f"rc={rc!r} swept={swept}")
 
+            u64e = [int(p) for p in _FAKE_U64E_PRESETS]
+            for tool, bare in (("bench_p256_u64", u64e),
+                               ("bench_p384_u64", u64e),
+                               ("bench_ecdsa_u64", [16, 48])):
+                rc, ev = _drive_bench_main(
+                    tool, ["--speeds", "16,64"],
+                    _FakeClient(_FAKE_U64E_PRESETS), prg_path)
+                check(f"{tool}.main(): U64E --speeds 16,64 exits 2 before "
+                      f"any config write/reboot/upload",
+                      rc == 2 and mutations(ev) == 0,
+                      f"rc={rc!r} after {mutations(ev)} device writes")
+                rc, ev = _drive_bench_main(
+                    tool, [], _FakeClient(_FAKE_U64E_PRESETS), prg_path)
+                swept = [e[1] for e in ev if e[0] == "sweep"]
+                check(f"{tool}.main(): U64E bare run sweeps {bare}",
+                      rc in (0, None) and swept == bare,
+                      f"rc={rc!r} swept={swept}")
+
+            def client():
+                return _FakeClient(_FAKE_C64U_PRESETS)
+
+            fakes.generation_legs(check, {
+                "C64U": client,
+                "U64E": lambda: _FakeClient(_FAKE_U64E_PRESETS),
+            }, prg_path)
+            fakes.reporting_legs(check, client, prg_path)
+            fakes.rescale_legs(check, client, prg_path)
+            fakes.gate_legs(check, client, prg_path)
+            fakes.arm_legs(check, client, prg_path)
+            fakes.vice_gate_legs(check)
+            fakes.debug_stream_legs(check, client, prg_path)
+            fakes.reu_mult_legs(check, prg_path)
+            fakes.diag_legs(check, client, prg_path)
+            fakes.other_self_tests(check)
+
             reu = "test_reu_mul_u64"
             for argv, what in ((["--speeds", "48,5"], "--speeds 48,5"),
                                (["--boot-mhz", "5"], "--boot-mhz 5")):
@@ -968,7 +1185,7 @@ def self_test() -> int:
         finally:
             os.unlink(prg_path)
     finally:
-        time.sleep = real_sleep
+        time.sleep, time.monotonic = real_sleep, real_monotonic
 
     print(f"\nself-test: {'ALL PASS' if not fails else f'{len(fails)} FAILED'}")
     return 1 if fails else 0

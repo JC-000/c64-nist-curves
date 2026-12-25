@@ -34,7 +34,8 @@ Let ``X`` be the contents of ``VERSION``.
 * The release metadata for ``X`` must be complete or absent as a unit: a
   ``## [X]`` CHANGELOG section **and** ``docs/RELEASE_NOTES_vX.md``.  Half
   of it is a release that was started and abandoned, so the check names
-  which half is missing.
+  which half is missing.  The section must also have entries, and every
+  other ``## [V]`` heading must name an existing tag ``vV``.
 * If tag ``vX`` **exists**, ``X`` has shipped and the tree is in normal
   development.  ``[Unreleased]`` may hold anything.  Pass.
 * If tag ``vX`` does **not** exist, a release is in flight.
@@ -51,7 +52,11 @@ Legs
 0. self-test  -- the section parser, the version parser and the tag probe,
                  each against positive AND negative controls
 1. version    -- VERSION exists and parses as MAJOR.MINOR.PATCH
-2. metadata   -- CHANGELOG `## [X]` section and RELEASE_NOTES_vX.md, as a unit
+2. metadata   -- CHANGELOG `## [X]` section and RELEASE_NOTES_vX.md, as a unit;
+                 the section is not empty (`###` subheadings are not
+                 entries here); every `## ` heading is a `## [label]` one; no
+                 release heading without a tag (that half is skipped without
+                 git)
 3. inflight   -- if tag vX is absent, `[Unreleased]` must be empty
 4. equates    -- src/lib_version.s VERSION_MAJOR/_MINOR/_PATCH match VERSION
 5. baseline   -- tools/abi_baseline.json was generated from the NEWEST release
@@ -66,6 +71,13 @@ Legs
                  the pre-tag state (VERSION bumped, its tag not yet cut) the
                  previous tag's baseline is the correct one, and the leg says
                  which tag it reflects.
+6. superseded -- VERSION must not be older than the newest release tag
+                 reachable from HEAD (a tag cut without the bump, or a merge
+                 that reverted VERSION and the equates together).
+
+The tag namespace read is THIS tree's own: when git's toplevel is not the
+directory this file's tools/ sits in (a tarball unpacked inside a consumer's
+repository), the tag legs are skipped rather than judged by the outer tags.
 
 Leg 4 is a **fast pre-check, not the source of truth.**  ``make
 check-archives`` pins the same three equates from the *built objects* (via
@@ -125,11 +137,21 @@ RE_SUBHEAD = re.compile(
     r"^#{3,}\s*(?:Added|Changed|Deprecated|Removed|Fixed|Security|Notes)\s*$"
 )
 
+#: Any `###`-or-deeper heading: never an entry of a release section (leg 2).
+#: Stricter than RE_SUBHEAD, which leg 3 needs narrow.
+RE_ANY_SUBHEAD = re.compile(r"^\s*###")
+
+#: A level-2 heading of any shape; each must also match RE_SECTION.
+RE_LEVEL2 = re.compile(r"^ {0,3}##(?!#)")
+
 #: The three source equates. `.s` comments start with `;`, and the file's
 #: own header quotes these names inside comments (a worked `.assert`
 #: example), so the pattern requires the assignment form at line start.
+#: The WHOLE right-hand side is captured (up to a comment): capturing only
+#: its leading digits read `PATCH = 0 + 1` as 0 while ca65 exported 1.
 RE_EQUATE = re.compile(
-    r"^\s*LIB_NISTCURVES_VERSION_(MAJOR|MINOR|PATCH)\s*=\s*(\d+)", re.M
+    r"^[ \t]*LIB_NISTCURVES_VERSION_(MAJOR|MINOR|PATCH)[ \t]*:?=[ \t]*"
+    r"([^;\n]*?)[ \t]*(?:;.*)?$", re.M
 )
 
 RE_VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
@@ -178,6 +200,20 @@ def baseline_verdict(newest: str | None, base_tag: str | None,
     return True, f"baseline reflects {base_tag}, the newest release tag"
 
 
+def version_verdict(version: str, newest: str | None) -> str | None:
+    """Leg 6's decision: a finding, or None. Numeric comparison, like leg 5."""
+    if newest is None:
+        return None
+    have = tuple(map(int, RE_VERSION.match(version).groups()))
+    want = tuple(map(int, RE_RELEASE_TAG.match(newest).groups()))
+    if have < want:
+        return (f"[superseded] VERSION says {version}, but {newest} is already "
+                f"released and reachable from HEAD -- the tree declares a "
+                f"superseded version (a tag cut without the bump, or a merge "
+                f"that reverted VERSION and the equates)")
+    return None
+
+
 # --------------------------------------------------------------------------
 # Parsers (exercised by leg 0 before they are trusted by legs 2-4)
 # --------------------------------------------------------------------------
@@ -209,6 +245,61 @@ def content_lines(body: list[str]) -> list[str]:
     return [l for l in body if l.strip() and not RE_SUBHEAD.match(l)]
 
 
+def emptied_section_finding(text: str, version: str) -> str | None:
+    """Leg 2: the section for VERSION must say something, not just exist."""
+    body = section_body(text, version)
+    if body is None or any(l.strip() and not RE_ANY_SUBHEAD.match(l)
+                           for l in body):
+        return None
+    return (f"[metadata] the CHANGELOG `## [{version}]` section is empty -- the "
+            f"release has no entries under its own heading (moved under "
+            f"another one?)")
+
+
+def malformed_heading_findings(text: str) -> list[str]:
+    """Leg 2: a `## ` heading that is not `## [label]` ends no section here, so
+    entries under it are read as the section above's."""
+    return [f"[metadata] CHANGELOG heading `{line.strip()}` is not a "
+            f"`## [label]` release heading -- entries under it are counted "
+            f"under the heading above"
+            for line in text.splitlines()
+            if RE_LEVEL2.match(line) and not RE_SECTION.match(line)]
+
+
+def orphan_section_findings(text: str, version: str,
+                            tags: list[str]) -> list[str]:
+    """Leg 2: every release heading names a tag, or the VERSION in flight."""
+    return [f"[metadata] CHANGELOG section `## [{label}]` has no tag v{label} "
+            f"and is not VERSION ({version}) -- entries filed under it belong "
+            f"to no release"
+            for label in RE_SECTION.findall(text)
+            if label not in ("Unreleased", version) and f"v{label}" not in tags]
+
+
+def equate_findings(text: str, version: str, where: str) -> list[str]:
+    """Leg 4: each of the three equates is assigned once, as the plain decimal
+    literal VERSION names. An expression is refused rather than evaluated."""
+    found: dict[str, list[str]] = {}
+    for part, rhs in RE_EQUATE.findall(text):
+        found.setdefault(part, []).append(rhs)
+    bad = []
+    want = dict(zip(("MAJOR", "MINOR", "PATCH"),
+                    RE_VERSION.match(version).groups()))
+    for part, expected in want.items():
+        got = found.get(part, [])
+        if not got:
+            bad.append(f"[equates] LIB_NISTCURVES_VERSION_{part} not found in "
+                       f"{where} -- the pattern may have rotted")
+        elif got != [expected]:
+            bad.append(f"[equates] LIB_NISTCURVES_VERSION_{part} = "
+                       f"{' / '.join(got)}, but VERSION says {expected} "
+                       f"(VERSION={version}); it must be assigned once, as that "
+                       f"literal. `make check-archives` is the authoritative "
+                       f"gate here (it reads the built object); this is the "
+                       f"same mismatch seen a build earlier.")
+    return bad
+
+
 class NoGitRepo(Exception):
     """Raised when the tag namespace cannot be read at all.
 
@@ -223,8 +314,22 @@ class NoGitRepo(Exception):
     """
 
 
+def _require_own_repo() -> None:
+    """git walks UP from REPO: inside a consumer's repository an unpacked
+    tarball would be judged by the consumer's tags."""
+    out = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--show-toplevel"],
+                         capture_output=True, text=True)
+    if out.returncode != 0:
+        raise NoGitRepo(out.stderr.strip() or "git rev-parse failed")
+    top = Path(out.stdout.strip())
+    if top.resolve() != REPO.resolve():
+        raise NoGitRepo(f"the enclosing git repository is {top}, not this tree "
+                        f"({REPO}); its tags are not this library's releases")
+
+
 def _git_tags(pattern: str | None = None, merged: bool | str = False,
               points_at: str | None = None) -> list[str]:
+    _require_own_repo()
     cmd = ["git", "-C", str(REPO), "tag", "--list"]
     if merged:
         cmd += ["--merged", "HEAD" if merged is True else merged]
@@ -442,6 +547,41 @@ def _self_test() -> list[str]:
     check("RE_EQUATE(comment)",
           RE_EQUATE.findall(
               ";   .assert LIB_NISTCURVES_VERSION_MAJOR = 0, lderror\n"), [])
+    eq = ("LIB_NISTCURVES_VERSION_MAJOR = 0\n"
+          "LIB_NISTCURVES_VERSION_MINOR = 15  ; note\n"
+          "LIB_NISTCURVES_VERSION_PATCH = 0\n")
+    check("equate_findings(literals)", equate_findings(eq, "0.15.0", "x"), [])
+    check("equate_findings(expression with the right leading digits)",
+          len(equate_findings(eq.replace("PATCH = 0", "PATCH = 0 + 1"),
+                              "0.15.0", "x")), 1)
+    check("equate_findings(assigned twice)",
+          len(equate_findings(eq + "LIB_NISTCURVES_VERSION_PATCH = 0\n",
+                              "0.15.0", "x")), 1)
+
+    # Leg 2's content controls: a heading kept and its body moved.
+    moved = _CL_WITH_WORK.replace(
+        "## [0.14.0] — 2026-09-06\n",
+        "## [0.14.0] — 2026-09-06\n\n## [0.13.9] — 2026-09-05\n")
+    check("emptied_section_finding(body present)",
+          emptied_section_finding(_CL_WITH_WORK, "0.14.0"), None)
+    check("emptied_section_finding(body moved)",
+          emptied_section_finding(moved, "0.14.0") is not None, True)
+    for sub in ("Added", "Documentation"):
+        check(f"emptied_section_finding(only ### {sub})",
+              emptied_section_finding(
+                  f"## [0.14.0]\n\n### {sub}\n\n## [0.13.0]\n- old\n",
+                  "0.14.0") is not None, True)
+    check("malformed_heading_findings(release and sub headings)",
+          malformed_heading_findings(_CL_DECOYS), [])
+    check("malformed_heading_findings(unbracketed)",
+          len(malformed_heading_findings(_CL_WITH_WORK.replace(
+              "- shipped", "## 0.13.9\n- shipped"))), 1)
+    check("orphan_section_findings(all tagged)",
+          orphan_section_findings(_CL_WITH_WORK, "0.15.0", ["v0.14.0"]), [])
+    check("orphan_section_findings(untagged heading)",
+          len(orphan_section_findings(moved, "0.14.0", ["v0.14.0"])), 1)
+    check("orphan_section_findings(VERSION in flight is exempt)",
+          orphan_section_findings(_CL_WITH_WORK, "0.14.0", []), [])
 
     # The version parser.
     check("RE_VERSION(good)",
@@ -473,6 +613,15 @@ def _self_test() -> list[str]:
           baseline_verdict("v0.15.0", "v0.17.0", "0.15.0", True)[0], False)
     check("baseline_verdict(numeric compare v0.9.0 vs v0.10.0)",
           baseline_verdict("v0.10.0", "v0.9.0", "0.10.0", True)[0], False)
+
+    # Leg 6's decision, both sides and the numeric-order trap.
+    check("version_verdict(older than newest)",
+          version_verdict("0.16.0", "v0.17.0") is not None, True)
+    check("version_verdict(numeric compare 0.9.0 vs v0.10.0)",
+          version_verdict("0.9.0", "v0.10.0") is not None, True)
+    check("version_verdict(equal)", version_verdict("0.17.0", "v0.17.0"), None)
+    check("version_verdict(bumped, untagged)",
+          version_verdict("0.18.0", "v0.17.0"), None)
 
     # The tag probe, round-tripped against a tag that really exists and one
     # that cannot. Without this, leg 3's "tag absent" branch could be the
@@ -603,6 +752,13 @@ def main() -> int:
             f"the work."
         )
 
+    finding = emptied_section_finding(text, version)
+    if finding:
+        failures.append(finding)
+    failures.extend(malformed_heading_findings(text))
+    if git_ok:
+        failures.extend(orphan_section_findings(text, version, all_tags()))
+
     # --- Leg 3: the invariant --------------------------------------------
     unreleased = section_body(text, "Unreleased")
     if unreleased is None:
@@ -632,22 +788,18 @@ def main() -> int:
             )
 
     # --- Leg 4: source equates (fast pre-check; check-archives is truth) --
-    equates = dict(RE_EQUATE.findall(LIB_VERSION.read_text()))
-    want = dict(zip(("MAJOR", "MINOR", "PATCH"), RE_VERSION.match(version).groups()))
-    for part, expected in want.items():
-        got = equates.get(part)
-        if got is None:
-            failures.append(
-                f"[equates] LIB_NISTCURVES_VERSION_{part} not found in "
-                f"{LIB_VERSION.relative_to(REPO)} -- the pattern may have rotted"
-            )
-        elif got != expected:
-            failures.append(
-                f"[equates] LIB_NISTCURVES_VERSION_{part} = {got}, but VERSION "
-                f"says {expected} (VERSION={version}). `make check-archives` is "
-                f"the authoritative gate here (it reads the built object); this "
-                f"is the same mismatch seen a build earlier."
-            )
+    failures.extend(equate_findings(LIB_VERSION.read_text(), version,
+                                    str(LIB_VERSION.relative_to(REPO))))
+
+    # --- Leg 6: VERSION is not behind the newest release -------------------
+    if git_ok:
+        try:
+            finding = version_verdict(version, newest_release_tag(merged_tags()))
+        except NoGitRepo as exc:
+            git_ok, finding = False, None
+            print(f"  superseded     : SKIPPED -- {exc}")
+        if finding:
+            failures.append(finding)
 
     # --- Leg 5: ABI baseline reflects the newest release tag ---------------
     # Fails closed: a missing or unparseable baseline, or one that does not
@@ -685,7 +837,12 @@ def main() -> int:
     if base is not None and not git_ok:
         print("  abi baseline   : tag comparison SKIPPED (no git)")
     elif base is not None:
-        newest, own = baseline_comparand()
+        try:
+            newest, own = baseline_comparand()
+        except NoGitRepo as exc:      # e.g. a repository with no commit yet
+            git_ok, newest, own = False, None, None
+            print(f"  abi baseline   : tag comparison SKIPPED -- {exc}")
+    if base is not None and git_ok:
         ok, msg = baseline_verdict(newest, base_tag, version, tagged)
         if ok and own:
             msg = (f"HEAD is release {own}; baseline reflects {base_tag}, the "
@@ -716,11 +873,13 @@ def main() -> int:
         return 1
 
     if not git_ok:
-        print(f"\nPASS (partial) — legs 0 (parser controls), 1, 2 and 4 and the "
-              f"baseline-file checks ran and passed.\nSKIPPED, not passed: leg "
-              f"3 (in-flight), leg 5's tag comparison and the tag-probe "
-              f"controls -- this tree is not a git repository (an extracted "
-              f"release tarball, most likely), so the tag namespace they "
+        print(f"\nPASS (partial) — legs 0 (parser controls), 1, 2 (without its "
+              f"tag half) and 4 and the baseline-file checks ran and passed.\n"
+              f"SKIPPED, not passed: leg 2's tag half (release headings without "
+              f"a tag), leg 3 (in-flight), leg 6 (superseded version), leg 5's "
+              f"tag comparison and the tag-probe "
+              f"controls -- this tree is not its own git repository (an "
+              f"extracted release tarball, most likely), so the tag namespace they "
               f"examine does not exist here.")
     elif tagged:
         print(f"\nPASS — {version} is tagged; `[Unreleased]` is free to accumulate.")

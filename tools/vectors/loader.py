@@ -235,6 +235,25 @@ def scalar_mul_oracle(k: int, curve: str = "p256") -> Tuple[int, int]:
     return nums.x, nums.y
 
 
+def _verify_group_order(curve: str) -> None:
+    """Import-time check of n, which the generator equation in constants.py
+    does not involve: (n-1)G must be -G according to the oracle."""
+    c = CURVES[curve]
+    try:
+        got = scalar_mul_oracle(c["n"] - 1, curve)
+    except ValueError:
+        got = None
+    if got != (c["gx"], c["p"] - c["gy"]):
+        raise RuntimeError(
+            f"{curve} group order fails (n-1)G == -G -- "
+            f"constants.py has been tampered with."
+        )
+
+
+_verify_group_order("p256")
+_verify_group_order("p384")
+
+
 # ---------------------------------------------------------------------------
 # Affine group law (NOT exposed by cryptography). Kept minimal and
 # mathematically unambiguous. Cross-validated against the oracle wherever
@@ -303,7 +322,9 @@ def jacobian_to_affine(jx: int, jy: int, jz: int, curve: str = "p256"):
 # ---------------------------------------------------------------------------
 
 def self_check(rng, curve: str = "p256", samples: int = 5) -> None:
-    """Assert that affine_add(kG, G) == (k+1)G via the oracle.
+    """Assert against the oracle that affine_add(kG, G) == (k+1)G, that
+    affine_double(kG) == (2k)G, and that jacobian_to_affine recovers kG from
+    a lifted (x z^2, y z^3, z).
 
     `rng` is a random.Random-compatible object; we deliberately do not
     touch the global random state. Raises RuntimeError on any mismatch.
@@ -317,6 +338,17 @@ def self_check(rng, curve: str = "p256", samples: int = 5) -> None:
         if combined != k1g:
             raise RuntimeError(
                 f"affine_add oracle self-check failed on {curve} k={k}"
+            )
+        if affine_double(kg, curve) != scalar_mul_oracle(2 * k % n, curve):
+            raise RuntimeError(
+                f"affine_double oracle self-check failed on {curve} k={k}"
+            )
+        p = CURVES[curve]["p"]
+        z = k % (p - 2) + 2     # no extra rng draw: callers' streams unchanged
+        lifted = (kg[0] * z * z % p, kg[1] * z * z * z % p, z)
+        if jacobian_to_affine(*lifted, curve) != kg:
+            raise RuntimeError(
+                f"jacobian_to_affine self-check failed on {curve} k={k}"
             )
 
 

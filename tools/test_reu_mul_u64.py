@@ -40,9 +40,11 @@ Boot writes the table; a cell rewriting it means a row reads corrupt only if
 BOTH passes corrupted it, so a true per-row rate p is observed as p_boot *
 p_cell.  The error is ONE-DIRECTIONAL: it can only ever hide the defect,
 which is the worst possible direction for a run whose headline may be a null
-result.  Every stash-path cell therefore poisons all 256 rows first (with a
-long settle poked in so the poisoning itself is reliable), and a
-poison-without-rebuild self-check proves the poison reaches the REU.
+result.  Every stash-path cell therefore poisons all 256 rows first (with an
+inline delay after each stash, so an unmitigated control poisons reliably
+too), reads back the rows it is going to judge, and only then rebuilds; a
+poison-without-rebuild self-check proves the poison reaches the REU.  A
+stash cell's trial is one DISTINCT stashed row (N <= 256).
 
 SETTLE CONTROL IS A POKE, NOT A REBUILD
 ----------------------------------------
@@ -54,8 +56,7 @@ limit is a property of the library, not of this tool.
 `nistcurves_reu_dma_wait` is 39 bytes of RAM at an exported label.
 Overwriting it with `nop*k / rts` gives 12 + 2k cycles and with
 `bit $DF00 / nop*k / rts` gives 16 + 2k — one write_memory, constant PRG
-sha256.  The build knob cannot go below 43 cycles (34 + 9*ITER; the source
-comment's 35 + 9*ITER is off by one, the final `bne` falls through), and the
+sha256.  The build knob cannot go below 43 cycles (34 + 9*ITER), and the
 only datum in existence upstream is a PASS at ~49 cycles, so the knob may
 never straddle the floor at all.
 
@@ -113,11 +114,19 @@ not happen, or did not finish, for a measurement.
        unimplemented --only stage (sqr) or crosscheck without fetch
   3    no real verdict: every cell NOT_RUN / ERROR / CONTAMINATED, or none
   4    partial: some declared cells NOT_RUN / ERROR / CONTAMINATED (e.g.
-       a clock leg 4 discarded), the rest PASS / FAIL
-  5    a FAIL at the shipped settle (106 cy body) on a mitigated build:
-       the library as shipped returned wrong rows -- a regression signal
+       a clock leg 4 discarded), or cut short by an error, the rest PASS /
+       FAIL
+  5    a FAIL at the shipped settle (the image's own body, 106 cy at the
+       default knob) on a mitigated build -- wrong rows from either read
+       column, or an expired DMA confirm, including one already flagged at
+       boot or raised by the shipped routine outside a measured fetch
+       (precondition, poison check, rebuild): a regression signal
+  6    the device config or the settle routine could NOT be restored; the
+       device is left altered. Also replaces the status of an aborting run
+  7    crosscheck HALT: a reboot-path cell failed where the matching leg 5
+       cell passed
   130  interrupted (^C); device config restored before exit
-Precedence when several apply: 130 > 3 > 5 > 4 > 0.
+Precedence when several apply: 6 > 130 > 3 > 7 > 5 > 4 > 0.
 
 This tool never prints a recommendation for LIB_NISTCURVES_REU_SETTLE_ITER.
 A threshold measured on one device generation is not a fleet margin
@@ -170,6 +179,8 @@ EXIT_REFUSED = 2        # refused to start: lock not acquired, bad fw note
 EXIT_NO_VERDICT = 3     # no cell reached PASS or FAIL
 EXIT_PARTIAL = 4        # some declared cells NOT_RUN / ERROR / CONTAMINATED
 EXIT_ORIG_FAIL = 5      # a FAIL at the shipped settle on a mitigated build
+EXIT_RESTORE_FAIL = 6   # device config / settle routine NOT restored
+EXIT_CROSSCHECK = 7     # HALT: reboot-path cell failed where leg 5 passed
 EXIT_INTERRUPTED = 130  # ^C (device state restored first)
 
 BUILD_DIR = os.path.join(PROJECT_ROOT, "build")
@@ -374,7 +385,7 @@ TUNING_BUDGET = ("clock", "settle_length", "reu_size", "row_set",
 #     jsr 6 + [bit abs 4] + 2k (nop) + rts 6
 # The call site adds 2-6 more before its own next REU register write, and more
 # before its first read of the landing buffer, so these are floors.
-WAIT_ROUTINE_BYTES = 39           # from src/mul_8x8.s; asserted live on device
+WAIT_ROUTINE_BYTES = 39           # from src/data_reu_wait.s; asserted live on device
 
 
 def stub_bytes(form: str, k: int) -> bytes:
@@ -392,7 +403,7 @@ def stub_cycles(form: str, k: int) -> int:
     if form == "bit":
         return 16 + 2 * k
     if form == "orig":
-        return ORIG_CYCLES
+        return _orig_cycles
     raise ValueError(f"unknown stub form {form!r}")
 
 
@@ -400,7 +411,20 @@ def stub_max_k(form: str) -> int:
     return WAIT_ROUTINE_BYTES - len(stub_bytes(form, 0))
 
 
-ORIG_CYCLES = 106                 # the shipped ITER=8 body: 34 + 9*8
+ORIG_CYCLES = 106                 # the default ITER=8 body: 34 + 9*8
+# What 'orig' means for the image under test; main() sets it from the image.
+_orig_cycles = ORIG_CYCLES
+
+
+def set_orig_iter(iters: int) -> None:
+    global _orig_cycles
+    _orig_cycles = 34 + 9 * iters
+
+
+def settle_iter_in_body(body: bytes, cnt_addr: int) -> int:
+    """The `lda #<ITER` operand of a captured nistcurves_reu_dma_wait."""
+    img = b"\x00\x00" + bytes(body)           # a PRG loaded at $0000
+    return img[find_settle_immediate(img, 0, cnt_addr)]
 
 
 # --------------------------------------------------------------------------- #
@@ -588,25 +612,6 @@ def run_make(defines: str = "", build_dir: str | None = None) -> None:
     r = subprocess.run(cmd, capture_output=True, text=True,
                        cwd=PROJECT_ROOT, env=env)
     if r.returncode != 0:
-        blob = r.stdout + r.stderr
-        if "is already defined" in blob:
-            sys.stderr.write(blob[-2000:] + "\n")
-            raise SystemExit(
-                "build failed: the documented consumer override does not "
-                "assemble. Every `.ifndef`-guarded equate that a SECOND TU "
-                "`.import`s collides with its own `-D` definition, because "
-                "CONTRACT_DEFINES reaches every TU (SPEC §6.2). Confirmed for "
-                "LIB_NISTCURVES_REU_SETTLE_ITER (src/mul_8x8.s), "
-                "LIB_NISTCURVES_REU_BANK_MUL (src/mul_8x8.s), "
-                "LIB_NISTCURVES_REU_BANK_COMB (src/points256_comb.s) and "
-                "LIB_NISTCURVES_REU_OFFSET_COMB_P384 (src/points384_comb.s) — "
-                "i.e. the whole SPEC §3 consumer-relocation path. The fix is "
-                "to guard each import with `.ifndef`, the shape "
-                "src/nistcurves_sqtab_base.inc already documents as 'included, not "
-                "imported'; it is being handled in its own PR and is "
-                "deliberately NOT on this branch, so --verify-builds cannot "
-                "run here. The MEASUREMENT path does not need it: the settle "
-                "is poked into RAM, not rebuilt.")
         sys.stderr.write(r.stdout[-4000:] + "\n" + r.stderr[-4000:] + "\n")
         raise SystemExit(f"build failed: make {' '.join(cmd[1:])!r}")
 
@@ -907,7 +912,9 @@ def build_trampoline(labels, symbols: bool = False):
     #    cell's rewrite are two independent chances to get each row right, so
     #    a true per-row rate p is observed as p_boot * p_cell.  That error is
     #    ONE-DIRECTIONAL — it can only hide the defect.
-    #    Run with a long settle poked in so the poisoning itself is reliable.
+    #    Each stash is followed by an inline ~1280 cy delay before the next REU
+    #    register write: an unmitigated control has no wait routine to poke, so
+    #    the poisoning cannot lean on the library for its own reliability.
     a.label("poison")
     a.b(SEI)
     a.imm(LDA_IMM, 0); a.abs(STA_ABS, ARG_ADDR + 6)      # row counter
@@ -925,6 +932,7 @@ def build_trampoline(labels, symbols: bool = False):
     a.b(0x69, 0x00)                                      # ADC #0 -> +carry
     a.abs(STA_ABS, REU_REU_BANK)
     a.imm(LDA_IMM, CMD_STASH); a.abs(STA_ABS, REU_COMMAND)
+    long_delay("pdlo")
     a.absl(JSR, "_dma_wait")
     # high half at offset +256
     a.imm(LDA_IMM, mdh & 0xFF);        a.abs(STA_ABS, REU_C64_LO)
@@ -940,6 +948,7 @@ def build_trampoline(labels, symbols: bool = False):
     a.b(0x69, 0x00)
     a.abs(STA_ABS, REU_REU_BANK)
     a.imm(LDA_IMM, CMD_STASH); a.abs(STA_ABS, REU_COMMAND)
+    long_delay("pdhi")
     a.absl(JSR, "_dma_wait")
     a.abs(INC_ABS, ARG_ADDR + 6)
     a.rel(BNE, "prow")
@@ -996,44 +1005,91 @@ def build_trampoline(labels, symbols: bool = False):
 
 
 def simulate_6502(code: bytes, org: int, pc: int, stop: set[int],
-                  mem: dict[int, int], max_steps: int = 5_000_000):
-    """Cycle-count the trampoline's clock loop from its ASSEMBLED BYTES.
+                  mem: dict[int, int], max_steps: int = 5_000_000, ext=None):
+    """Run and cycle-count the trampoline from its ASSEMBLED BYTES.
 
-    Implements only the opcodes the OP_CLOCK loop uses, with NMOS 6502
-    timings (branch: 2, +1 taken, +1 more if the target is on another page).
-    Anything else raises, so a loop edit cannot be silently mis-timed.
-    -> (cycles, pc at stop).  `mem` holds the counter bytes and is updated.
+    Implements only the opcodes the OP_CLOCK loop and the fetch / snapshot /
+    poison ops use, with NMOS 6502 timings (branch: 2, +1 taken, +1 more if
+    the target is on another page).  Anything else raises, so an edit cannot
+    be silently mis-timed.  A `jsr` out of the image calls `ext(target, A)`
+    and returns.  If `mem` has a `now` attribute it is given the cycle count
+    at each instruction.  -> (cycles, pc at stop).
     """
-    x = 0
-    a = 0
+    x = y = a = c = 0
     z = False
     cyc = 0
+    stack: list[int] = []
+    stamp = hasattr(mem, "now")
     for step in range(max_steps):
         if step and pc in stop:     # never stops before the first opcode
             return cyc, pc
         i = pc - org
         op = code[i]
-        if op == LDX_IMM:
-            x = code[i + 1]; z = x == 0; pc += 2; cyc += 2
-        elif op == DEX:
-            x = (x - 1) & 0xFF; z = x == 0; pc += 1; cyc += 2
-        elif op in (LDA_ABS, STA_ABS, ORA_ABS, DEC_ABS):
-            ad = code[i + 1] | (code[i + 2] << 8)
-            if op == LDA_ABS:
-                a = mem.get(ad, 0); z = a == 0; cyc += 4
-            elif op == STA_ABS:
-                mem[ad] = a; cyc += 4
-            elif op == ORA_ABS:
-                a |= mem.get(ad, 0); z = a == 0; cyc += 4
+        if stamp:
+            mem.now = cyc
+        arg = code[i + 1] if i + 1 < len(code) else 0
+        ad = arg | ((code[i + 2] if i + 2 < len(code) else 0) << 8)
+        if op in (LDX_IMM, LDY_IMM, LDA_IMM):
+            if op == LDX_IMM:
+                x = arg
+            elif op == LDY_IMM:
+                y = arg
             else:
-                v = (mem.get(ad, 0) - 1) & 0xFF
-                mem[ad] = v; z = v == 0; cyc += 6
+                a = arg
+            z = arg == 0; pc += 2; cyc += 2
+        elif op in (DEX, INY):
+            if op == DEX:
+                x = (x - 1) & 0xFF; z = x == 0
+            else:
+                y = (y + 1) & 0xFF; z = y == 0
+            pc += 1; cyc += 2
+        elif op in (SEI, CLI):
+            pc += 1; cyc += 2
+        elif op == 0x0A:                                    # asl a
+            c = a >> 7; a = (a << 1) & 0xFF; z = a == 0; pc += 1; cyc += 2
+        elif op in (0x69, 0x09, CMP_IMM):                   # adc/ora/cmp #
+            if op == 0x69:
+                t = a + arg + c; a, c = t & 0xFF, t >> 8; z = a == 0
+            elif op == 0x09:
+                a |= arg; z = a == 0
+            else:
+                z = a == arg; c = int(a >= arg)
+            pc += 2; cyc += 2
+        elif op in (LDA_ABS, STA_ABS, ORA_ABS, DEC_ABS, INC_ABS):
             pc += 3
-        elif op == BNE:
-            d = code[i + 1]
+            if op == LDA_ABS:
+                cyc += 4; a = mem.get(ad, 0); z = a == 0
+            elif op == STA_ABS:
+                cyc += 4; mem[ad] = a
+            elif op == ORA_ABS:
+                cyc += 4; a |= mem.get(ad, 0); z = a == 0
+            else:
+                cyc += 6
+                v = (mem.get(ad, 0) + (1 if op == INC_ABS else -1)) & 0xFF
+                mem[ad] = v; z = v == 0
+        elif op in (LDA_ABSY, STA_ABSY):
+            pc += 3
+            if op == LDA_ABSY:
+                cyc += 4 + int((ad & 0xFF) + y > 0xFF)
+                a = mem.get(ad + y, 0); z = a == 0
+            else:
+                cyc += 5; mem[ad + y] = a
+        elif op == JMP:
+            pc = ad; cyc += 3
+        elif op == JSR:
+            cyc += 6
+            if org <= ad < org + len(code) and code[ad - org] != RTS:
+                stack.append(pc + 3); pc = ad
+            else:
+                if ext is not None and not org <= ad < org + len(code):
+                    ext(ad, a)
+                cyc += 6; pc += 3
+        elif op == RTS:
+            pc = stack.pop(); cyc += 6
+        elif op in (BNE, BEQ):
             nxt = pc + 2
-            if not z:
-                tgt = (nxt + (d - 256 if d & 0x80 else d)) & 0xFFFF
+            if z == (op == BEQ):
+                tgt = (nxt + (arg - 256 if arg & 0x80 else arg)) & 0xFFFF
                 cyc += 3 + (1 if (tgt >> 8) != (nxt >> 8) else 0)
                 pc = tgt
             else:
@@ -1226,6 +1282,10 @@ class Device:
         self.wait_orig = None
         self.zp: dict[str, int] = {}
         self.clock_vic: tuple[int, int] | None = None   # ($D011, $D015)
+        # sticky timeout flag found set right after a boot
+        self.boot_dma_timeout = False
+        # ... or set by the shipped routine outside a measured fetch
+        self.shipped_dma_timeout = False
 
     def _resume(self):
         try:
@@ -1267,6 +1327,11 @@ class Device:
                 "With no REU mapped, $DF00-$DF0A are open bus: every row is "
                 "wrong at every clock and nothing measured afterwards means "
                 "anything.")
+        if str(size).replace(" ", "") != reu_size.replace(" ", ""):
+            raise SystemExit(
+                f"ABORT: REU Size reads back {size!r} after set_reu(size="
+                f"{reu_size!r}); every row would be stamped with a size the "
+                f"device does not have.")
         print(f"    [reu] enabled, size={size!r}")
         set_turbo_mhz(self.c, boot_mhz)
         time.sleep(0.5)
@@ -1294,6 +1359,13 @@ class Device:
             self.wait_orig = self.read(labels["nistcurves_reu_dma_wait"],
                                        WAIT_ROUTINE_BYTES)
             self._check_wait_shape()
+            # the host clears the flag per cell, so read the boot's own now
+            if self.dma_timeout_flag():
+                self.boot_dma_timeout = True
+                self.clear_dma_timeout()     # reported once, as the boot's
+                print("    BOOT DMA TIMEOUT: nistcurves_reu_dma_timeout is "
+                      "already set after init (reu_mul_init / precompute saw "
+                      "no END OF BLOCK); the run will exit non-zero")
         else:
             self.wait_orig = None
         self.drain_status()
@@ -1311,10 +1383,19 @@ class Device:
                 f"ABORT: nistcurves_reu_dma_wait prologue is "
                 f"{self.wait_orig[:len(want)].hex()}, expected {want.hex()}; "
                 f"update WAIT_ROUTINE_BYTES / the poke shape to match "
-                f"src/mul_8x8.s")
+                f"src/data_reu_wait.s")
         if self.wait_orig[WAIT_ROUTINE_BYTES - 1] != 0x60:
             raise SystemExit("ABORT: byte 38 of nistcurves_reu_dma_wait is not "
                              "`rts`; the routine length changed.")
+        try:
+            iters = settle_iter_in_body(self.wait_orig, cnt)
+        except ValueError as e:
+            raise SystemExit(f"ABORT: {e}")
+        if 34 + 9 * iters != _orig_cycles:
+            raise SystemExit(
+                f"ABORT: the device's settle immediate is {iters} "
+                f"({34 + 9 * iters} cy) but the rows would claim "
+                f"{_orig_cycles} cy")
 
     # -- settle control -----------------------------------------------------
     @property
@@ -1347,12 +1428,16 @@ class Device:
                 f"ABORT: settle poke did not land at ${addr:04X}: wrote "
                 f"{payload[:8].hex()}… read {got[:8].hex()}…")
 
-    def restore_settle(self):
+    def restore_settle(self) -> bool:
+        """Never raises (set_settle's SystemExit included): callers are on a
+        cleanup path.  -> False if the routine could not be restored."""
         if self.wait_orig is not None and self.labels is not None:
             try:
                 self.set_settle("orig")
-            except Exception as e:
+            except BaseException as e:
                 print(f"  WARNING: could not restore the settle routine: {e}")
+                return False
+        return True
 
     # -- calls --------------------------------------------------------------
     def call(self, op, timeout, poll_interval=0.02):
@@ -1475,8 +1560,8 @@ def detector_positive_control(dev: Device) -> bool:
 
 
 def poison_table(dev: Device, mhz: int) -> bool:
-    """Write the non-aliasing poison to all 256 REU rows, with a long settle
-    poked in so the poisoning itself is reliable."""
+    """Write the non-aliasing poison to all 256 REU rows.  OP_POISON_TABLE
+    delays after every stash itself; the shipped settle is restored too."""
     mdl, mdh = (dev.labels["nistcurves_mul_dma_lo"],
                 dev.labels["nistcurves_mul_dma_hi"])
     dev.set_settle("orig")
@@ -1491,30 +1576,41 @@ def poison_table(dev: Device, mhz: int) -> bool:
     return True
 
 
-def poison_self_check(dev: Device, mhz: int, rows: list[int]) -> bool:
-    """Poison, then verify WITHOUT rebuilding: every row must read back as the
-    poison.  If it does not, the poison op is not reaching the REU and every
-    subsequent 'the rebuild wrote it correctly' is meaningless."""
-    if not poison_table(dev, mhz):
-        return False
+def verify_poison(dev: Device, mhz: int, rows: list[int]) -> int | None:
+    """Fetch `rows` without rebuilding and count those that are not the table
+    poison.  None on a timeout.  A long (shipped) settle: this checks the
+    table, not the timing."""
     mdl, mdh = (dev.labels["nistcurves_mul_dma_lo"],
                 dev.labels["nistcurves_mul_dma_hi"])
+    dev.set_settle("orig")
     bad = 0
-    for a in rows[:4]:
+    for a in rows:
         dev.write(mdl, poison_row(a)[:256])
         dev.write(mdh, poison_row(a)[256:])
         dev.write(dev.labels["nistcurves_mul_cached_a"], bytes([a]))
         if dev.call(OP_FETCH_HOST, timeout_for("fetch", mhz)) is None:
-            print("    poison self-check: TIMEOUT")
-            return False
+            return None
         lo, hi = dev.read(mdl, 256), dev.read(mdh, 256)
         if lo != TABLE_POISON_LO or hi != TABLE_POISON_HI:
             bad += 1
-    ok = bad == 0
-    print(f"    poison-without-rebuild self-check ({len(rows[:4])} rows read "
-          f"back after poisoning, no OP_INIT): {'OK' if ok else 'FAILED'}"
-          + ("" if ok else f" — {bad} rows were not the poison"))
-    return ok
+    return bad
+
+
+def poison_self_check(dev: Device, mhz: int, rows: list[int]) -> bool:
+    """Poison, then verify WITHOUT rebuilding: every row the cells measure (in
+    both REU banks) must read back as the poison.  If it does not, the poison
+    op is not reaching the REU and every subsequent 'the rebuild wrote it
+    correctly' is meaningless."""
+    if not poison_table(dev, mhz):
+        return False
+    bad = verify_poison(dev, mhz, rows)
+    if bad is None:
+        print("    poison self-check: TIMEOUT")
+        return False
+    print(f"    poison-without-rebuild self-check ({len(rows)} rows read "
+          f"back after poisoning, no OP_INIT): {'OK' if bad == 0 else 'FAILED'}"
+          + ("" if bad == 0 else f" — {bad} rows were not the poison"))
+    return bad == 0
 
 
 # --------------------------------------------------------------------------- #
@@ -1544,6 +1640,7 @@ class CellResult:
         self.error = None
         self.not_run = False
         self.contaminated = False   # precondition failed: table was not correct
+        self.shipped = False        # ran the image's own settle body ('orig')
 
     @property
     def verdict(self):
@@ -1556,14 +1653,18 @@ class CellResult:
             return "CONTAMINATED"
         if self.not_run:
             return "NOT_RUN"
+        # Evidence of a failure outranks a later timeout: wrong rows from
+        # either read column, or an expired completion wait.
+        if self.k or self.host_k or self.dma_timeout:
+            return "FAIL"
         if self.error:
             return "ERROR"
         if self.n == 0:
             return "NOT_RUN"
-        return "PASS" if self.k == 0 else "FAIL"
+        return "PASS"
 
     def line(self, devstr, measured_mhz, prg_sha):
-        bound = rate_bound(self.n) if self.k == 0 else None
+        bound = rate_bound(self.n) if self.verdict == "PASS" else None
         bits = [
             f"CELL {self.name}",
             f"surface={self.surface}",
@@ -1577,6 +1678,7 @@ class CellResult:
             f"vic_den={getattr(measured_mhz, 'vic_den', 'n/a')}",
             f"sprites={'0x%02X' % measured_mhz.sprites if hasattr(measured_mhz, 'sprites') else 'n/a'}",
             f"settle_cy={'native(unmitigated)' if self.settle_cy < 0 else self.settle_cy}",
+            *(["shipped_settle=1"] if self.shipped else []),
             f"reu={self.reu_size.replace(' ', '')}",
             f"read={self.read_kind}",
             f"N={self.n}", f"k={self.k}",
@@ -1593,6 +1695,20 @@ class CellResult:
         if self.error:
             bits.append(f"error={self.error}")
         return " ".join(bits)
+
+
+def note_shipped_timeout(dev, where: str) -> None:
+    """Harvest the sticky DMA-timeout flag after the SHIPPED routine ran
+    outside a measured fetch (preconditions, poison check, rebuild, a stash
+    cell's verifying fetches).  An expiry there says the library as shipped
+    timed out (exit 5); it says nothing about any cell's poked settle, so it
+    is recorded on the run and cleared before the cell can read it."""
+    if dev.dma_timeout_flag():
+        print(f"    SHIPPED-SETTLE DMA TIMEOUT [{where}]: "
+              f"nistcurves_reu_dma_timeout was set by the shipped routine; "
+              f"not cell data, the run will exit non-zero")
+        dev.shipped_dma_timeout = True
+        dev.clear_dma_timeout()
 
 
 def assert_table_correct(dev, mhz, rows, where: str) -> bool:
@@ -1614,13 +1730,17 @@ def assert_table_correct(dev, mhz, rows, where: str) -> bool:
     to our lock.
 
     Uses a long settle so that a genuine settle hazard cannot make a correct
-    table look wrong here; this checks the TABLE, not the timing.
+    table look wrong here; this checks the TABLE, not the timing.  A long
+    settle is not enough for that: the CALLER runs this at 1 MHz (where no
+    hazard exists) and returns to the cell's clock afterwards, or a hazard at
+    the shipped settle would read as CONTAMINATED instead of FAIL.
     """
     mdl, mdh = (dev.labels["nistcurves_mul_dma_lo"],
                 dev.labels["nistcurves_mul_dma_hi"])
     dev.set_settle("orig", 0)
     bad = []
-    for a in rows[:4]:
+    tp = TABLE_POISON_LO + TABLE_POISON_HI
+    for a in rows:          # every row the cell measures, so both REU banks
         want = expected_row(a)
         pois = poison_row(a)
         dev.write(mdl, pois[:256]); dev.write(mdh, pois[256:])
@@ -1630,8 +1750,7 @@ def assert_table_correct(dev, mhz, rows, where: str) -> bool:
             return False
         got = dev.read(mdl, 256) + dev.read(mdh, 256)
         if got != want:
-            n_pois = sum(1 for g, w in zip(got, want)
-                         if g == (w ^ 0x5A) or g == ((w ^ 0x5A) ^ 0xFF))
+            n_pois = sum(1 for g, p in zip(got, tp) if g == p)
             bad.append((a, sum(1 for g, w in zip(got, want) if g != w), n_pois))
     if bad:
         print(f"    PRECONDITION FAIL [{where}]: the REU table is NOT correct "
@@ -1644,7 +1763,7 @@ def assert_table_correct(dev, mhz, rows, where: str) -> bool:
     return True
 
 
-def fetch_cell(dev, mhz, reu_size, rows, n_fetches, settle, name,
+def fetch_cell(dev, set_mhz, mhz, reu_size, rows, n_fetches, settle, name,
                host_read=True, table_poison=None) -> CellResult:
     """FETCH-path cell: scrub -> fetch -> cpu-read.
 
@@ -1667,10 +1786,15 @@ def fetch_cell(dev, mhz, reu_size, rows, n_fetches, settle, name,
     # contaminated table reports a 100% failure that says nothing about the
     # device -- and it is indistinguishable from a real result unless you
     # happen to run a second cell and notice the numbers are identical.
-    if not assert_table_correct(dev, mhz, rows, name):
+    set_mhz(1)
+    table_ok = assert_table_correct(dev, 1, rows, name)
+    note_shipped_timeout(dev, f"{name} precondition")
+    set_mhz(mhz)
+    if not table_ok:
         cell.error = "PRECONDITION_table_not_correct_before_cell"
         cell.contaminated = True
         return cell
+    cell.shipped = form == "orig" and dev.mitigated
     dev.set_settle(form, k)
     i = 0
     while cell.n < n_fetches:
@@ -1704,7 +1828,11 @@ def fetch_cell(dev, mhz, reu_size, rows, n_fetches, settle, name,
             cell.host_n += 1
             if hm:
                 cell.host_k += 1
-    cell.dma_timeout = dev.dma_timeout_flag()
+    # Only the shipped body can set the flag, so it is cell data only there.
+    if cell.shipped:
+        cell.dma_timeout = dev.dma_timeout_flag()
+    else:
+        note_shipped_timeout(dev, f"{name} cell")
     return cell
 
 
@@ -1778,7 +1906,29 @@ def leg4_line(mhz: int, m) -> str:
             + ("  <-- DISCARDED (>20%)" if off > 0.20 else ""))
 
 
-def leg5_summary(mhz: int, th: int | None, mitigated: bool) -> str:
+# A ladder threshold is one of: an int (the smallest clean settle, every
+# point below it having FAILed), NONE_CLEAN (the longest settle FAILed), or
+# None (not measured).  Never fold the last two together.
+NONE_CLEAN = "none-clean"
+
+
+def ladder_threshold(points):
+    """points: (settle_cy, verdict) per ladder cell, in any order."""
+    if not any(v in ("PASS", "FAIL") for _, v in points):
+        return None
+    th = below = None
+    # At equal cycles the PASS sorts first, so a FAIL there still bounds.
+    for cy, v in sorted(points, key=lambda p: (p[0], p[1] != "PASS")):
+        if v == "PASS":
+            th = cy if th is None else th
+        else:
+            th, below = None, v
+    if below == "ERROR" or below == "CONTAMINATED" or below == "NOT_RUN":
+        return None             # the point bounding it was never measured
+    return NONE_CLEAN if th is None else th
+
+
+def leg5_summary(mhz: int, th, mitigated: bool) -> str:
     """Leg 5's per-clock summary line.
 
     On an unmitigated control every ladder point ran at the same native
@@ -1789,15 +1939,18 @@ def leg5_summary(mhz: int, th: int | None, mitigated: bool) -> str:
     if not mitigated:
         return (f"    {mhz} MHz: native settle (unmitigated control; the "
                 f"ladder collapsed to one point) — "
-                + ("a clean cell followed the last failing one" if th
+                + ("a clean cell followed the last failing one"
+                   if isinstance(th, int)
                    else "no clean cell after the last failing one; see the "
                         "CELL rows for N and k"))
     return (f"    {mhz} MHz: "
-            + (f"smallest clean settle {th} cy" if th
-               else "no ladder point was clean"))
+            + (f"smallest clean settle {th} cy" if isinstance(th, int)
+               else "no ladder point was clean" if th == NONE_CLEAN
+               else "threshold not measured (error / contaminated cell)"))
 
 
-def stash_cell(dev, mhz, reu_size, rows, n_fetches, settle, name) -> CellResult:
+def stash_cell(dev, set_mhz, mhz, reu_size, rows, n_fetches, settle,
+               name) -> CellResult:
     """STASH-path cell: poison every row -> poke the settle -> OP_INIT ->
     verify with a LONG settle on the fetch.
 
@@ -1815,10 +1968,26 @@ def stash_cell(dev, mhz, reu_size, rows, n_fetches, settle, name) -> CellResult:
     if not poison_table(dev, mhz):
         cell.error = "poison_table_failed"
         return cell
+    # The trial unit is ONE STASHED ROW: the sample first, then the rest of
+    # the 256 the rebuild writes.  Re-reading a row is not a new trial.
+    trial_rows = list(dict.fromkeys(list(rows) + list(range(256))))[:n_fetches]
+    set_mhz(1)          # "is the poison in the table", not a timing question
+    poisoned = verify_poison(dev, 1, trial_rows)
+    note_shipped_timeout(dev, f"{name} poison check")
+    set_mhz(mhz)
+    if poisoned != 0:
+        cell.error = "poison_not_in_table_before_rebuild"
+        return cell
     dev.clear_dma_timeout()
     dev.drain_status()
     dev.set_settle(form, k)
+    cell.shipped = form == "orig" and dev.mitigated
     w = dev.call(OP_INIT, timeout_for("init", mhz), poll_interval=0.2)
+    if cell.shipped:
+        cell.dma_timeout = dev.dma_timeout_flag()
+        dev.clear_dma_timeout()
+    else:
+        note_shipped_timeout(dev, f"{name} rebuild")
     if w is None:
         cell.error = "TIMEOUT_in_reu_mul_init"
         return cell
@@ -1833,10 +2002,7 @@ def stash_cell(dev, mhz, reu_size, rows, n_fetches, settle, name) -> CellResult:
                 dev.labels["nistcurves_mul_dma_hi"])
     cached_a = dev.labels["nistcurves_mul_cached_a"]
     tp = TABLE_POISON_LO + TABLE_POISON_HI
-    i = 0
-    while cell.n < n_fetches:
-        a = rows[i % len(rows)]
-        i += 1
+    for a in trial_rows:
         dev.write(mdl, poison_row(a)[:256]); dev.write(mdh, poison_row(a)[256:])
         dev.write(cached_a, bytes([a]))
         if dev.call(OP_FETCH_HOST, timeout_for("fetch", mhz)) is None:
@@ -1852,7 +2018,7 @@ def stash_cell(dev, mhz, reu_size, rows, n_fetches, settle, name) -> CellResult:
             cell.indices.extend(mism)
             for s in samples[:max(0, 8 - len(cell.samples))]:
                 cell.samples.append(s)
-    cell.dma_timeout = dev.dma_timeout_flag()
+    note_shipped_timeout(dev, f"{name} verifying fetches")
     return cell
 
 
@@ -1909,6 +2075,32 @@ def arbiter_cell(dev, mhz, reu_size, rows, n_fetches) -> CellResult:
     return cell
 
 
+def clock_in_band(m, mhz: int) -> bool:
+    """A measured clock that exists and is within 20% of the one set."""
+    return m is not None and abs(m - mhz) / mhz <= 0.20
+
+
+def run_arbiter(dev, set_mhz, mhz, reu_size, rows, n_fetches):
+    """arbiter_cell behind the preconditions every other cell has: the table
+    holds a*b (checked at 1 MHz, where no hazard exists) and the clock was
+    measured in-band.  -> (cell, measured clock)."""
+    set_mhz(1)
+    table_ok = assert_table_correct(dev, 1, rows, "arbiter_minimal_shape")
+    note_shipped_timeout(dev, "arbiter precondition")
+    set_mhz(mhz)
+    m = dev.measure_mhz(mhz)
+    if table_ok and clock_in_band(m, mhz):
+        return arbiter_cell(dev, mhz, reu_size, rows, n_fetches), m
+    cell = CellResult("arbiter_minimal_shape", mhz, 4, reu_size, "cpu+4cy",
+                      "fetch")
+    if not table_ok:
+        cell.error = "PRECONDITION_table_not_correct_before_cell"
+        cell.contaminated = True
+    else:
+        cell.error = "clock_not_verified_in_band"
+    return cell, m
+
+
 def print_cell_detail(cell: CellResult):
     if cell.indices:
         print(f"      byte-index histogram: {index_histogram(cell.indices)}")
@@ -1919,10 +2111,769 @@ def print_cell_detail(cell: CellResult):
 
 
 # --------------------------------------------------------------------------- #
+# Self-test rig: a fake device under the REAL main() (no network, no device)   #
+# --------------------------------------------------------------------------- #
+
+_RIG_LABELS = {
+    "main_loop": 0x0835, "reu_mul_init": 0x0A91, "reu_fetch_mul_row": 0x0A53,
+    "nistcurves_reu_dma_wait": 0x0A74, "nistcurves_reu_wait_cnt": 0x0B00,
+    "nistcurves_reu_dma_timeout": 0x0B02, "nistcurves_mul_dma_lo": 0x7A00,
+    "nistcurves_mul_dma_hi": 0x7B00, "nistcurves_mul_cached_a": 0x7D00,
+    "bench_start": 0x087C, "bench_stop": 0x0887, "bench_ticks": 0x0890,
+    "fp_sqr": 0x1234,
+}
+
+
+def _rig_prg(settle_iter: int = 8) -> bytes:
+    """A PRG image holding only a shape-correct nistcurves_reu_dma_wait."""
+    cnt = _RIG_LABELS["nistcurves_reu_wait_cnt"]
+    lo, hi = cnt & 0xFF, cnt >> 8
+    body = bytes([0xA9, 0, 0x8D, lo, hi, 0x8D, lo + 1, hi])
+    tail = bytes([0xA9, settle_iter, 0x8D, lo, hi,
+                  0xCE, lo, hi, 0xD0, 0xFB, 0x60])
+    body += b"\xEA" * (WAIT_ROUTINE_BYTES - len(body) - len(tail)) + tail
+    pad = _RIG_LABELS["nistcurves_reu_dma_wait"] - 0x0801
+    return b"\x01\x08" + bytes(pad) + body
+
+
+class _Rig:
+    """Memory + REU table model.  `fetch_fault(rig, op, row, data)` may alter
+    the 512 fetched bytes (None = the op times out)."""
+
+    def __init__(self, settle_iter=8, **kw):
+        self.prg = _rig_prg(settle_iter)
+        self.mem: dict[int, int] = {}
+        self.table = [b""] * 256
+        self.mhz = 0
+        self.boots = 0
+        self.events: list[str] = []
+        self.last_fetch = None
+        self.fetch_fault = None
+        self.boot_table_fault = None       # row corrupted until OP_INIT
+        self.boot_dma_timeout = False
+        self.poison_skip = lambda a: False
+        self.stash_fault = lambda a, data: data
+        self.clock = lambda mhz: float(mhz)
+        self.restore_raises = False
+        self.drop_settle_after = None      # fetch count after which pokes miss
+        self.reu_size_reported = None
+        self.fetches = 0
+        self.init_hook = None              # called on every OP_INIT
+        self.init_settle = None            # settle_cy() at the last OP_INIT
+        self.__dict__.update(kw)
+
+    def poke(self, addr, data):
+        for i, b in enumerate(bytes(data)):
+            self.mem[addr + i] = b
+
+    def peek(self, addr, n):
+        return bytes(self.mem.get(addr + i, 0) for i in range(n))
+
+    def settle_cy(self):
+        """Cycles of whatever body is currently poked ('orig' -> None)."""
+        body = self.peek(_RIG_LABELS["nistcurves_reu_dma_wait"],
+                         WAIT_ROUTINE_BYTES)
+        if body[0] == 0xA9:
+            return None
+        base = 16 if body[0] == 0x2C else 12
+        start = 3 if body[0] == 0x2C else 0
+        return base + 2 * (body.index(0x60, start) - start)
+
+
+class _RigTransport:
+    def __init__(self, rig, client):
+        self.rig, self.client = rig, client
+
+    def read_memory(self, addr, n):
+        return self.rig.peek(addr, n)
+
+    def write_memory(self, addr, data):
+        r = self.rig
+        if (addr == _RIG_LABELS["nistcurves_reu_dma_wait"]
+                and r.drop_settle_after is not None
+                and r.fetches >= r.drop_settle_after and bytes(data[:1]) == b"\xa9"):
+            r.events.append("settle_poke_dropped")
+            return
+        r.poke(addr, data)
+
+    def resume(self):
+        pass
+
+    def close(self):
+        self.rig.events.append("close")
+
+
+class _RigClient:
+    def __init__(self, rig):
+        self.rig = rig
+
+    def get_info(self):
+        return {"product": "fake", "firmware_version": "3.15",
+                "unique_id": "fake0", "fpga_version": "1",
+                "core_version": "1"}
+
+    def reboot(self):
+        self.rig.boots += 1
+        self.rig.mem.clear()
+
+    def run_prg(self, prg):
+        r = self.rig
+        load = prg[0] | (prg[1] << 8)
+        r.poke(load, prg[2:])
+        r.poke(INIT_SENTINEL_ADDR, bytes([INIT_SENTINEL_VAL]))
+        if r.boot_dma_timeout:
+            r.poke(_RIG_LABELS["nistcurves_reu_dma_timeout"], b"\x01")
+        r.table = [expected_row(a) for a in range(256)]
+        if r.boot_table_fault is not None:
+            a = r.boot_table_fault
+            r.table[a] = bytes(x ^ 1 for x in r.table[a])
+
+
+class _RigDevice(Device):
+    """Only the two methods that need a CPU are replaced; boot, the settle
+    poke, teardown and every cell function are the real ones."""
+
+    def call(self, op, timeout, poll_interval=0.02):
+        r, L = self.t.rig, _RIG_LABELS
+        mdl, mdh = L["nistcurves_mul_dma_lo"], L["nistcurves_mul_dma_hi"]
+        if op == OP_DMA:
+            a = r.peek(ARG_ADDR, 8)
+            c64, n = a[0] | (a[1] << 8), a[5] | (a[6] << 8)
+            if a[7] == CMD_STASH:
+                r.scratch = r.peek(c64, n)
+            else:
+                r.poke(c64, r.scratch)
+        elif op in (OP_FETCH_HOST, OP_FETCH_SNAP):
+            a = r.peek(L["nistcurves_mul_cached_a"], 1)[0]
+            data = r.table[a]
+            if r.fetch_fault:
+                data = r.fetch_fault(r, op, a, data)
+            r.fetches += 1
+            r.last_fetch = (op, a)
+            if data is None:
+                return None
+            r.poke(mdl, data[:256]); r.poke(mdh, data[256:])
+            if op == OP_FETCH_SNAP:
+                r.poke(SNAP_LO, data[:256]); r.poke(SNAP_HI, data[256:])
+        elif op == OP_NOFETCH:
+            r.poke(SNAP_LO, r.peek(mdl, 256)); r.poke(SNAP_HI, r.peek(mdh, 256))
+        elif op == OP_PROBE_MIN:
+            hi, bank = r.peek(ARG_ADDR + 3, 2)
+            a = bank * 128 + hi // 2
+            r.poke(SNAP_LO, r.table[a][:4]); r.poke(SNAP_HI, r.table[a][256:260])
+        elif op == OP_POISON_TABLE:
+            for a in range(256):
+                if not r.poison_skip(a):
+                    r.table[a] = r.peek(mdl, 256) + r.peek(mdh, 256)
+        elif op == OP_INIT:
+            r.init_settle = r.settle_cy()
+            if r.init_hook:
+                r.init_hook(r)
+            r.table = [r.stash_fault(a, expected_row(a)) for a in range(256)]
+            return 10.0
+        return 0.001
+
+    def measure_mhz(self, expect_mhz):
+        f = self.t.rig.clock(expect_mhz)
+        if f is None:
+            return None
+        est = ClockEstimate(f, f - 0.01, f + 0.01, 0.0, ((1, 1), (2, 2)))
+        est.overhead_pm_s = 0.0
+        return est
+
+
+def _rig_run(rig, argv, default_build=False):
+    """Drive the real main() against `rig`.  Every harness seam that could
+    reach a network is replaced BEFORE main() is called.
+    -> (exit status or exception, stdout)."""
+    import time as time_mod
+    from c64_test_harness.backends import device_lock as dl_mod
+    from c64_test_harness.backends import ultimate64 as u64_mod
+    from c64_test_harness.backends import ultimate64_helpers as hl_mod
+    from c64_test_harness.backends import ultimate64_probe as pr_mod
+    import bench_u64_common as bc_mod
+
+    class _Lock:
+        def __init__(self, host):
+            pass
+
+        @staticmethod
+        def cleanup_stale():
+            pass
+
+        def release(self):
+            rig.events.append("release")
+
+    class _Obj:
+        def __init__(self, **kw):
+            self.__dict__.update(kw)
+
+    client = _RigClient(rig)
+
+    def set_turbo(c, mhz):
+        rig.mhz = mhz
+
+    def restore(c, snap):
+        rig.events.append("restore_state")
+        if rig.restore_raises:
+            raise RuntimeError("simulated restore failure")
+
+    snap = _Obj(turbo_control="Off", cpu_speed=" 1", reu_enabled="Disabled",
+                reu_size="128 KB", cartridge="")
+    g = globals()
+    with tempfile.TemporaryDirectory() as d:
+        prg = os.path.join(d, "nist-curves.prg")
+        lbl = os.path.join(d, "labels.txt")
+
+        def build(defines="", build_dir=None):
+            with open(prg, "wb") as f:
+                f.write(rig.prg + b"\x2c\x00\xdf" * 3)
+
+        with open(lbl, "w") as f:
+            for n, a in _RIG_LABELS.items():
+                if n in MITIGATION_LABELS and getattr(rig, "control", False):
+                    continue
+                f.write(f"al C:{a:04x} .{n}\n")
+        if default_build:
+            with open(prg, "wb") as f:
+                f.write(rig.prg)       # stale: no `bit $DF00` anywhere
+        else:
+            build()
+        seams = [(dl_mod, "DeviceLock", _Lock),
+                 (u64_mod, "Ultimate64Transport",
+                  lambda **kw: _RigTransport(rig, client)),
+                 (pr_mod, "probe_u64", lambda h, **kw: _Obj(reachable=True)),
+                 (hl_mod, "snapshot_state", lambda c: snap),
+                 (hl_mod, "restore_state", restore),
+                 (hl_mod, "set_turbo_mhz", set_turbo),
+                 (hl_mod, "set_reu", lambda c, **kw:
+                     rig.__dict__.__setitem__("reu_set", kw.get("size"))),
+                 (hl_mod, "get_reu_config", lambda c:
+                     (True, rig.reu_size_reported or rig.reu_set)),
+                 (bc_mod, "resolve_sweep_speeds", lambda c, s: s),
+                 (time_mod, "sleep", lambda s: None)]
+        saved = [(m, n, getattr(m, n)) for m, n, _ in seams]
+        saved_g = {n: g[n] for n in ("Device", "acquire_device_lock",
+                                     "run_make", "DEFAULT_PRG",
+                                     "DEFAULT_LABELS")}
+        saved_host = os.environ.get("U64_HOST")
+        buf = io.StringIO()
+        try:
+            for m, n, v in seams:
+                setattr(m, n, v)
+            g.update(Device=_RigDevice,
+                     acquire_device_lock=lambda lock, wait, t: 0,
+                     run_make=build, DEFAULT_PRG=prg, DEFAULT_LABELS=lbl)
+            os.environ["U64_HOST"] = "fake.invalid"
+            args = [] if default_build else ["--prg", prg, "--labels", lbl]
+            try:
+                with contextlib.redirect_stdout(buf), \
+                        contextlib.redirect_stderr(buf):
+                    res = main(args + ["--seed", "1"] + list(argv))
+            except (Exception, SystemExit) as e:
+                res = e
+        finally:
+            g.update(saved_g)
+            for m, n, v in saved:
+                setattr(m, n, v)
+            if saved_host is None:
+                os.environ.pop("U64_HOST", None)
+            else:
+                os.environ["U64_HOST"] = saved_host
+    return res, buf.getvalue()
+
+
+def _cell_rows(out: str, surface: str) -> list[str]:
+    """The final CELL table (printed after the '=' rule) for one surface."""
+    tail = out.rsplit("\n" + "=" * 78, 1)[-1]
+    return [ln for ln in tail.splitlines()
+            if ln.startswith("CELL ") and f"surface={surface} " in ln]
+
+
+def _field(line: str, key: str) -> str:
+    m = re.search(rf" {key}=(\S+)", line)
+    return m.group(1) if m else ""
+
+
+def _rig_checks(check):
+    def anch(out):
+        return "\n".join(ln for ln in out.splitlines()
+                         if "ANCHORING" in ln or "passed" in ln)
+
+    def bad_snap(pred):
+        def fault(r, op, a, data):
+            if op == OP_FETCH_SNAP and pred(r, a):
+                return bytes([data[0] ^ 1]) + data[1:]
+            return data
+        return fault
+
+    def short(r, below):
+        cy = r.settle_cy()
+        return cy is not None and cy < below
+
+    fast = ["--n", "3", "--arbiter-n", "3"]
+    fa = fast + ["--only", "fetch"]
+
+    # -- anchoring verdict: main()'s thresholds and the prose must agree ----
+    res, out = _rig_run(_Rig(), fast)
+    check("rig: a clean default run exits 0", res == 0,
+          f"{res!r} {out[-300:]}")
+    a_ = anch(out)
+    check("anchoring: every ladder point clean at both clocks is INCONCLUSIVE, "
+          "not a ratio", "INCONCLUSIVE" in a_ and "REJECTED" not in a_, a_)
+    res, out = _rig_run(_Rig(fetch_fault=bad_snap(lambda r, a: True)), fa)
+    a_ = anch(out)
+    check("anchoring: nothing clean at either clock never reads as 'passed'",
+          "INCONCLUSIVE" in a_ and "passed" not in a_ and "REJECTED" not in a_,
+          a_)
+    res, out = _rig_run(_Rig(fetch_fault=bad_snap(
+        lambda r, a: r.mhz == 16 or short(r, 44))), fa)
+    a_ = anch(out)
+    check("anchoring: 16 MHz never clean is not 'passed at every point' and "
+          "rejects nothing", "passed at every" not in a_
+          and "REJECTED" not in a_ and "INCONCLUSIVE" in a_, a_)
+    for ladder in ("nop0,nop2,nop6,nop16,orig", "orig,nop16,nop6,nop2,nop0"):
+        res, out = _rig_run(_Rig(fetch_fault=bad_snap(
+            lambda r, a: r.mhz == 48 and short(r, 44))),
+            fa + ["--ladder", ladder])
+        a_ = anch(out)
+        check(f"anchoring: 48 MHz fails below 44 cy, 16 MHz clean -> REJECTED "
+              f"(--ladder {ladder})", re.search(r"CYCLE-ANCHORING (IS )?REJECTED", a_) is not None, a_)
+
+    # -- teardown: every exit path restores, a failed restore is visible ----
+    r = _Rig(restore_raises=True)
+    res, out = _rig_run(r, fa)
+    check("a failed config restore exits 6", res == 6, repr(res))
+    r = _Rig(restore_raises=True, poison_skip=lambda a: True)
+    res, out = _rig_run(r, fast + ["--only", "stash"])
+    check("a failed restore on an ABORTing run still exits 6",
+          isinstance(res, SystemExit) and res.code == 6, repr(res))
+    r = _Rig(drop_settle_after=20)
+    res, out = _rig_run(r, fa)
+    check("a settle poke that stops landing still reaches restore_state, "
+          "close and release",
+          all(e in r.events for e in ("restore_state", "close", "release")),
+          f"{res!r} events={sorted(set(r.events))}")
+    check("...and exits 6 (the settle routine was not restored)",
+          res == 6 or (isinstance(res, SystemExit) and res.code == 6),
+          repr(res))
+
+    # -- wrong rows seen by the host read / expired confirms ----------------
+    def bad_host_column(r, op, a, data):
+        if op == OP_FETCH_HOST and r.last_fetch == (OP_FETCH_SNAP, a):
+            return bytes([data[0] ^ 1]) + data[1:]
+        return data
+
+    res, out = _rig_run(_Rig(fetch_fault=bad_host_column), fa)
+    check("a wrong HOST-read row at the shipped settle fails the cell and "
+          "exits 5", res == 5, repr(res))
+
+    def expire(r, op, a, data):
+        if op == OP_FETCH_SNAP and r.settle_cy() is None:
+            r.poke(_RIG_LABELS["nistcurves_reu_dma_timeout"], b"\x01")
+        return data
+
+    res, out = _rig_run(_Rig(fetch_fault=expire), fa)
+    check("an expired DMA confirm at the shipped settle exits 5", res == 5,
+          repr(res))
+    res, out = _rig_run(_Rig(boot_dma_timeout=True), fa)
+    check("a DMA-timeout flag already set by boot is reported and exits 5",
+          res == 5 and "BOOT" in out, repr(res))
+
+    seen = {"n": 0}
+
+    def fail_then_hang(r, op, a, data):
+        if op == OP_FETCH_SNAP and r.settle_cy() is None and seen["n"] < 3:
+            seen["n"] += 1
+            if seen["n"] == 3:
+                return None
+            return bytes([data[0] ^ 1]) + data[1:]
+        return data
+
+    res, out = _rig_run(_Rig(fetch_fault=fail_then_hang), fa)
+    check("wrong rows then a timeout at the shipped settle still exits 5",
+          res == 5, repr(res))
+
+    # -- a shipped-routine expiry outside the measured fetches is not cell data
+    def set_flag(r):
+        r.poke(_RIG_LABELS["nistcurves_reu_dma_timeout"], b"\x01")
+
+    def in_precondition(rig, argv):
+        """One flag set on the first fetch assert_table_correct makes."""
+        g = globals()
+        real = g["assert_table_correct"]
+        state = {"in": False, "fired": False}
+
+        def wrapper(*a, **kw):
+            state["in"] = True
+            try:
+                return real(*a, **kw)
+            finally:
+                state["in"] = False
+
+        def fault(r, op, a, data):
+            if state["in"] and not state["fired"]:
+                state["fired"] = True
+                set_flag(r)
+            return data
+
+        rig.fetch_fault = fault
+        g["assert_table_correct"] = wrapper
+        try:
+            res_, out_ = _rig_run(rig, argv)
+        finally:
+            g["assert_table_correct"] = real
+        return res_, out_, state["fired"]
+
+    res, out, fired = in_precondition(_Rig(), fa)
+    got = [_field(ln, "verdict") for ln in _cell_rows(out, "fetch")]
+    check("an expiry in a fetch cell's PRECONDITION exits 5, fails no poked "
+          "cell and rejects nothing", fired and res == 5 and set(got) == {"PASS"}
+          and "REJECTED" not in out, f"{fired} {res!r} {got}\n{anch(out)}")
+    res, out, fired = in_precondition(_Rig(), fast + ["--only", "arbiter"])
+    check("an expiry in the arbiter's PRECONDITION exits 5",
+          fired and res == 5, f"{fired} {res!r}")
+
+    r = _Rig()
+    seen_v = {"n": 0}
+
+    def expire_verify(r_, op, a, data):
+        if op == OP_FETCH_HOST and r_.init_settle == 12 and not seen_v["n"]:
+            seen_v["n"] = 1
+            set_flag(r_)
+        return data
+
+    r.fetch_fault = expire_verify
+    res, out = _rig_run(r, fast + ["--only", "stash", "--ladder", "nop0",
+                                   "--speeds", "48"])
+    ln = (_cell_rows(out, "stash") or [""])[0]
+    check("an expiry in a poked stash cell's verifying fetch exits 5 and is "
+          "not the cell's FAIL", seen_v["n"] == 1 and res == 5
+          and _field(ln, "verdict") == "PASS", f"{res!r} {ln[:200]}")
+
+    hooks = {"n": 0}
+
+    def expire_first_init(r_):
+        hooks["n"] += 1
+        if hooks["n"] == 1:
+            set_flag(r_)
+
+    # --only fetch: the next cell's clear would otherwise erase the flag.
+    res, out = _rig_run(_Rig(init_hook=expire_first_init), fa)
+    check("an expiry in the rebuild after the poison self-check exits 5",
+          hooks["n"] >= 1 and res == 5, f"{res!r}")
+
+    # -- a hazard at the shipped settle is a FAIL, not a contaminated table --
+    def one_in_seven():
+        n = {"n": 0}
+
+        def fault(r, op, a, data):
+            if r.mhz == 48 and r.settle_cy() is None:
+                n["n"] += 1
+                if n["n"] % 7 == 0:
+                    return bytes([data[0] ^ 1]) + data[1:]
+            return data
+        return fault
+
+    at48 = ["--n", "30", "--only", "fetch"]
+    res, out = _rig_run(_Rig(fetch_fault=one_in_seven()),
+                        at48 + ["--ladder", "orig"])
+    got = [_field(ln, "verdict") for ln in _cell_rows(out, "fetch")]
+    check("op-agnostic fault at the shipped settle at 48 MHz: FAIL and exit 5, "
+          "not CONTAMINATED", res == 5 and got == ["FAIL", "PASS"],
+          f"{res!r} {got}")
+    res, out = _rig_run(_Rig(fetch_fault=one_in_seven(), control=True), at48)
+    rows48 = [ln for ln in _cell_rows(out, "fetch")
+              if _field(ln, "clock") == "48"]
+    got = {_field(ln, "verdict") for ln in rows48}
+    check("...and on the unmitigated control every 48 MHz cell is FAIL, not "
+          "CONTAMINATED", len(rows48) == 5 and got == {"FAIL"},
+          f"{res!r} {len(rows48)} {got}")
+    res, out = _rig_run(_Rig(fetch_fault=one_in_seven()),
+                        ["--n", "30", "--only", "stash", "--ladder", "orig",
+                         "--speeds", "48"])
+    ln = (_cell_rows(out, "stash") or [""])[0]
+    check("...and the stash cell's poison check is not fooled by it",
+          "error=poison_not_in_table" not in ln
+          and _field(ln, "verdict") == "FAIL", f"{res!r} {ln[-200:]}")
+
+    # -- 'FAIL at the shipped settle' is the settle form, not its number -----
+    r = _Rig(settle_iter=2,
+             fetch_fault=bad_snap(lambda r_, a: r_.settle_cy() == 52))
+    res, out = _rig_run(r, fa + ["--ladder", "nop20,orig"])
+    check("a ladder point with the same cycles as the image's 'orig' is "
+          "refused (exit 2) before any boot",
+          isinstance(res, SystemExit) and res.code == 2 and r.boots == 0,
+          f"{res!r} boots={r.boots}")
+    res, out = _rig_run(_Rig(settle_iter=2, fetch_fault=bad_snap(
+        lambda r_, a: True)), fa + ["--ladder", "orig"])
+    check("a FAIL at an ITER=2 image's orig settle exits 5", res == 5,
+          repr(res))
+    res, out = _rig_run(_Rig(stash_fault=lambda a, d: bytes(512) if a == 3
+                             else d), fast + ["--only", "stash", "--ladder",
+                                              "orig", "--speeds", "48"])
+    check("a stash FAIL at the orig settle exits 5", res == 5, repr(res))
+
+    # -- table precondition and poison check cover both banks ---------------
+    def bad_row(row):
+        def fault(r, op, a, data):
+            return bytes([data[0] ^ 1]) + data[1:] if a == row else data
+        return fault
+
+    res, out = _rig_run(_Rig(fetch_fault=bad_row(128)), fa)
+    got = {_field(ln, "verdict") for ln in _cell_rows(out, "fetch")}
+    check("a wrong bank-1 row is CONTAMINATED, not FAIL",
+          got == {"CONTAMINATED"}, f"{got} {res!r}")
+    res, out = _rig_run(_Rig(poison_skip=lambda a: a >= 128),
+                        fast + ["--only", "stash"])
+    check("poison that never reaches bank 1 aborts the run",
+          isinstance(res, SystemExit) and "poison" in str(res), repr(res))
+
+    # -- arbiter preconditions ----------------------------------------------
+    res, out = _rig_run(_Rig(boot_table_fault=1),
+                        fast + ["--only", "arbiter"])
+    check("arbiter on a bad boot-time table does not report DIRTY",
+          "ARBITER: DIRTY" not in out and "ARBITER: NOT MEASURED" in out,
+          out[-600:])
+    res, out = _rig_run(_Rig(clock=lambda m: 1.0 if m == 48 else float(m)),
+                        fast + ["--only", "arbiter,fetch"])
+    check("arbiter at an unverified clock is NOT MEASURED, never STOP TUNING",
+          "STOP TUNING" not in out and "ARBITER: NOT MEASURED" in out,
+          out[-600:])
+
+    # -- stash trials are distinct rows --------------------------------------
+    res, out = _rig_run(_Rig(stash_fault=lambda a, d: bytes(512) if a == 3
+                             else d), ["--only", "stash", "--n", "100",
+                                       "--ladder", "orig", "--speeds", "48"])
+    ln = (_cell_rows(out, "stash") or [""])[0]
+    check("stash: one bad row in N=100 is k=1 (100 distinct rows), not k=5",
+          _field(ln, "N") == "100" and _field(ln, "k") == "1", ln[:200])
+
+    # -- settle value comes from the image ----------------------------------
+    res, out = _rig_run(_Rig(settle_iter=1), fa + ["--ladder", "orig"])
+    got = {_field(ln, "settle_cy") for ln in _cell_rows(out, "fetch")}
+    check("an ITER=1 image labels its 'orig' rows settle_cy=43",
+          got == {"43"} and res == 0, f"{got} {res!r}")
+
+    # -- REU size read back --------------------------------------------------
+    r = _Rig(reu_size_reported="16 MB")
+    res, out = _rig_run(r, fa)
+    check("a REU size that did not take aborts before run_prg",
+          isinstance(res, SystemExit) and "size" in str(res).lower(),
+          repr(res))
+
+    # -- crosscheck really compares ------------------------------------------
+    r = _Rig()
+    r.fetch_fault = bad_snap(lambda r_, a: r_.boots > 1 and short(r_, 106))
+    res, out = _rig_run(r, fast + ["--only", "fetch,crosscheck"])
+    check("crosscheck: cheap PASS + reboot FAIL prints HALT and exits 7",
+          "HALT:" in out and res == 7, f"{res!r}")
+    res, out = _rig_run(_Rig(), fast + ["--only", "fetch,crosscheck"])
+    check("crosscheck: agreeing rates raise no HALT and exit 0",
+          "HALT:" not in out and res == 0
+          and out.count("    crosscheck vs leg 5") == 3, f"{res!r}")
+
+    # -- a ladder point that was never measured bounds nothing ----------------
+    for pts, want in (
+            ([(12, "ERROR"), (16, "PASS"), (106, "PASS")], None),
+            ([(12, "FAIL"), (16, "CONTAMINATED"), (106, "PASS")], None),
+            ([(12, "PASS"), (106, "ERROR")], None),
+            ([(12, "ERROR")], None),
+            ([(106, "PASS"), (12, "FAIL"), (16, "PASS")], 16),
+            ([(12, "PASS"), (106, "FAIL")], NONE_CLEAN),
+            ([(16, "FAIL"), (16, "PASS"), (106, "PASS")], 106),
+            ([(16, "PASS"), (16, "FAIL"), (106, "PASS")], 106)):
+        got = ladder_threshold(pts)
+        check(f"ladder_threshold({pts}) is {want!r}", got == want, repr(got))
+
+    # -- each stash cell reads its own poison back before the rebuild ---------
+    class _Late(_Rig):
+        calls = 0
+
+        def __init__(self):
+            super().__init__()
+
+            def skip(a):
+                if a == 0:
+                    self.calls += 1
+                return self.calls > 1 and a == 200   # after leg 3's self-check
+            self.poison_skip = skip
+
+    res, out = _rig_run(_Late(), ["--only", "stash", "--n", "256",
+                                  "--ladder", "orig", "--speeds", "48"])
+    ln = (_cell_rows(out, "stash") or [""])[0]
+    check("stash: a row the cell's poison missed makes the cell ERROR, not "
+          "PASS", "error=poison_not_in_table_before_rebuild" in ln
+          and _field(ln, "verdict") == "ERROR", ln[-200:])
+
+    # -- the precondition names our own poison as ours ------------------------
+    r = _Rig()
+    dev = _RigDevice(_RigTransport(r, None), None)
+    dev.labels = dict(_RIG_LABELS)
+    for k in MITIGATION_LABELS:
+        del dev.labels[k]
+    r.table = [TABLE_POISON_LO + TABLE_POISON_HI] * 256
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        ok = assert_table_correct(dev, 1, [2, 3], "x")
+    m = re.search(r"wrong/poison-matching bytes \[\((\d+), (\d+)\)",
+                  buf.getvalue())
+    check("PRECONDITION on a self-poisoned table: every wrong byte is counted "
+          "as poison-matching", not ok and m is not None
+          and int(m.group(2)) >= int(m.group(1)), buf.getvalue()[:200])
+
+    # -- the device's settle immediate must match what rows will claim --------
+    dev = _RigDevice(_RigTransport(_Rig(), None), None)
+    dev.labels = dict(_RIG_LABELS)
+    set_orig_iter(8)
+    cnt = _RIG_LABELS["nistcurves_reu_wait_cnt"]
+    dev.wait_orig = _rig_prg(1)[-WAIT_ROUTINE_BYTES:]
+    try:
+        dev._check_wait_shape()
+        got = "accepted"
+    except SystemExit as e:
+        got = str(e)
+    check("a device routine with ITER=1 is refused while rows would claim "
+          "106 cy", "settle immediate is 1" in got
+          and settle_iter_in_body(dev.wait_orig, cnt) == 1, got)
+
+    # -- provenance is of the image actually measured -------------------------
+    res, out = _rig_run(_Rig(), fa, default_build=True)
+    ln = next((ln for ln in out.splitlines() if "artifact provenance" in ln),
+              "")
+    check("artifact provenance scans the PRG built by this run",
+          "occurrences in image: 3 " in ln, ln)
+
+    # -- argument validation -------------------------------------------------
+    for argv in (["--speeds", "16,48"], ["--speeds", ""],
+                 ["--speeds", "48,48"], ["--rows", "257"], ["--rows", "0"],
+                 ["--ladder", ""], ["--ladder", "nop2,bit0"],
+                 ["--ladder", "nop0,nop0"], ["--ladder", "orig,orig"]):
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                parse_args(argv)
+            rc = "accepted"
+        except SystemExit as e:
+            rc = e.code
+        check(f"parse_args refuses {argv} with exit 2", rc == 2, f"{rc!r}")
+
+    # -- dry-run follows --only ----------------------------------------------
+    def plan(argv):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            describe_plan(parse_args(argv + ["--seed", "1"]),
+                          sample_rows(20, 1))
+        return buf.getvalue()
+
+    p_ = plan(["--only", "arbiter"])
+    check("dry-run --only arbiter plans no fetch / stash / crosscheck leg and "
+          "declares 1 cell",
+          "FETCH-path cells" not in p_ and "STASH-path cells" not in p_
+          and "cross-check on" not in p_ and "Declared cells    : 1 " in p_,
+          p_[-500:])
+    p_ = plan(["--only", "fetch,crosscheck"])
+    check("dry-run --only fetch,crosscheck counts 13 cells and 4 boots",
+          "Declared cells    : 13 " in p_ and "4 boots" in p_, p_[-300:])
+
+
+class _Bus(dict):
+    """Memory for simulate_6502 with a REU behind $DF01."""
+
+    def __init__(self):
+        super().__init__()
+        self.now = 0
+        self.reu = bytearray(4 * 0x10000)
+        self.executed_at = None
+        self.gaps: list[int] = []      # execute -> next REU register write
+
+    def __setitem__(self, addr, val):
+        if REU_COMMAND <= addr <= REU_ADDR_CTRL and self.executed_at is not None:
+            self.gaps.append(self.now - self.executed_at)
+            self.executed_at = None
+        super().__setitem__(addr, val)
+        if addr == REU_COMMAND:
+            g = self.get
+            c64 = g(REU_C64_LO, 0) | (g(REU_C64_HI, 0) << 8)
+            off = (g(REU_REU_LO, 0) | (g(REU_REU_HI, 0) << 8)
+                   | (g(REU_REU_BANK, 0) << 16))
+            n = g(REU_LEN_LO, 0) | (g(REU_LEN_HI, 0) << 8)
+            for i in range(n):
+                if val == CMD_STASH:
+                    self.reu[off + i] = g(c64 + i, 0)
+                else:
+                    super().__setitem__(c64 + i, self.reu[off + i])
+            self.executed_at = self.now
+
+
+def _trampoline_checks(check):
+    """Run the fetch / snapshot / poison / arbiter ops' ASSEMBLED bytes."""
+    L = _RIG_LABELS
+
+    class _Lb(dict):
+        def address(self, n):
+            return self.get(n)
+
+    labels = _Lb(L)
+    control = _Lb({k: v for k, v in L.items() if k not in MITIGATION_LABELS})
+    mdl, mdh = L["nistcurves_mul_dma_lo"], L["nistcurves_mul_dma_hi"]
+
+    def run(lb, op, mem):
+        code, syms = build_trampoline(lb, symbols=True)
+        called = []
+        mem[OP_ADDR] = op
+        simulate_6502(code, TRAMPOLINE_ADDR, TRAMPOLINE_ADDR, {syms["done"]},
+                      mem, ext=lambda pc, a: called.append((pc, a)))
+        return code, syms, called
+
+    try:
+        for op, name in ((OP_FETCH_SNAP, "FETCH_SNAP"),
+                         (OP_FETCH_HOST, "FETCH_HOST"),
+                         (OP_NOFETCH, "NOFETCH")):
+            mem = _Bus()
+            mem[L["nistcurves_mul_cached_a"]] = 37
+            for i, b in enumerate(expected_row(91)):
+                mem[mdl + i] = b
+            _c, _s, called = run(labels, op, mem)
+            want = ([] if op == OP_NOFETCH
+                    else [(L["reu_fetch_mul_row"], 37)])
+            snap = bytes(mem.get(SNAP_LO + i, 0) for i in range(512))
+            ok = called == want and (op == OP_FETCH_HOST
+                                     or snap == expected_row(91))
+            check(f"trampoline {name}: calls {'nothing' if not want else 'reu_fetch_mul_row with A = cached_a'}"
+                  + ("" if op == OP_FETCH_HOST
+                     else " and snapshots both landing pages"), ok,
+                  f"called {called}")
+        for lb, what in ((labels, "mitigated"), (control, "UNMITIGATED")):
+            mem = _Bus()
+            for i in range(256):
+                mem[mdl + i] = TABLE_POISON_LO[i]
+                mem[mdh + i] = TABLE_POISON_HI[i]
+            run(lb, OP_POISON_TABLE, mem)
+            bad = [a for a in range(256)
+                   if bytes(mem.reu[a * 512:a * 512 + 512])
+                   != TABLE_POISON_LO + TABLE_POISON_HI]
+            check(f"trampoline POISON_TABLE ({what}): all 256 rows of both "
+                  f"banks receive the poison", not bad, f"rows {bad[:6]}")
+            check(f"trampoline POISON_TABLE ({what}): >= {ORIG_CYCLES} cy "
+                  f"between each stash execute and the next REU write, "
+                  f"whatever the library provides",
+                  bool(mem.gaps) and min(mem.gaps) >= ORIG_CYCLES,
+                  f"min gap {min(mem.gaps) if mem.gaps else None}")
+        code, syms = build_trampoline(labels, symbols=True)
+        body = code[syms["probemin"] - TRAMPOLINE_ADDR:]
+        shape = (bytes([STA_ABS, REU_COMMAND & 0xFF, REU_COMMAND >> 8,
+                        LDA_ABS, mdl & 0xFF, mdl >> 8]))
+        check("trampoline PROBE_MIN: the landing read is the instruction right "
+              "after the execute (+4 cy)", shape in body)
+    except Exception as e:
+        check("trampoline op simulation", False, f"{type(e).__name__}: {e}")
+
+
+# --------------------------------------------------------------------------- #
 # Self-test (no device)                                                        #
 # --------------------------------------------------------------------------- #
 
-def self_test() -> int:
+def self_test(require_prg: bool = False) -> int:
     fails = []
 
     def check(name, cond, detail=""):
@@ -2406,7 +3357,7 @@ def self_test() -> int:
           f"rc={rc_held}")
 
     # -- a run that produced no real verdict must not exit 0 ----------------
-    def _cells(*verdicts, settle=12):
+    def _cells(*verdicts, settle=12, shipped=False):
         out = []
         for i, v in enumerate(verdicts):
             c_ = CellResult(f"c{i}", 48, settle, "512 KB", "cpu", "fetch")
@@ -2416,14 +3367,15 @@ def self_test() -> int:
                 c_.n, c_.error = 3, "timeout"
             elif v == "CONTAMINATED":
                 c_.n, c_.contaminated = 10, True
+            c_.shipped = shipped
             out.append(c_.line("d", 48.0, "0" * 64))
         return out
     _fx = ("NOT_RUN", "ERROR", "CONTAMINATED", "PASS", "FAIL")
     _got = [re.search(r" verdict=(\S+)", l_).group(1) for l_ in _cells(*_fx)]
     check("exit-status fixtures really carry the verdicts they name",
           tuple(_got) == _fx, str(_got))
-    orig_pass = _cells("PASS", settle=ORIG_CYCLES)
-    orig_fail = _cells("FAIL", settle=ORIG_CYCLES)
+    orig_pass = _cells("PASS", settle=ORIG_CYCLES, shipped=True)
+    orig_fail = _cells("FAIL", settle=ORIG_CYCLES, shipped=True)
     # (name, lines, rc in, mitigated build, exit status wanted) -- the codes
     # are the documented contract, so they are literals here, not constants.
     exit_cases = [
@@ -2452,10 +3404,13 @@ def self_test() -> int:
         ("orig FAIL on an UNMITIGATED control is expected, not 5",
          _cells("PASS") + orig_fail, 0, False, 0),
         ("^C keeps 130 even with verdicts", _cells("PASS"), 130, True, 130),
+        ("a poked FAIL whose cycle count equals orig's is bracket data",
+         _cells("PASS") + _cells("FAIL", settle=ORIG_CYCLES), 0, True, 0),
     ]
     _eh = exit_status_help()
     _codes = (EXIT_OK, EXIT_ABORT, EXIT_REFUSED, EXIT_NO_VERDICT,
-              EXIT_PARTIAL, EXIT_ORIG_FAIL, EXIT_INTERRUPTED)
+              EXIT_PARTIAL, EXIT_ORIG_FAIL, EXIT_RESTORE_FAIL,
+              EXIT_CROSSCHECK, EXIT_INTERRUPTED)
     _undoc = [c_ for c_ in _codes
               if not re.search(rf"^  {c_}\s", _eh, re.M)]
     check("every EXIT_* code is documented in the docstring / --help",
@@ -2502,7 +3457,8 @@ def self_test() -> int:
             _out = sys.stdout
             try:
                 sys.stdout = open(os.devnull, "w")
-                c_ = stash_cell(fd_, 48, "512 KB", [1], 5, (form_, k_),
+                c_ = stash_cell(fd_, lambda v_: None, 48, "512 KB", [1], 5,
+                                (form_, k_),
                                 cell_name("stash", 48, cy_, mit_))
             finally:
                 sys.stdout.close()
@@ -2637,12 +3593,12 @@ def self_test() -> int:
 
     # -- leg 5 prose: a control build cannot report a settle floor ----------
     l5_bad = []
-    for th_ in (12, 44, ORIG_CYCLES, None):
+    for th_ in (12, 44, ORIG_CYCLES, NONE_CLEAN):
         s_ = leg5_summary(48, th_, mitigated=False)
         if re.search(r"\d+\s*cy\b", s_) or "native" not in s_:
             l5_bad.append(f"UNMITIGATED th={th_}: {s_.strip()!r}")
         s_ = leg5_summary(48, th_, mitigated=True)
-        want_ = (f"smallest clean settle {th_} cy" if th_
+        want_ = (f"smallest clean settle {th_} cy" if isinstance(th_, int)
                  else "no ladder point was clean")
         if want_ not in s_:
             l5_bad.append(f"mitigated th={th_}: {s_.strip()!r}")
@@ -2678,6 +3634,14 @@ def self_test() -> int:
           "diagnostic is still printed and the failure still propagates",
           not vb_bad, "; ".join(vb_bad))
 
+    _trampoline_checks(check)
+    try:
+        import c64_test_harness  # noqa: F401
+    except ImportError as e:
+        check("harness importable (the main() rig needs it)", False, str(e))
+    else:
+        _rig_checks(check)
+
     if os.path.exists(DEFAULT_PRG) and os.path.exists(DEFAULT_LABELS):
         from c64_test_harness.labels import Labels
         labels = Labels.from_file(DEFAULT_LABELS)
@@ -2704,6 +3668,9 @@ def self_test() -> int:
         except Exception as e:
             check("trampoline against real labels", False,
                   f"{type(e).__name__}: {e}")
+    elif require_prg:
+        check("PRG-backed checks", False,
+              "build/nist-curves.prg or build/labels.txt absent (--require-prg)")
     else:
         print("  SKIP  PRG-backed checks (build/nist-curves.prg absent; "
               "run `make` first)")
@@ -2857,7 +3824,7 @@ def parse_ladder(spec: str) -> list[tuple[str, int]]:
 def arbiter_verdict(cell: CellResult, fw_label: str | None = None) -> list[str]:
     """Pre-declared, written before the run — not chosen after it."""
     L = []
-    if cell.error or cell.n == 0:
+    if cell.n == 0 or (cell.error and not cell.k):
         L.append("ARBITER: NOT MEASURED — the minimal-shape probe did not "
                  "complete. Nothing downstream can be attributed to the "
                  "device rather than to our build.")
@@ -2918,49 +3885,75 @@ def anchoring_verdict(th_hi, th_lo, hi_mhz, lo_mhz, ladder_min_cy,
                  "direction, and identical thresholds here are guaranteed by "
                  "construction rather than measured.")
         return L
-    if th_hi is None and th_lo is None:
-        L.append(f"ANCHORING: INCONCLUSIVE — every ladder point down to "
-                 f"{ladder_min_cy} cy passed at both clocks. No reachable "
-                 f"settle reproduces the defect, so no floor was measured. "
-                 f"This is NOT 'cycle-anchored'.")
+    def scope():
+        L.append(f"  Scope: ONE device generation, ONE firmware (fw "
+                 f"{fw_label or '<unrecorded>'}, as observed via /v1/info), and "
+                 "a floor for the FETCH path only — the stash "
+                 "path's floor is a separate number and must not be merged with "
+                 "it. Fleet experience (c64-lib-contract §13.6) is that the C64 "
+                 "Ultimate needed materially more settle than the U64 Elite and "
+                 "that the landed constant carried ~35% margin over the measured "
+                 "floor. This tool prints no recommendation for "
+                 "LIB_NISTCURVES_REU_SETTLE_ITER — that is a human call.")
         return L
-    if th_hi is None:
-        L.append(f"ANCHORING: INCONCLUSIVE at {hi_mhz} MHz — every ladder "
-                 f"point down to {ladder_min_cy} cy passed, so the floor is "
-                 f"below what this instrument reaches.")
+
+    def inconclusive(why):
+        L.append(f"ANCHORING: INCONCLUSIVE — {why}")
         return L
-    if th_lo is None:
-        L.append(f"ANCHORING: {hi_mhz} MHz floor >= {th_hi} cy; {lo_mhz} MHz "
-                 f"passed at every point down to {ladder_min_cy} cy (lower "
-                 f"bound only).")
-        L.append(f"  A cycle-anchored floor of {th_hi} cy would have failed at "
-                 f"{lo_mhz} MHz too, so CYCLE-ANCHORING IS REJECTED on this "
-                 f"device. The ratio is unbounded below, so this does not "
-                 f"measure how time-anchored it is.")
-        return L
+
+    if th_hi is None or th_lo is None:
+        return inconclusive(
+            f"no threshold was measured at "
+            f"{' and '.join(str(m) for m, t in ((hi_mhz, th_hi), (lo_mhz, th_lo)) if t is None)}"
+            f" MHz (a cell there ended ERROR / CONTAMINATED).")
+    if th_hi == NONE_CLEAN and th_lo == NONE_CLEAN:
+        return inconclusive(
+            "no ladder point was clean at either clock, so neither floor was "
+            "reached from above.")
+    if NONE_CLEAN in (th_hi, th_lo):
+        bad, other = ((hi_mhz, lo_mhz) if th_hi == NONE_CLEAN
+                      else (lo_mhz, hi_mhz))
+        return inconclusive(
+            f"no ladder point was clean at {bad} MHz, so its floor is unknown "
+            f"and cannot be compared with {other} MHz.")
+    hi_floorless = th_hi <= ladder_min_cy
+    lo_floorless = th_lo <= ladder_min_cy
+    if hi_floorless and lo_floorless:
+        return inconclusive(
+            f"every ladder point down to {ladder_min_cy} cy passed at both "
+            f"clocks. No reachable settle reproduces the defect, so no floor "
+            f"was measured. This is NOT 'cycle-anchored'.")
+    if hi_floorless:
+        return inconclusive(
+            f"{hi_mhz} MHz was clean down to {ladder_min_cy} cy while "
+            f"{lo_mhz} MHz needed {th_lo} cy: the slower clock needing more "
+            f"cycles fits neither prediction. Report as neither.")
+    if lo_floorless:
+        L.append(f"ANCHORING: {hi_mhz} MHz needs {th_hi} cy (smallest clean "
+                 f"settle; shorter ones failed); {lo_mhz} MHz was clean at "
+                 f"every point down to {ladder_min_cy} cy.")
+        L.append(f"  A settle that failed at {hi_mhz} MHz passed at {lo_mhz} "
+                 f"MHz, so CYCLE-ANCHORING IS REJECTED on this device. No "
+                 f"{lo_mhz} MHz floor was seen, so this does not measure how "
+                 f"time-anchored it is.")
+        return scope()
     ratio = th_hi / th_lo
-    L.append(f"ANCHORING: {hi_mhz} MHz floor >= {th_hi} cy; {lo_mhz} MHz floor "
-             f">= {th_lo} cy; ratio {ratio:.2f}x")
-    if ratio >= 2.0:
-        L.append("  CYCLE-ANCHORING REJECTED; consistent with a wall-clock "
-                 "floor (3x the clock needing ~3x the cycles).")
-    elif ratio <= 1.25:
+    clocks = hi_mhz / lo_mhz
+    # 2.0 and 1.25 at the default 3x clock ratio
+    wall_cut, cycle_cut = 1 + (clocks - 1) / 2, 1 + (clocks - 1) / 8
+    L.append(f"ANCHORING: smallest clean settle {th_hi} cy at {hi_mhz} MHz, "
+             f"{th_lo} cy at {lo_mhz} MHz; ratio {ratio:.2f}x")
+    if ratio >= wall_cut:
+        L.append(f"  CYCLE-ANCHORING REJECTED; consistent with a wall-clock "
+                 f"floor ({clocks:.2g}x the clock needing ~{clocks:.2g}x the "
+                 f"cycles).")
+    elif 1 / cycle_cut <= ratio <= cycle_cut:
         L.append("  Both clocks need about the same cycles: CYCLE-ANCHORING "
                  "NOT REJECTED.")
     else:
-        L.append("  Between the wall-clock (~3x) and cycle (~1x) predictions; "
-                 "the ladder is too coarse to separate them. Report as "
-                 "neither.")
-    L.append(f"  Scope: ONE device generation, ONE firmware (fw "
-             f"{fw_label or '<unrecorded>'}, as observed via /v1/info), and "
-             "a floor for the FETCH path only — the stash "
-             "path's floor is a separate number and must not be merged with "
-             "it. Fleet experience (c64-lib-contract §13.6) is that the C64 "
-             "Ultimate needed materially more settle than the U64 Elite and "
-             "that the landed constant carried ~35% margin over the measured "
-             "floor. This tool prints no recommendation for "
-             "LIB_NISTCURVES_REU_SETTLE_ITER — that is a human call.")
-    return L
+        L.append("  Between or outside the wall-clock and cycle predictions; "
+                 "the ladder cannot separate them. Report as neither.")
+    return scope()
 
 
 # --------------------------------------------------------------------------- #
@@ -3021,10 +4014,19 @@ def describe_plan(opts, rows) -> None:
     print(f"Tuning budget     : {', '.join(TUNING_BUDGET)} — anything else "
           f"that moves is emitted as a DEVIATION line")
     print()
-    print("Legs, in order:")
+    declared = declared_cells(opts)
+
+    def n_cells(surface):
+        return sum(1 for d in declared if d[0].startswith(surface))
+
+    print(f"Declared cells    : {len(declared)} (arbiter {n_cells('arbiter')}, "
+          f"fetch {n_cells('fetch')}, stash {n_cells('stash')}, crosscheck "
+          f"{n_cells('crosscheck')})")
+    print("Legs, in order (only the selected stages):")
     print("  1. lock; record product/serial/fw/fpga/core + REU and turbo "
           "config; set REU explicitly and VERIFY by presence probe at 1 MHz")
-    print("  2. THE ARBITER: bare-metal minimal-shape probe, +4 cycles, "
+    if "arbiter" in opts.only:
+        print("  2. THE ARBITER: bare-metal minimal-shape probe, +4 cycles, "
           f"{opts.speeds[0]} MHz, N={opts.arbiter_n}. Calls no library code. "
           "Decides whether the rest of the run is about the device or about "
           "our fix. Never dropped.")
@@ -3043,14 +4045,17 @@ def describe_plan(opts, rows) -> None:
           f"is not a delivered-clock reading ($D011=$0B, $D015=0, SEI, "
           f"free-running CIA timer are not set up). $D011/$D015 are read "
           f"on the C64 side and carried as vic_den= / sprites=")
-    print(f"  5. FETCH-path cells (the observed surface): settle "
+    if "fetch" in opts.only:
+        print(f"  5. FETCH-path cells (the observed surface): settle "
           f"{opts.ladder} = {[stub_cycles(f, k) for f, k in lad]} cy, at "
           f"{opts.speeds} MHz, cpu-read, N={opts.n} each, index histogram "
           f"every time")
-    print(f"  6. STASH-path cells (the hypothesised surface): poison all 256 "
+    if "stash" in opts.only:
+        print(f"  6. STASH-path cells (the hypothesised surface): poison all 256 "
           f"rows -> poke settle -> OP_INIT -> verify, same settles and clocks,"
           f" N={opts.n}")
-    print(f"  7. reboot-per-cell cross-check on 3 cells chosen to span the "
+    if "crosscheck" in opts.only:
+        print(f"  7. reboot-per-cell cross-check on 3 cells chosen to span the "
           f"risk (most-likely-to-fail, first-after-a-clock-change, a clean "
           f"one), compared as RATES not verdicts")
     print(f"  8. optional: REU size; bank. (The fp_sqr diagonal-site stage "
@@ -3061,8 +4066,8 @@ def describe_plan(opts, rows) -> None:
           f"reboot, constant PRG sha256. Reaches {stub_cycles('nop', 0)} cy; "
           f"the build knob's floor is 43 cy and the only datum in existence "
           f"is a PASS at ~49 cy.")
-    print(f"Shipped body      : {ORIG_CYCLES} cy (34 + 9*8; the source "
-          f"comment's 35 + 9*ITER is off by one — the final bne falls through)")
+    print(f"Shipped body      : 34 + 9*ITER cy, ITER read from the image "
+          f"under test ({ORIG_CYCLES} cy at the default ITER=8)")
     print(f"REU size          : {opts.reu_sizes} (demoted from the default "
           f"matrix: the x25519 tool has used 512 KB since its first commit, "
           f"which is the size of BOTH the recorded reproduction and the "
@@ -3071,7 +4076,8 @@ def describe_plan(opts, rows) -> None:
     print(f"Rows              : {len(rows)} (seed {opts.seed}); 1..8 forced in "
           f"because staleness at low destination indices predicts exposure "
           f"exactly there -> {rows}")
-    print(f"Trial unit        : ONE FETCH. Bytes within a fetch are "
+    print(f"Trial unit        : ONE FETCH (stash surface: one DISTINCT "
+          f"stashed row, so N <= 256). Bytes within a fetch are "
           f"near-perfectly correlated, so counting 512 of them as independent "
           f"would inflate N by ~500x. N={opts.n} bounds the per-fetch rate at "
           f"95% by {rate_bound(opts.n):.1%}.")
@@ -3109,16 +4115,16 @@ def describe_plan(opts, rows) -> None:
             f"{timeout_for(kind, m):9.0f} s  " for m in (48, 16, 1)))
     print(f"  {'boot $02A7':10} {BOOT_SENTINEL_TIMEOUT:9.0f} s")
     print()
-    n_fetch_cells = len(lad) * len(opts.speeds) * len(opts.reu_sizes)
-    n_stash_cells = n_fetch_cells if "stash" in opts.only else 0
+    n_arb, n_fetch, n_stash, n_cross = (
+        n_cells(x) for x in ("arbiter", "fetch", "stash", "crosscheck"))
     per = opts.n * 0.35
-    print(f"Estimated device time: {len(opts.reu_sizes)} boots x ~4 min "
-          f"= {len(opts.reu_sizes) * 4} min; arbiter "
-          f"{opts.arbiter_n * 0.35 / 60:.1f} min; "
-          f"{n_fetch_cells} fetch cells x {per / 60:.1f} min = "
-          f"{n_fetch_cells * per / 60:.0f} min; "
-          f"{n_stash_cells} stash cells x {(per + 5) / 60:.1f} min = "
-          f"{n_stash_cells * (per + 5) / 60:.0f} min.")
+    boots = len(opts.reu_sizes) + n_cross       # leg 7 reboots per cell
+    print(f"Estimated device time: {boots} boots x ~4 min = {boots * 4} min; "
+          f"arbiter {n_arb * opts.arbiter_n * 0.35 / 60:.1f} min; "
+          f"{n_fetch + n_cross} fetch cells x {per / 60:.1f} min = "
+          f"{(n_fetch + n_cross) * per / 60:.0f} min; "
+          f"{n_stash} stash cells x {(per + 5) / 60:.1f} min = "
+          f"{n_stash * (per + 5) / 60:.0f} min.")
     print("Nothing above was executed.")
 
 
@@ -3200,6 +4206,9 @@ def parse_args(argv):
                         "digits, . _ + ( ) ~ -")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--self-test", action="store_true")
+    p.add_argument("--require-prg", action="store_true",
+                   help="--self-test only: fail instead of skipping the "
+                        "PRG-backed checks when build/ has no PRG")
     p.add_argument("--verify-builds", action="store_true")
     p.add_argument("--iters", default="1,2,3,4,6,8",
                    help="--verify-builds only: knob values to build")
@@ -3220,6 +4229,19 @@ def parse_args(argv):
         p.error("--reu-size needs at least one size")
     if o.n < 1 or o.arbiter_n < 1:
         p.error("--n / --arbiter-n must be >= 1")
+    if not o.speeds or o.speeds != sorted(set(o.speeds), reverse=True) \
+            or o.speeds[-1] < 1:
+        p.error("--speeds needs one or more distinct clocks, highest first")
+    if not 1 <= o.rows <= 256:
+        p.error("--rows must be 1..256 (there are 256 distinct rows)")
+    points = parse_ladder(o.ladder)
+    if not points:
+        p.error("--ladder needs at least one settle point")
+    # Cells, names and thresholds are keyed on cycles.  'orig' depends on the
+    # image; main() checks the other points against it once that is known.
+    keys = ["orig" if f == "orig" else stub_cycles(f, k) for f, k in points]
+    if len(set(keys)) != len(keys):
+        p.error(f"--ladder has two points of equal cycle count: {keys}")
     if o.seed is None:
         o.seed = int.from_bytes(os.urandom(4), "big")
     return o
@@ -3270,7 +4292,7 @@ def stage_cells(opts, stage: str, size: str, usable: list[int]) -> list:
     if stage == "crosscheck":
         if "fetch" not in opts.only:
             return []
-        short = ladder[0]
+        short = min(ladder, key=lambda p: stub_cycles(*p))
         return [RunCell(tag, mhz, settle, crosscheck_key(tag, settle, size))
                 for tag, mhz, settle in (
                     ("most_likely_fail", usable[0], short),
@@ -3300,7 +4322,8 @@ def declared_cells(opts) -> list[tuple]:
             # parse_stages() refuses crosscheck without fetch, so a declared
             # crosscheck cell is always one main() can run.
             for tag in CROSSCHECK_TAGS:
-                settle = ("orig", 0) if tag == "clean" else ladder[0]
+                settle = (("orig", 0) if tag == "clean" else
+                          min(ladder, key=lambda p: stub_cycles(*p)))
                 declared.append(crosscheck_key(tag, settle, size))
     return declared
 
@@ -3317,20 +4340,87 @@ def not_run_lines(declared, ran, mitigated: bool, devstr: str,
     return out
 
 
+def crosscheck_compare(cheap, reboot) -> tuple[bool, str]:
+    """Leg 7's cell against the leg 5 cell at the same clock and settle, as
+    rates.  -> (HALT, line)."""
+    def rate(c):
+        return (f"k={c.k}/{c.n} host_k={c.host_k}/{c.host_n}"
+                + (" dma_timeout" if c.dma_timeout else "")
+                + f" {c.verdict}")
+
+    head = f"    crosscheck vs leg 5 [{reboot.name}]: "
+    if cheap is None or not {cheap.verdict, reboot.verdict} <= {"PASS", "FAIL"}:
+        return False, (head + "NOT COMPARED (no measured counterpart): "
+                       f"reboot {rate(reboot)}")
+    body = f"leg5 {rate(cheap)} | reboot {rate(reboot)}"
+    if cheap.verdict == "PASS" and reboot.verdict == "FAIL":
+        return True, (head + body + " -- HALT: something a reboot clears is "
+                      "masking the defect")
+    if cheap.verdict == "FAIL" and reboot.verdict == "PASS":
+        return False, (head + body + " -- leg 5 FAIL did not survive a "
+                       "reboot: carry-over artifact, believe the reboot path")
+    return False, head + body + " -- agree"
+
+
+def teardown(dev, client, snapshot, restore_state, transport, lock,
+             no_restore: bool, last_size: str) -> bool:
+    """Every cleanup step, each attempted whatever the previous ones did.
+    -> False if the device is left altered."""
+    ok = True
+    if dev is not None:
+        ok = dev.restore_settle()
+    if snapshot is not None and client is not None and not no_restore:
+        try:
+            restore_state(client, snapshot)
+            print("\nDevice config restored to what was OBSERVED AT STARTUP:")
+            print(f"  Turbo Control      : {snapshot.turbo_control!r}")
+            print(f"  CPU Speed          : {snapshot.cpu_speed!r}")
+            print(f"  RAM Expansion Unit : {snapshot.reu_enabled!r}")
+            print(f"  REU Size           : observed {snapshot.reu_size!r} "
+                  f"-> restored {snapshot.reu_size!r}")
+            print(f"  Cartridge          : {snapshot.cartridge!r}")
+        except BaseException as e:
+            ok = False
+            print(f"\nWARNING: config restore FAILED ({type(e).__name__}: "
+                  f"{e}). The device may be left with the REU enabled at "
+                  f"size {last_size!r}; the startup values were "
+                  f"REU={snapshot.reu_enabled!r} "
+                  f"size={snapshot.reu_size!r} "
+                  f"turbo={snapshot.turbo_control!r} "
+                  f"speed={snapshot.cpu_speed!r}.")
+    elif no_restore:
+        print("\n--no-restore: device left with the REU enabled.")
+    for step in (getattr(transport, "close", None), lock.release):
+        try:
+            if step is not None:
+                step()
+        except BaseException as e:
+            print(f"  WARNING: cleanup: {type(e).__name__}: {e}")
+    return ok
+
+
 def run_exit_status(cell_lines: list[str], rc: int,
                     mitigated: bool = True,
-                    declared_n: int | None = None) -> int:
+                    declared_n: int | None = None,
+                    halt: bool = False, boot_timeout: bool = False,
+                    restore_failed: bool = False,
+                    shipped_timeout: bool = False) -> int:
     """Process exit status from the CELL lines the run actually emitted
     (every declared cell has one, run or NOT_RUN).  See EXIT STATUS in the
-    module docstring.  Precedence: an rc already decided (130) > 3 (no real
-    verdict) > 5 (FAIL at the shipped settle) > 4 (partial) > 0.
+    module docstring.  Precedence: 6 (not restored) > an rc already decided
+    (130) > 3 (no real verdict) > 7 (crosscheck HALT) > 5 (FAIL at the shipped
+    settle) > 4 (partial) > 0.
 
     A FAIL below the shipped settle is expected bracket data, not a tool
-    failure.  A FAIL at the shipped body (settle_cy == ORIG_CYCLES) on a
+    failure.  A FAIL at the shipped body (a row marked shipped_settle=1; never
+    matched by cycle count) on a
     MITIGATED build means the library as shipped returned wrong rows: a
     regression signal, distinct from everything else.  On the unmitigated
     control a FAIL is the expected outcome, so it never yields 5.
     """
+    if restore_failed:
+        print("\n  DEVICE NOT RESTORED (see the WARNING above); exit 6.")
+        return EXIT_RESTORE_FAIL
     if rc:
         return rc
     cells = []
@@ -3338,8 +4428,7 @@ def run_exit_status(cell_lines: list[str], rc: int,
         if not ln.startswith("CELL "):
             continue
         v = re.search(r" verdict=(\S+)", ln)
-        s = re.search(r" settle_cy=(\S+)", ln)
-        cells.append((v.group(1) if v else "?", s.group(1) if s else "?"))
+        cells.append((v.group(1) if v else "?", " shipped_settle=1 " in ln))
     verdicts = [v for v, _ in cells]
     real = [v for v in verdicts if v in ("PASS", "FAIL")]
     counts = {v: verdicts.count(v) for v in sorted(set(verdicts))}
@@ -3351,25 +4440,39 @@ def run_exit_status(cell_lines: list[str], rc: int,
     if not real:
         print("  NO REAL VERDICT: the measurement did not happen; exit 3.")
         return EXIT_NO_VERDICT
-    orig_fails = [1 for v, s in cells
-                  if v == "FAIL" and s == str(ORIG_CYCLES)] if mitigated else []
+    if halt:
+        print("  CROSSCHECK HALT (see leg 7); exit 7.")
+        return EXIT_CROSSCHECK
+    shipped = str(stub_cycles("orig", 0))
+    orig_fails = [1 for v, is_orig in cells
+                  if v == "FAIL" and is_orig] if mitigated else []
     if orig_fails:
         print(f"  {len(orig_fails)} FAIL(s) AT THE SHIPPED SETTLE "
-              f"({ORIG_CYCLES} cy): the library as shipped returned wrong "
+              f"({shipped} cy): the library as shipped returned wrong "
               f"rows -- a regression signal, not bracket data; exit 5.")
         return EXIT_ORIG_FAIL
-    if len(real) < len(cells):
+    if boot_timeout:
+        print("  DMA TIMEOUT FLAG SET BY BOOT: the shipped settle routine "
+              "expired during init; exit 5.")
+        return EXIT_ORIG_FAIL
+    if shipped_timeout:
+        print("  SHIPPED-SETTLE DMA TIMEOUT outside a measured fetch (see "
+              "above): the shipped settle routine expired; exit 5.")
+        return EXIT_ORIG_FAIL
+    cut = sum(1 for ln in cell_lines if " error=" in ln)
+    if len(real) < len(cells) or cut:
         print(f"  PARTIAL: {len(cells) - len(real)} declared cell(s) ended "
-              f"NOT_RUN / ERROR / CONTAMINATED; exit 4.")
+              f"NOT_RUN / ERROR / CONTAMINATED, {cut} cut short; exit 4.")
         return EXIT_PARTIAL
     return EXIT_OK
 
 
 def main(argv=None):
     opts = parse_args(sys.argv[1:] if argv is None else argv)
+    set_orig_iter(8)        # until the image under test says otherwise
 
     if opts.self_test:
-        return self_test()
+        return self_test(opts.require_prg)
     if opts.verify_builds:
         return verify_builds(opts.iters)
 
@@ -3410,8 +4513,8 @@ def main(argv=None):
     stage_times: list[tuple[str, float]] = []
     rc = 0
     mitigated_build = True      # set from the labels once the build is known
+    halt = restore_failed = False
     ladder = parse_ladder(opts.ladder)
-    ladder_min_cy = min(stub_cycles(f, k) for f, k in ladder)
     declared = declared_cells(opts)     # every cell we intend to run
     ran: set[tuple] = set()
 
@@ -3463,6 +4566,12 @@ def main(argv=None):
         dev = Device(transport, client, verbose=opts.verbose)
 
         prg = opts.prg or DEFAULT_PRG
+        lbl_path = opts.labels or (
+            os.path.join(os.path.dirname(os.path.abspath(prg)), "labels.txt")
+            if opts.prg else DEFAULT_LABELS)
+        if not opts.prg:
+            print("\nBuilding the default profile...")
+            run_make("")
         # Artifact-level provenance for the control, printed rather than
         # merely asserted, so a reader can see the build really is unmitigated
         # without taking anyone's word (requested by the c64-wireguard lane).
@@ -3474,12 +4583,6 @@ def main(argv=None):
                   f"{_n_bit}  (0 => no REU status read anywhere => unmitigated)")
         except Exception as _e:
             print(f"  artifact provenance: could not scan image ({_e})")
-        lbl_path = opts.labels or (
-            os.path.join(os.path.dirname(os.path.abspath(prg)), "labels.txt")
-            if opts.prg else DEFAULT_LABELS)
-        if not opts.prg:
-            print("\nBuilding the default profile...")
-            run_make("")
         for p_ in (prg, lbl_path):
             if not os.path.exists(p_):
                 raise SystemExit(f"missing {p_}")
@@ -3507,6 +4610,27 @@ def main(argv=None):
                 f"ABORT: build is neither mitigated nor unmitigated -- only "
                 f"{_mit} of {MITIGATION_LABELS} present. Refusing to guess "
                 f"which surface is under test.")
+        if mitigated_build and len(_mit) == len(MITIGATION_LABELS):
+            img = pathlib.Path(prg).read_bytes()
+            try:
+                imm = img[find_settle_immediate(
+                    img, labels["nistcurves_reu_dma_wait"],
+                    labels["nistcurves_reu_wait_cnt"])]
+            except ValueError as e:
+                raise SystemExit(f"ABORT: {e}")
+            set_orig_iter(imm)
+            # A poked point with orig's cycle count would share its cell name
+            # and threshold slot with the real 'orig' cell.
+            clash = [f"{f}{k}" for f, k in ladder
+                     if f != "orig" and stub_cycles(f, k) == stub_cycles("orig", 0)]
+            if clash:
+                print(f"FATAL: --ladder {clash} is {stub_cycles('orig', 0)} cy, "
+                      f"the same as this image's 'orig' body; drop it.")
+                raise SystemExit(EXIT_REFUSED)
+            declared = declared_cells(opts)     # 'orig' cells re-keyed
+            print(f"  settle immediate in this image: ITER={imm} -> 'orig' is "
+                  f"{stub_cycles('orig', 0)} cy")
+        ladder_min_cy = min(stub_cycles(f, k) for f, k in ladder)
         print(f"\nTuning budget (pre-registered): {', '.join(TUNING_BUDGET)}. "
               f"Anything else that moves during this run prints a DEVIATION "
               f"line.")
@@ -3521,6 +4645,9 @@ def main(argv=None):
                     f"ABORT: /v1/info after reboot differs from startup in "
                     f"{changed}; the rows' device field would no longer name "
                     f"the device that produced them.")
+
+        def set_mhz(v):
+            set_turbo_mhz(client, v); time.sleep(0.5)
 
         def emit(line):
             lines.append(line)
@@ -3544,16 +4671,18 @@ def main(argv=None):
             for arb_cell in stage_cells(opts, "arbiter", size, opts.speeds):
                 t0 = time.monotonic()
                 mhz = arb_cell.mhz
-                set_turbo_mhz(client, mhz); time.sleep(0.5)
-                m = dev.measure_mhz(mhz)
+
                 print(f"\n  [leg 2] THE ARBITER: bare-metal minimal-shape "
-                      f"probe, +4 cycles, {mhz} MHz (measured "
-                      f"{'%.1f' % m if m else 'UNVERIFIED'}), "
-                      f"N={opts.arbiter_n}")
+                      f"probe, +4 cycles, {mhz} MHz, N={opts.arbiter_n}")
                 print("    Calls no library code. Strictly more aggressive "
                       "than x25519's FAILING unfixed shape (~+10 cy) and than "
-                      "any poke of our library (bare-rts is +20 cy).")
-                arb = arbiter_cell(dev, mhz, size, rows, opts.arbiter_n)
+                      "any poke of our library (bare-rts is +20 cy).  (The "
+                      "table precondition before it does use the library "
+                      "fetch, at 1 MHz.)")
+                arb, m = run_arbiter(dev, set_mhz, mhz, size, rows,
+                                     opts.arbiter_n)
+                print(f"    measured "
+                      f"{'%.1f' % m if m else 'UNVERIFIED'} MHz")
                 print_cell_detail(arb)
                 emit(arb.line(devstr, m, prg_sha))
                 ran.add(arb_cell.key)
@@ -3585,6 +4714,7 @@ def main(argv=None):
                     "ABORT: could not rebuild the multiply table after the "
                     "poison self-check; the table is left poisoned and no "
                     "measurement would mean anything.")
+            note_shipped_timeout(dev, "leg 3 poison self-check / rebuild")
 
             # ---- LEG 4: clock verification ----------------------------
             print("\n  [leg 4] in-band clock verification (CIA Timer A "
@@ -3598,16 +4728,16 @@ def main(argv=None):
                     print(f"    {mhz} MHz: MEASUREMENT FAILED — clock "
                           f"discarded")
                 else:
-                    off = abs(m - mhz) / mhz
                     print(leg4_line(mhz, m))
-                    if off > 0.20:
+                    if not clock_in_band(m, mhz):
                         measured[mhz] = None
             usable = [m for m in opts.speeds if measured.get(m) is not None]
             if not usable:
                 raise SystemExit("ABORT: no clock verified in-band.")
 
             # ---- LEG 5: FETCH path ------------------------------------
-            thresholds: dict[int, int | None] = {}
+            thresholds: dict[int, object] = {}
+            leg5: dict[tuple[int, int], CellResult] = {}
             fetch_cells = stage_cells(opts, "fetch", size, usable)
             if fetch_cells:
                 t0 = time.monotonic()
@@ -3615,23 +4745,21 @@ def main(argv=None):
                       f"— settle {opts.ladder}")
                 for mhz in dict.fromkeys(c_.mhz for c_ in fetch_cells):
                     set_turbo_mhz(client, mhz); time.sleep(0.5)
-                    th = None
+                    points = []
                     for run_cell in [c_ for c_ in fetch_cells
                                      if c_.mhz == mhz]:
                         form, k = run_cell.settle
                         cy = stub_cycles(form, k)
                         name = cell_name("fetch", mhz, cy, dev.mitigated)
-                        c = fetch_cell(dev, mhz, size, rows, opts.n,
+                        c = fetch_cell(dev, set_mhz, mhz, size, rows, opts.n,
                                        (form, k), name,
                                        host_read=opts.host_read)
                         print_cell_detail(c)
                         emit(c.line(devstr, measured[mhz], prg_sha))
                         ran.add(run_cell.key)
-                        if c.verdict == "PASS" and th is None:
-                            th = cy
-                        if c.verdict == "FAIL":
-                            th = None
-                    thresholds[mhz] = th
+                        points.append((cy, c.verdict))
+                        leg5[(mhz, cy)] = c
+                    th = thresholds[mhz] = ladder_threshold(points)
                     print(leg5_summary(mhz, th, dev.mitigated))
                 stage_times.append((f"fetch/{size}", time.monotonic() - t0))
 
@@ -3648,7 +4776,7 @@ def main(argv=None):
                         form, k = run_cell.settle
                         cy = stub_cycles(form, k)
                         name = cell_name("stash", mhz, cy, dev.mitigated)
-                        c = stash_cell(dev, mhz, size, rows, opts.n,
+                        c = stash_cell(dev, set_mhz, mhz, size, rows, opts.n,
                                        (form, k), name)
                         print_cell_detail(c)
                         emit(c.line(devstr, measured[mhz], prg_sha))
@@ -3674,15 +4802,22 @@ def main(argv=None):
                                         run_cell.settle)
                     boot_and_reconfirm(size)
                     set_turbo_mhz(client, mhz); time.sleep(0.5)
-                    c = fetch_cell(dev, mhz, size, rows, opts.n, settle,
+                    c = fetch_cell(dev, set_mhz, mhz, size, rows, opts.n, settle,
                                    f"crosscheck_{tag}_{mhz}MHz",
                                    host_read=opts.host_read)
+                    print_cell_detail(c)
                     emit(c.line(devstr, measured.get(mhz), prg_sha))
                     ran.add(run_cell.key)
+                    bad, ln = crosscheck_compare(
+                        leg5.get((mhz, stub_cycles(*settle))), c)
+                    halt = halt or bad
+                    print(ln); prose.append(f"[{size}] {ln.strip()}")
                 stage_times.append((f"crosscheck/{size}",
                                     time.monotonic() - t0))
 
-            dev.restore_settle()
+            if not dev.restore_settle():
+                raise SystemExit("ABORT: the settle routine could not be "
+                                 "restored")
             stage_times.append((f"size {size} total", time.monotonic() - t_size))
 
             # ---- anchoring ---------------------------------------------
@@ -3708,38 +4843,15 @@ def main(argv=None):
         print("\nINTERRUPTED — restoring device state before exit.")
         rc = EXIT_INTERRUPTED
     finally:
-        if dev is not None:
-            dev.restore_settle()
-        if snapshot is not None and client is not None and not opts.no_restore:
-            try:
-                restore_state(client, snapshot)
-                print("\nDevice config restored to what was OBSERVED AT "
-                      "STARTUP:")
-                print(f"  Turbo Control      : {snapshot.turbo_control!r}")
-                print(f"  CPU Speed          : {snapshot.cpu_speed!r}")
-                print(f"  RAM Expansion Unit : {snapshot.reu_enabled!r}")
-                print(f"  REU Size           : observed {snapshot.reu_size!r} "
-                      f"-> restored {snapshot.reu_size!r}")
-                print(f"  Cartridge          : {snapshot.cartridge!r}")
-            except Exception as e:
-                print(f"\nWARNING: config restore FAILED ({type(e).__name__}: "
-                      f"{e}). The device may be left with the REU enabled at "
-                      f"size {opts.reu_sizes[-1]!r}; the startup values were "
-                      f"REU={snapshot.reu_enabled!r} "
-                      f"size={snapshot.reu_size!r} "
-                      f"turbo={snapshot.turbo_control!r} "
-                      f"speed={snapshot.cpu_speed!r}.")
-        elif opts.no_restore:
-            print("\n--no-restore: device left with the REU enabled.")
-        if transport is not None:
-            try:
-                transport.close()
-            except Exception:
-                pass
-        try:
-            lock.release()
-        except Exception:
-            pass
+        error = sys.exc_info()[1]
+        restore_failed = not teardown(
+            dev, client, snapshot, restore_state, transport, lock,
+            opts.no_restore, opts.reu_sizes[-1])
+        if restore_failed and error is not None:
+            # an abort would exit 1 and hide that the device is left altered
+            print(f"{type(error).__name__}: {error}\n"
+                  f"DEVICE NOT RESTORED; exit {EXIT_RESTORE_FAIL}.")
+            raise SystemExit(EXIT_RESTORE_FAIL)
 
     print("\n" + "=" * 78)
     for ln in lines:
@@ -3752,8 +4864,12 @@ def main(argv=None):
         print("\nElapsed per stage:")
         for name, secs in stage_times:
             print(f"  {name:22} {secs:7.0f} s")
-    return run_exit_status(lines, rc, mitigated=mitigated_build,
-                           declared_n=len(declared))
+    return run_exit_status(
+        lines, rc, mitigated=mitigated_build, declared_n=len(declared),
+        halt=halt, restore_failed=restore_failed,
+        boot_timeout=dev is not None and dev.boot_dma_timeout
+        and mitigated_build,
+        shipped_timeout=dev is not None and dev.shipped_dma_timeout)
 
 
 if __name__ == "__main__":

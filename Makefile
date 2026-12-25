@@ -17,6 +17,16 @@ CA65 = ca65
 # read each arm's -D set and (deliberately) fails hard on any surviving `$(`.
 ASSEMBLE = $(CA65) --cpu 6502 -g --create-dep $@.d
 
+# A killed build (SIGKILL, OOM, power loss) leaves a half-written output that
+# is newer than its inputs, so make would accept it. Every recipe that writes
+# an object, archive, PRG or packaged file runs $(BEGIN_OUT) first and
+# $(END_OUT) last; a marker that survives makes the next run rebuild that
+# output (see the end of this file). Write new rules the same way.
+BEGIN_OUT = @touch $@.partial
+END_OUT   = @rm -f $@.partial
+# A failing (or interrupted) recipe does not leave its target behind.
+.DELETE_ON_ERROR:
+
 # Consumer-supplied assembler defines, forwarded to EVERY ca65 invocation
 # below (c64-lib-contract #76 item A.1). Empty by default, so the default
 # build is unaffected.
@@ -47,10 +57,11 @@ ASSEMBLE = $(CA65) --cpu 6502 -g --create-dep $@.d
 # ca65 or ld65. ca65 accepts 0x-prefixed hex natively, so preferring it
 # sidesteps the whole class.
 #
-# Placed after this file's own -D flags so a consumer cannot silently
-# displace a variant's defining switch (ca65 takes the first definition of a
-# symbol; the profile/variant gates therefore win, which is what keeps
-# lib-p384-verify a P-384 verify archive whatever else is passed).
+# A consumer cannot silently displace a variant's defining switch: ca65
+# rejects a second -D of the same symbol ("'FP_ONCHIP_MUL' is already
+# defined"), so repeating a switch a lib-* target already sets FAILS that
+# build. One define set reused across several lib-* targets must therefore
+# leave out each target's own switches.
 CONTRACT_DEFINES ?=
 
 # Zero-page slot overrides, forwarded ONLY to the src/zp_config.s recipes.
@@ -73,6 +84,11 @@ LD65 = ld65
 
 SRC_DIR = src
 BUILD_DIR = build
+# make splits every target and prerequisite list on spaces, and `clean` would
+# then delete the wrong paths. (A checkout directory with spaces is fine.)
+ifneq ($(words $(BUILD_DIR)),1)
+$(error BUILD_DIR must not contain spaces (got '$(BUILD_DIR)'))
+endif
 
 PRG = $(BUILD_DIR)/nist-curves.prg
 LABELS = $(BUILD_DIR)/labels.txt
@@ -170,7 +186,7 @@ $(wildcard $(BUILD_DIR)/*.o): Makefile
 # Not read for goals that build nothing: a corrupt .d is a parse error
 # ("missing separator. Stop."), and `make clean` is the recovery for it.
 ifeq ($(NON_BUILD_ONLY),)
--include $(wildcard $(BUILD_DIR)/*.d)
+-include $(filter-out $(patsubst %.partial,%.d,$(wildcard $(BUILD_DIR)/*.partial)),$(wildcard $(BUILD_DIR)/*.d))
 endif
 
 # --- c64-sha2 (SHA-384 for the test PRGs) ------------------------------------
@@ -194,12 +210,27 @@ SHA2_BUILD = $(BUILD_DIR)/sha2
 SHA2_LIB   = $(SHA2_BUILD)/lib/sha2-sha512.a
 SHA2_DEPS  = $(wildcard $(SHA2_DIR)/Makefile $(SHA2_DIR)/src/*.s $(SHA2_DIR)/src/*.inc)
 SHA2_MAKE := $(MAKE)
+# Absolute, except when the checkout path has a space: the sub-make uses it in
+# target names, which cannot hold one. It is then relative to SHA2_DIR, and
+# `../../` is right only if SHA2_DIR is physically two levels below this tree
+# (`make -C` through a symlink lands elsewhere, and its sub-make would delete
+# and write files there), so the recipe checks that before doing anything.
+SHA2_OUT = $(if $(filter /%,$(BUILD_DIR)),$(SHA2_BUILD),$(if $(filter 1,$(words $(CURDIR))),$(abspath $(SHA2_BUILD)),../../$(SHA2_BUILD)))
 
 # `touch`: the sub-make leaves the archive alone when none of ITS inputs
 # changed, and an untouched archive would relink the PRGs on every run.
 $(SHA2_LIB): $(SHA2_DEPS) Makefile
-	MAKEFLAGS= MFLAGS= $(SHA2_MAKE) -C $(SHA2_DIR) BUILD_DIR='$(abspath $(SHA2_BUILD))' CONTRACT_DEFINES= CONTRACT_ZP_DEFINES= lib-sha512
+	@case '$(SHA2_OUT)' in ../*) \
+	  [ "$$(cd -P $(SHA2_DIR) && cd -P ../.. && pwd -P)" = "$$(pwd -P)" ] || { \
+	    echo "error: this checkout's path contains a space, so SHA2_DIR ($(SHA2_DIR)) must be a real directory two levels below it, not a symlink or a path elsewhere" >&2; \
+	    exit 1; };; \
+	esac
+	@mkdir -p $(BUILD_DIR)
+	@if [ -e $(BUILD_DIR)/sha2.partial ]; then rm -rf $(SHA2_BUILD); fi
+	@touch $(BUILD_DIR)/sha2.partial
+	MAKEFLAGS= MFLAGS= $(SHA2_MAKE) -C $(SHA2_DIR) BUILD_DIR='$(SHA2_OUT)' CONTRACT_DEFINES= CONTRACT_ZP_DEFINES= lib-sha512
 	touch $@
+	@rm -f $(BUILD_DIR)/sha2.partial
 
 # Phony, so a PRG build without the submodule always stops here, even when an
 # archive from an earlier checkout is still in BUILD_DIR.
@@ -218,21 +249,29 @@ endif
 # The .prg is byte-identical with or without -g; debug data lives in .o
 # metadata only and the .dbg is a separate output.
 $(PRG): $(SHA2_LIB) $(OBJECTS) $(CFG) | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(LD65) -o $(PRG) -C $(CFG) -Ln $(LABELS_RAW) --dbgfile $(DBG) $(OBJECTS) $(SHA2_LIB)
 	sed 's/^al \([0-9a-fA-F]\{2\}\)\([0-9a-fA-F]\{4\}\) /al C:\2 /' $(LABELS_RAW) > $(LABELS)
+	$(END_OUT)
 
 # Pattern rule: assemble each .s to .o
 $(BUILD_DIR)/%.o: $(SRC_DIR)/%.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 
 # No-comb ECDSA verify variants (issue #61): same sources, -D ECDSA_NO_COMB.
 # u1*G routes through ec_scalar_mul_var seeded at G, dropping the link
 # dependency on points256_comb.o / points384_comb.o. Consumed by the verify
 # archives and the nocomb test PRG below; the default build never uses them.
 $(BUILD_DIR)/ecdsa256_nocomb.o: $(SRC_DIR)/ecdsa256.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D ECDSA_NO_COMB -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 $(BUILD_DIR)/ecdsa384_nocomb.o: $(SRC_DIR)/ecdsa384.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D ECDSA_NO_COMB -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 
 # Nocomb test PRG (issue #61): the standalone test PRG with the two nocomb
 # verify objects substituted, so the full oracle test suite can exercise the
@@ -249,8 +288,10 @@ NOCOMB_OBJECTS = $(subst $(BUILD_DIR)/ecdsa256.o,$(BUILD_DIR)/ecdsa256_nocomb.o,
 nocomb-prg: $(PRG_NOCOMB)
 
 $(PRG_NOCOMB): $(SHA2_LIB) $(NOCOMB_OBJECTS) $(CFG) | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(LD65) -o $@ -C $(CFG) -Ln $(BUILD_DIR)/labels_nocomb_raw.txt $(NOCOMB_OBJECTS) $(SHA2_LIB)
 	sed 's/^al \([0-9a-fA-F]\{2\}\)\([0-9a-fA-F]\{4\}\) /al C:\2 /' $(BUILD_DIR)/labels_nocomb_raw.txt > $(BUILD_DIR)/labels_nocomb.txt
+	$(END_OUT)
 
 # On-chip-mul turbo-profile variant (issue #69): -D FP_ONCHIP_MUL replaces
 # the REU DMA row fetch in fp_mul/fp_sqr (both curves) with sparse on-chip
@@ -263,11 +304,17 @@ $(PRG_NOCOMB): $(SHA2_LIB) $(NOCOMB_OBJECTS) $(CFG) | $(BUILD_DIR)
 # Boot init (REU mul-table population, comb precompute) is unchanged; the
 # mul table still populates at boot but fp_mul/fp_sqr never DMA from it.
 $(BUILD_DIR)/fp256_onchip.o: $(SRC_DIR)/fp256.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D FP_ONCHIP_MUL -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 $(BUILD_DIR)/fp384_onchip.o: $(SRC_DIR)/fp384.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D FP_ONCHIP_MUL -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 $(BUILD_DIR)/mul_8x8_onchip.o: $(SRC_DIR)/mul_8x8.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D FP_ONCHIP_MUL -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 
 PRG_ONCHIP = $(BUILD_DIR)/nist-curves-onchip.prg
 ONCHIP_OBJECTS = $(subst $(BUILD_DIR)/precalc_manifest.o,$(BUILD_DIR)/precalc_manifest_onchip.o,$(subst $(BUILD_DIR)/lib_manifest.o,$(BUILD_DIR)/lib_manifest_onchip.o,$(subst $(BUILD_DIR)/fp256.o,$(BUILD_DIR)/fp256_onchip.o,$(subst $(BUILD_DIR)/fp384.o,$(BUILD_DIR)/fp384_onchip.o,$(subst $(BUILD_DIR)/mul_8x8.o,$(BUILD_DIR)/mul_8x8_onchip.o,$(OBJECTS))))))
@@ -293,12 +340,16 @@ ONCHIP_NOCOMB_OBJECTS = $(subst $(BUILD_DIR)/ecdsa256.o,$(BUILD_DIR)/ecdsa256_no
 onchip-nocomb-prg: $(PRG_ONCHIP_NOCOMB)
 
 $(PRG_ONCHIP_NOCOMB): $(SHA2_LIB) $(ONCHIP_NOCOMB_OBJECTS) $(CFG) | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(LD65) -o $@ -C $(CFG) -Ln $(BUILD_DIR)/labels_onchip_nocomb_raw.txt $(ONCHIP_NOCOMB_OBJECTS) $(SHA2_LIB)
 	sed 's/^al \([0-9a-fA-F]\{2\}\)\([0-9a-fA-F]\{4\}\) /al C:\2 /' $(BUILD_DIR)/labels_onchip_nocomb_raw.txt > $(BUILD_DIR)/labels_onchip_nocomb.txt
+	$(END_OUT)
 
 $(PRG_ONCHIP): $(SHA2_LIB) $(ONCHIP_OBJECTS) $(CFG) | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(LD65) -o $@ -C $(CFG) -Ln $(BUILD_DIR)/labels_onchip_raw.txt $(ONCHIP_OBJECTS) $(SHA2_LIB)
 	sed 's/^al \([0-9a-fA-F]\{2\}\)\([0-9a-fA-F]\{4\}\) /al C:\2 /' $(BUILD_DIR)/labels_onchip_raw.txt > $(BUILD_DIR)/labels_onchip.txt
+	$(END_OUT)
 
 # --- U64E ECDSA / scalar_mul_var bench (requires live Ultimate 64 hardware) ---
 # The `bench_*_tramp` wrappers in src/main.s emit $BFFF markers for the
@@ -367,7 +418,9 @@ LIB_CORE_OBJS = $(BUILD_DIR)/lib_version.o $(BUILD_DIR)/lib_manifest.o \
 # Default-arm zp_config needs its own rule so CONTRACT_ZP_DEFINES reaches it; the generic
 # %.o pattern rule below would build it without them (c64-lib-contract #76 A.1).
 $(BUILD_DIR)/zp_config.o: $(SRC_DIR)/zp_config.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -I $(SRC_DIR) $(CONTRACT_DEFINES) $(CONTRACT_ZP_DEFINES) -o $@ $<
+	$(END_OUT)
 
 # --- §6.1 bare-alias TU (issue #154) -----------------------------------------
 # src/zp_aliases.s carries the deprecated bare zp_tmp1/zp_tmp2/zp_ptr1/zp_ptr2
@@ -392,13 +445,21 @@ $(BUILD_DIR)/zp_config.o: $(SRC_DIR)/zp_config.s | $(BUILD_DIR)
 # already passes CONTRACT_DEFINES and not CONTRACT_ZP_DEFINES) -- exactly
 # right here, so it needs no rule of its own.
 $(BUILD_DIR)/zp_aliases_p256verify.o: $(SRC_DIR)/zp_aliases.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D LIB_P256_VERIFY_ONLY -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 $(BUILD_DIR)/zp_aliases_p384verify.o: $(SRC_DIR)/zp_aliases.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D LIB_P384_VERIFY_ONLY -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 $(BUILD_DIR)/zp_aliases_p384curve.o: $(SRC_DIR)/zp_aliases.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D LIB_P384_CURVE_ONLY -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 $(BUILD_DIR)/zp_aliases_p256comb.o: $(SRC_DIR)/zp_aliases.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D LIB_P256_COMB_ONLY -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 
 # Per-variant manifest triples (issue #90). The three minimal curve
 # archives previously inherited the whole-library ZP_USAGE_BYTES /
@@ -415,47 +476,87 @@ $(BUILD_DIR)/zp_aliases_p256comb.o: $(SRC_DIR)/zp_aliases.s | $(BUILD_DIR)
 # on it. Same asymmetry as the un-suffixed zp_config.o already shared
 # between nistcurves.a and nistcurves-onchip.a today.
 $(BUILD_DIR)/zp_config_p256verify.o: $(SRC_DIR)/zp_config.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D LIB_P256_VERIFY_ONLY -I $(SRC_DIR) $(CONTRACT_DEFINES) $(CONTRACT_ZP_DEFINES) -o $@ $<
+	$(END_OUT)
 $(BUILD_DIR)/zp_config_p384verify.o: $(SRC_DIR)/zp_config.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D LIB_P384_VERIFY_ONLY -I $(SRC_DIR) $(CONTRACT_DEFINES) $(CONTRACT_ZP_DEFINES) -o $@ $<
+	$(END_OUT)
 $(BUILD_DIR)/zp_config_p384curve.o: $(SRC_DIR)/zp_config.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D LIB_P384_CURVE_ONLY -I $(SRC_DIR) $(CONTRACT_DEFINES) $(CONTRACT_ZP_DEFINES) -o $@ $<
+	$(END_OUT)
 $(BUILD_DIR)/zp_config_p256comb.o: $(SRC_DIR)/zp_config.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D LIB_P256_COMB_ONLY -I $(SRC_DIR) $(CONTRACT_DEFINES) $(CONTRACT_ZP_DEFINES) -o $@ $<
+	$(END_OUT)
 
 $(BUILD_DIR)/lib_manifest_p256verify.o: $(SRC_DIR)/lib_manifest.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D LIB_P256_VERIFY_ONLY -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 $(BUILD_DIR)/lib_manifest_p256verify_onchip.o: $(SRC_DIR)/lib_manifest.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D LIB_P256_VERIFY_ONLY -D FP_ONCHIP_MUL -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 $(BUILD_DIR)/lib_manifest_p384verify.o: $(SRC_DIR)/lib_manifest.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D LIB_P384_VERIFY_ONLY -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 $(BUILD_DIR)/lib_manifest_p384verify_onchip.o: $(SRC_DIR)/lib_manifest.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D LIB_P384_VERIFY_ONLY -D FP_ONCHIP_MUL -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 $(BUILD_DIR)/lib_manifest_p384curve.o: $(SRC_DIR)/lib_manifest.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D LIB_P384_CURVE_ONLY -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 $(BUILD_DIR)/lib_manifest_p384curve_onchip.o: $(SRC_DIR)/lib_manifest.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D LIB_P384_CURVE_ONLY -D FP_ONCHIP_MUL -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 $(BUILD_DIR)/lib_manifest_p256comb.o: $(SRC_DIR)/lib_manifest.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D LIB_P256_COMB_ONLY -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 $(BUILD_DIR)/lib_manifest_p256comb_onchip.o: $(SRC_DIR)/lib_manifest.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D LIB_P256_COMB_ONLY -D FP_ONCHIP_MUL -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 
 $(BUILD_DIR)/precalc_manifest_p256verify.o: $(SRC_DIR)/precalc_manifest.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D LIB_P256_VERIFY_ONLY -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 $(BUILD_DIR)/precalc_manifest_p256verify_onchip.o: $(SRC_DIR)/precalc_manifest.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D LIB_P256_VERIFY_ONLY -D FP_ONCHIP_MUL -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 $(BUILD_DIR)/precalc_manifest_p384verify.o: $(SRC_DIR)/precalc_manifest.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D LIB_P384_VERIFY_ONLY -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 $(BUILD_DIR)/precalc_manifest_p384verify_onchip.o: $(SRC_DIR)/precalc_manifest.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D LIB_P384_VERIFY_ONLY -D FP_ONCHIP_MUL -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 $(BUILD_DIR)/precalc_manifest_p384curve.o: $(SRC_DIR)/precalc_manifest.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D LIB_P384_CURVE_ONLY -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 $(BUILD_DIR)/precalc_manifest_p384curve_onchip.o: $(SRC_DIR)/precalc_manifest.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D LIB_P384_CURVE_ONLY -D FP_ONCHIP_MUL -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 $(BUILD_DIR)/precalc_manifest_p256comb.o: $(SRC_DIR)/precalc_manifest.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D LIB_P256_COMB_ONLY -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 $(BUILD_DIR)/precalc_manifest_p256comb_onchip.o: $(SRC_DIR)/precalc_manifest.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D LIB_P256_COMB_ONLY -D FP_ONCHIP_MUL -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 
 LIB_CORE_P256VERIFY_OBJS = $(BUILD_DIR)/lib_version.o \
                 $(BUILD_DIR)/lib_manifest_p256verify.o \
@@ -585,9 +686,13 @@ APP_OWNED_DEFINES = -D SHARED_SQTAB_INIT -D SHARED_REU_MUL_INIT \
                     -D SHARED_REU_MUL_FETCH -D SHARED_CT_MUL_8X8
 
 $(BUILD_DIR)/lib_manifest_appowned.o: $(SRC_DIR)/lib_manifest.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) $(APP_OWNED_DEFINES) -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 $(BUILD_DIR)/mul_8x8_appowned.o: $(SRC_DIR)/mul_8x8.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) $(APP_OWNED_DEFINES) -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 
 # Explicit member list rather than $(subst ...) over LIB_FULL_OBJS: the
 # check-archives ratchet parses these assignments to learn each archive's real
@@ -630,9 +735,13 @@ LIB_APP_OWNED_OBJS = $(LIB_CORE_APP_OWNED_OBJS) $(LIB_MUL_APP_OWNED_OBJS) \
 # precalc row; the lim_lee_comb_* rows stay -- onchip full/curve archives
 # still use REU bank $02).
 $(BUILD_DIR)/lib_manifest_onchip.o: $(SRC_DIR)/lib_manifest.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D FP_ONCHIP_MUL -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 $(BUILD_DIR)/precalc_manifest_onchip.o: $(SRC_DIR)/precalc_manifest.s | $(BUILD_DIR)
+	$(BEGIN_OUT)
 	$(ASSEMBLE) -D FP_ONCHIP_MUL -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
+	$(END_OUT)
 
 LIB_CORE_ONCHIP_OBJS = $(BUILD_DIR)/lib_version.o \
                 $(BUILD_DIR)/lib_manifest_onchip.o \
@@ -730,59 +839,87 @@ $(LIB_CFG_DIR):
 	mkdir -p $(LIB_CFG_DIR)
 
 $(LIB_INC): $(SRC_DIR)/nistcurves.inc | $(LIB_DIR)
+	$(BEGIN_OUT)
 	cp $< $@
+	$(END_OUT)
 
 $(LIB_SQTAB_INC): $(SRC_DIR)/nistcurves_sqtab_base.inc | $(LIB_DIR)
+	$(BEGIN_OUT)
 	cp $< $@
+	$(END_OUT)
 
 $(LIB_EXAMPLE_CFG): cfg/nistcurves-example.cfg | $(LIB_CFG_DIR)
+	$(BEGIN_OUT)
 	cp $< $@
+	$(END_OUT)
 
 # ar65 a <archive> <objs>... creates / appends; we rm -f first so each rebuild
 # starts from an empty archive (ar65 has no replace-all flag).
 $(LIB_DIR)/nistcurves-app-owned.a: $(LIB_APP_OWNED_OBJS) | $(LIB_DIR)
+	$(BEGIN_OUT)
 	rm -f $@
 	ar65 a $@ $(LIB_APP_OWNED_OBJS)
+	$(END_OUT)
 
 $(LIB_DIR)/nistcurves.a: $(LIB_FULL_OBJS) | $(LIB_DIR)
+	$(BEGIN_OUT)
 	rm -f $@
 	ar65 a $@ $(LIB_FULL_OBJS)
+	$(END_OUT)
 
 $(LIB_DIR)/nistcurves-p256-comb.a: $(LIB_CORE_P256COMB_OBJS) $(LIB_MUL_OBJS) $(LIB_P256_COMB_ARCHIVE_OBJS) | $(LIB_DIR)
+	$(BEGIN_OUT)
 	rm -f $@
 	ar65 a $@ $(LIB_CORE_P256COMB_OBJS) $(LIB_MUL_OBJS) $(LIB_P256_COMB_ARCHIVE_OBJS)
+	$(END_OUT)
 
 $(LIB_DIR)/nistcurves-p256-comb-onchip.a: $(LIB_CORE_P256COMB_ONCHIP_OBJS) $(LIB_MUL_ONCHIP_OBJS) $(LIB_P256_COMB_ONCHIP_ARCHIVE_OBJS) | $(LIB_DIR)
+	$(BEGIN_OUT)
 	rm -f $@
 	ar65 a $@ $(LIB_CORE_P256COMB_ONCHIP_OBJS) $(LIB_MUL_ONCHIP_OBJS) $(LIB_P256_COMB_ONCHIP_ARCHIVE_OBJS)
+	$(END_OUT)
 
 $(LIB_DIR)/nistcurves-p256-verify.a: $(LIB_CORE_P256VERIFY_OBJS) $(LIB_MUL_OBJS) $(LIB_P256_VERIFY_OBJS) | $(LIB_DIR)
+	$(BEGIN_OUT)
 	rm -f $@
 	ar65 a $@ $(LIB_CORE_P256VERIFY_OBJS) $(LIB_MUL_OBJS) $(LIB_P256_VERIFY_OBJS)
+	$(END_OUT)
 
 $(LIB_DIR)/nistcurves-p384-verify.a: $(LIB_CORE_P384VERIFY_OBJS) $(LIB_MUL_OBJS) $(LIB_P384_VERIFY_OBJS) | $(LIB_DIR)
+	$(BEGIN_OUT)
 	rm -f $@
 	ar65 a $@ $(LIB_CORE_P384VERIFY_OBJS) $(LIB_MUL_OBJS) $(LIB_P384_VERIFY_OBJS)
+	$(END_OUT)
 
 $(LIB_DIR)/nistcurves-p384-curve.a: $(LIB_CORE_P384CURVE_OBJS) $(LIB_MUL_OBJS) $(LIB_P384_VERIFY_OBJS) $(BUILD_DIR)/ecdsa384_msg.o | $(LIB_DIR)
+	$(BEGIN_OUT)
 	rm -f $@
 	ar65 a $@ $(LIB_CORE_P384CURVE_OBJS) $(LIB_MUL_OBJS) $(LIB_P384_VERIFY_OBJS) $(BUILD_DIR)/ecdsa384_msg.o
+	$(END_OUT)
 
 $(LIB_DIR)/nistcurves-onchip.a: $(LIB_FULL_ONCHIP_OBJS) | $(LIB_DIR)
+	$(BEGIN_OUT)
 	rm -f $@
 	ar65 a $@ $(LIB_FULL_ONCHIP_OBJS)
+	$(END_OUT)
 
 $(LIB_DIR)/nistcurves-p256-verify-onchip.a: $(LIB_CORE_P256VERIFY_ONCHIP_OBJS) $(LIB_MUL_ONCHIP_OBJS) $(LIB_P256_VERIFY_ONCHIP_OBJS) | $(LIB_DIR)
+	$(BEGIN_OUT)
 	rm -f $@
 	ar65 a $@ $(LIB_CORE_P256VERIFY_ONCHIP_OBJS) $(LIB_MUL_ONCHIP_OBJS) $(LIB_P256_VERIFY_ONCHIP_OBJS)
+	$(END_OUT)
 
 $(LIB_DIR)/nistcurves-p384-verify-onchip.a: $(LIB_CORE_P384VERIFY_ONCHIP_OBJS) $(LIB_MUL_ONCHIP_OBJS) $(LIB_P384_VERIFY_ONCHIP_OBJS) | $(LIB_DIR)
+	$(BEGIN_OUT)
 	rm -f $@
 	ar65 a $@ $(LIB_CORE_P384VERIFY_ONCHIP_OBJS) $(LIB_MUL_ONCHIP_OBJS) $(LIB_P384_VERIFY_ONCHIP_OBJS)
+	$(END_OUT)
 
 $(LIB_DIR)/nistcurves-p384-curve-onchip.a: $(LIB_CORE_P384CURVE_ONCHIP_OBJS) $(LIB_MUL_ONCHIP_OBJS) $(LIB_P384_VERIFY_ONCHIP_OBJS) $(BUILD_DIR)/ecdsa384_msg.o | $(LIB_DIR)
+	$(BEGIN_OUT)
 	rm -f $@
 	ar65 a $@ $(LIB_CORE_P384CURVE_ONCHIP_OBJS) $(LIB_MUL_ONCHIP_OBJS) $(LIB_P384_VERIFY_ONCHIP_OBJS) $(BUILD_DIR)/ecdsa384_msg.o
+	$(END_OUT)
 
 # --- Archive linkability contract ratchet (issue #60) ------------------------
 # Builds all five archives, then runs tools/check_archives.py, which pins the
@@ -804,9 +941,11 @@ check-archives: lib lib-app-owned lib-p256-verify lib-p384-verify lib-p384-curve
 # APP_OWNED external -- each having survived many readings. Only executing a
 # snippet catches it. Opt-in like check-archives; deliberately NOT a
 # prerequisite of `all`, so a doc edit can never change the PRG build.
-# Needs build/*.o for import resolution, hence $(OBJECTS). Not $(PRG): linking
-# it would need the c64-sha2 submodule, which the doc check does not use.
-check-docs: $(OBJECTS) lib
+# Imports resolve against the members of the shipped archive, not build/*.o (an
+# object orphaned by a removed TU must not satisfy a snippet; c8-build-2, pinned
+# by block 13 of tools/negative/doc_fixture.md). No $(PRG): linking it would need
+# the c64-sha2 submodule, which the doc check does not use.
+check-docs: lib
 	python3 tools/check_doc_snippets.py
 	python3 tools/check_release_notes.py
 	python3 tools/check_shipped_citations.py $(LIB_DIR)
@@ -822,8 +961,8 @@ check-harness-routing:
 	python3 tools/check_harness_routing.py
 
 # Offline self-test of the Ultimate bench tools' speed handling: drives the
-# real main() of bench_p256/p384/ecdsa_u64 and test_reu_mul_u64 against
-# fake C64U / U64E / flaky-probe clients and fails if a generation-foreign
+# real main() of bench_p256/p384/ecdsa_u64, test_reu_mul_u64 and the two diag
+# tools against fake C64U / U64E / flaky-probe clients and fails if a generation-foreign
 # speed reaches a reboot or upload. No device, no VICE; needs the harness
 # importable by $(PYTHON) -- pass PYTHON=<harness venv python> when the
 # default python3 lacks it. Opt-in, like the other check-* targets.
@@ -831,6 +970,26 @@ PYTHON ?= python3
 .PHONY: check-bench-tools
 check-bench-tools:
 	$(PYTHON) tools/bench_u64_common.py --self-test
+
+# The REU DMA probe's offline self-test (tools/test_reu_mul_u64.py): no
+# device, no VICE; needs the harness importable by $(PYTHON). It builds $(PRG)
+# first because several rows read build/nist-curves.prg and labels.txt, and
+# --require-prg makes their absence a failure instead of a SKIP (the tool reads
+# build/, whatever BUILD_DIR says). Opt-in.
+.PHONY: check-reu-probe
+check-reu-probe: $(PRG)
+	$(PYTHON) tools/test_reu_mul_u64.py --self-test --require-prg
+
+# The checked-in negative fixtures, with asserted outcomes (tools/negative/).
+# `check` is the fixture legs; `check-od65` is two full check-archives runs that
+# must each go red (slow). NEGATIVE_GOALS=check runs only the fast half. The
+# fixtures are written against the default knobs, so command-line knobs are not
+# forwarded (MAKEFLAGS cleared). CHECK_MAKE, not $(MAKE): see check-archives.
+# Opt-in.
+NEGATIVE_GOALS ?= check check-od65
+.PHONY: check-negative
+check-negative:
+	MAKEFLAGS= MFLAGS= $(CHECK_MAKE) -C tools/negative PYTHON='$(PYTHON)' $(NEGATIVE_GOALS)
 
 # Issue #147: the release notes ship inside the tarball, so any hash they
 # claim about it is self-referential. Kept out by check-release-notes; the
@@ -840,6 +999,13 @@ check-bench-tools:
 # mutate build/. Works in a throwaway copy of the tree (never this build/).
 # Discovers the include set and object set rather than listing them. No VICE,
 # no device, no network. Opt-in; deliberately NOT a prerequisite of `all`.
+# Placement knobs are honoured by the code that reads the table, or rejected:
+# linked-PRG execution of the comb address routines, rejected REU / staging /
+# ZP layouts, and a consumer link through cfg/nistcurves-example.cfg. No VICE.
+.PHONY: check-knobs
+check-knobs:
+	$(PYTHON) tools/check_knobs.py
+
 .PHONY: check-inc-deps
 check-inc-deps:
 	python3 tools/check_inc_deps.py --make '$(CHECK_MAKE)'
@@ -858,11 +1024,14 @@ check-release-notes:
 # Leg 5 also fails while tools/abi_baseline.json (check-archives' ABI pin) was
 # generated from an older tag than the newest release: after tagging vX.Y.Z,
 # run `python3 tools/gen_abi_baseline.py vX.Y.Z` and commit the result.
+# The second line runs `make dist`'s file list and completeness check against
+# HEAD, so a file the tarball would lack is found before the tag is cut.
 # Static: no VICE, no device, no network, no build prerequisite. Opt-in like
 # check-docs / check-harness-routing; deliberately NOT wired into `all`.
 .PHONY: check-release-state
 check-release-state:
 	python3 tools/check_release_state.py
+	bash tools/build_release.sh --check
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
@@ -874,8 +1043,17 @@ $(BUILD_DIR):
 # deleting it made `make clean all` leave no stamp, so the following `make
 # all` saw a "knob change" and reassembled every TU.
 clean:
-	rm -f $(BUILD_DIR)/*.o $(BUILD_DIR)/*.d $(BUILD_DIR)/*.prg $(BUILD_DIR)/labels*.txt $(BUILD_DIR)/*.dbg
+	rm -f $(BUILD_DIR)/*.o $(BUILD_DIR)/*.d $(BUILD_DIR)/*.prg $(BUILD_DIR)/labels*.txt $(BUILD_DIR)/*.dbg $(BUILD_DIR)/*.partial
 	rm -rf $(LIB_DIR) $(SHA2_BUILD)
+
+# `clean` has no ordering against the other goals of the same command, so
+# under -j it would delete what they are building (or just decided is up to
+# date). Such a command runs serially.
+ifneq ($(filter clean,$(MAKECMDGOALS)),)
+ifneq ($(filter-out clean,$(MAKECMDGOALS)),)
+.NOTPARALLEL:
+endif
+endif
 
 # --- Reproducible release tarball --------------------------------------------
 #
@@ -883,7 +1061,8 @@ clean:
 # named git tag, with the canonical v0.2.0+ vendoring file set, and prints
 # byte size + SHA256. Deterministic: same VERSION always produces a
 # byte-identical tarball (git archive is content-deterministic; gzip -n
-# drops the gzip timestamp). The recorded SHA256 in
+# drops the gzip timestamp). An older tag is built by its own copy of the
+# script; a failed run leaves an existing tarball and sidecar alone. The recorded SHA256 in
 # docs/RELEASE_NOTES_<VERSION>.md must match this script's output for
 # that VERSION.
 #
@@ -911,4 +1090,25 @@ LIB_ARCHIVES  := $(addprefix $(LIB_DIR)/,nistcurves.a nistcurves-app-owned.a \
                  nistcurves-p384-verify-onchip.a nistcurves-p384-curve-onchip.a)
 ifdef KNOB_FORCE
 $(KNOB_OBJECTS) $(LIB_ARCHIVES) $(PRG) $(PRG_NOCOMB) $(PRG_ONCHIP) $(PRG_ONCHIP_NOCOMB): $(KNOB_FORCE)
+endif
+
+# --- outputs that are missing or unfinished (also at the END) ----------------
+# Parse time only reads; the rebuild happens in the normal recipes.
+# A link also writes labels and (default PRG) the .dbg: relink if one is gone.
+.PHONY: outputs-missing unfinished
+outputs-missing unfinished:
+
+relink-if-missing = $(if $(filter-out $(wildcard $(2)),$(2)),$(eval $(1): outputs-missing))
+$(call relink-if-missing,$(PRG),$(LABELS) $(LABELS_RAW) $(DBG))
+$(call relink-if-missing,$(PRG_NOCOMB),$(BUILD_DIR)/labels_nocomb.txt $(BUILD_DIR)/labels_nocomb_raw.txt)
+$(call relink-if-missing,$(PRG_ONCHIP),$(BUILD_DIR)/labels_onchip.txt $(BUILD_DIR)/labels_onchip_raw.txt)
+$(call relink-if-missing,$(PRG_ONCHIP_NOCOMB),$(BUILD_DIR)/labels_onchip_nocomb.txt $(BUILD_DIR)/labels_onchip_nocomb_raw.txt)
+
+# A marker left by $(BEGIN_OUT) means that output may be half written.
+PARTIAL_OUTPUTS := $(patsubst %.partial,%,$(wildcard $(BUILD_DIR)/*.partial $(LIB_DIR)/*.partial $(LIB_CFG_DIR)/*.partial))
+ifneq ($(PARTIAL_OUTPUTS),)
+$(PARTIAL_OUTPUTS): unfinished
+endif
+ifneq ($(wildcard $(BUILD_DIR)/sha2.partial),)
+$(SHA2_LIB): unfinished
 endif

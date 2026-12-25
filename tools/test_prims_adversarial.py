@@ -26,7 +26,14 @@ Groups, both curves unless noted:
       2^bits-1, 2^(bits-1), (n-1)/2, (n+1)/2, n-2; base -G with k=n-1.
   13. Comb k edge set: 0, 1, n, n-1, n+1, 2^bits-1, 2^(bits-1), all
       sub-scalars K_i=1, all K_i top-bit, K0 all-ones, top limb all-ones,
-      2, 2^32; comb-vs-var-base agreement on a random k (and vs hazmat).
+      2, 2^a (anchor 2); a = the sub-scalar width, 32 (P-256) / 48
+      (P-384), with the column/slot map each label names asserted;
+      comb-vs-var-base agreement on a random k (and vs hazmat). Every comb
+      row also asserts the carry (issue #148): C=1 only for a non-zero
+      multiple of n. Comb slots are then planted in the REU (Y=0, Y=p,
+      T[2] = -2G): C=1 and a zeroed output, table restored afterwards.
+  15. REU register residue (issue #33-class): fp_mul / fp_sqr entered with
+      $DF04 or $DF0A non-zero must still give the product.
   14. SHA-384: chained updates split at 0/1/64/100/111/112/127/128/255
       (+ repeated zero-length updates), update(len=0) alone, 1024+1,
       lengths 65/119/120/191/192/239/240/241/2047/2048 and the FIPS
@@ -62,9 +69,11 @@ Usage:
                                             [--strict] [--record out.jsonl]
                                             [--no-sha] [--no-p256] [--no-p384]
                                             [--no-hang] [--no-boot]
+                                            [--only=SUBSTR[,SUBSTR]]
 
 Exit status is non-zero on any FAIL (the former F-1 red-known rows are
 real assertions since issue #132 closed); INFO rows never fail the run.
+--seed reproduces every input; FAIL rows print them untruncated.
 """
 
 import hashlib
@@ -76,8 +85,12 @@ from c64_test_harness import read_bytes, write_bytes, jsr
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from audit_common import (  # noqa: E402
-    PROJECT_ROOT, SCALAR_BUF, Machine, Suite, be, build_prg, flags_of,
+    PROJECT_ROOT, SCALAR_BUF, Machine, be, build_prg, flags_of,
     from_le, le, load_labels, parse_args, set_ptr, warn_if_vice_running,
+)
+from adv_helpers import (  # noqa: E402
+    COMB_LABELS, REU_ADDR_CTRL, REU_REU_LO, CombSlot, ReplaySuite, call,
+    only_from_args,
 )
 
 sys.path.insert(0, PROJECT_ROOT)
@@ -264,11 +277,13 @@ class Drv:
         return self.rjac(self.c["p3"])
 
     def smul(self, k):
+        """ec_scalar_mul[_384] -> (C, (X, Y, Z)). The carry is the issue
+        #148 contract; never drop it."""
         write_bytes(self.t, SCALAR_BUF, be(k, self.nb))
         set_ptr(self.t, self.L["ec_scalar_ptr"], SCALAR_BUF)
         self._poison_p3()
-        jsr(self.t, self.L[self.c["smul"]], timeout=T_SMUL)
-        return self.rjac(self.c["p3"])
+        regs = jsr(self.t, self.L[self.c["smul"]], timeout=T_SMUL)
+        return flags_of(regs)[0], self.rjac(self.c["p3"])
 
     def smulv(self, k, bx, by):
         write_bytes(self.t, SCALAR_BUF, be(k, self.nb))
@@ -316,6 +331,39 @@ def kG(curve, k):
 
 def to_aff(curve):
     return lambda jac: jacobian_to_affine(*jac, curve)
+
+
+def comb_columns(k, a):
+    """{column: slot index} of the non-zero columns of the h=8 comb, sub-
+    scalar width a. Column a-1 is processed first, column 0 last."""
+    out = {}
+    for col in range(a):
+        idx = sum(((k >> (a * q + col)) & 1) << q for q in range(8))
+        if idx:
+            out[col] = idx
+    return out
+
+
+def comb_edge_set(nb, n):
+    """(label, k, in fast mode, expected column map or None)."""
+    a = 8 * nb // 8          # bits per sub-scalar: 32 / 48
+    W = (1 << (8 * nb)) - 1
+    ones = (1 << a) - 1
+    return [
+        ("k=0 -> inf", 0, True, None), ("k=n -> inf", n, True, None),
+        ("k=n+1 -> G", n + 1, True, None), ("k=1 -> G", 1, False, None),
+        ("k=n-1 -> -G", n - 1, False, None), ("k=2^bits-1", W, True, None),
+        ("k=2^(bits-1)", 1 << (8 * nb - 1), False, {a - 1: 128}),
+        ("k=all sub-scalars K_i=1 (idx 255 at col 0)",
+         sum(1 << (a * q) for q in range(8)), True, {0: 255}),
+        ("k=all sub-scalars top bit (idx 255 at col a-1)",
+         sum(1 << (a * q + a - 1) for q in range(8)), False, {a - 1: 255}),
+        ("k=K0 all ones", ones, False, {b: 1 for b in range(a)}),
+        ("k=top sub-scalar all ones", ones << (7 * a), False,
+         {b: 128 for b in range(a)}),
+        ("k=2 -> 2G", 2, False, {1: 1}),
+        ("k=2^a -> anchor 2", 1 << a, False, {0: 2}),
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -446,7 +494,10 @@ def field_section(S, D, curve, rng, full):
 
     # --- mod_inv (non-hanging inputs) -------------------------------------
     D.modp()
-    inv_cases = [("p-1", p - 1), ("rand", r1)]
+    # 1 + 2^(bits-8) differs from 1 only in the top byte: a termination test
+    # of the binary GCD that skips that byte takes it for 1 and returns 1.
+    top1 = 1 + (1 << (8 * nb - 8))
+    inv_cases = [("p-1", p - 1), ("rand", r1), ("1+2^(bits-8)", top1)]
     if full:
         inv_cases += [("2", 2), ("2^(bits-1)", 1 << (8 * nb - 1))]
     for lab, a in inv_cases:
@@ -456,6 +507,9 @@ def field_section(S, D, curve, rng, full):
     D.modn()
     S.timed(sec + "/mod-inv", "mod_inv(n-1) mod n",
             lambda: D.unop_r0("mod_inv", n - 1), pow(n - 1, -1, n),
+            transport=t)
+    S.timed(sec + "/mod-inv", "mod_inv(1+2^(bits-8)) mod n",
+            lambda: D.unop_r0("mod_inv", top1), pow(top1, -1, n),
             transport=t)
     if full:
         S.timed(sec + "/mod-inv", "mod_inv(rand) mod n",
@@ -495,14 +549,17 @@ def point_section(S, D, curve, rng, full):
                       post=aff)
         if exp == INFINITY and jac is not None:
             S.case(sec + "/11-point-add", f"point_add {lab}: Z==0 encoding",
-                   0, jac[2], verdict="PASS" if jac[2] == 0 else "INFO")
+                   0, jac[2])
 
     for lab, pt, exp in [("P Z=1", (P[0], P[1], 1), twoP),
                          ("lift(P,z)", lift(P, z, p), twoP),
                          ("Z=0 garbage -> infinity", (99, 77, 0), INFINITY),
                          ("Z=0 all zero -> infinity", (0, 0, 0), INFINITY)]:
-        S.timed(sec + "/11-point-double", f"point_double {lab}",
-                lambda pt=pt: D.dbl(*pt), exp, transport=t, post=aff)
+        jac = S.timed(sec + "/11-point-double", f"point_double {lab}",
+                      lambda pt=pt: D.dbl(*pt), exp, transport=t, post=aff)
+        if exp == INFINITY and jac is not None:
+            S.case(sec + "/11-point-double",
+                   f"point_double {lab}: Z==0 encoding", 0, jac[2])
 
     for lab, p1, p2, exp in [
             ("lift(P,z)+lift(P,z2) same point -> 2P", lift(P, z, p),
@@ -513,9 +570,12 @@ def point_section(S, D, curve, rng, full):
              affine_add(P, G, curve)),
             ("P + inf(Z=0 garbage) -> P", (P[0], P[1], 1), (5, 6, 0), P),
             ("inf(Z=0 garbage) + lift(P,z) -> P", (5, 6, 0), lift(P, z, p), P)]:
-        S.timed(sec + "/11-point-add-jj", f"point_add_jj {lab}",
-                lambda p1=p1, p2=p2: D.addjj(p1, p2), exp, transport=t,
-                post=aff)
+        jac = S.timed(sec + "/11-point-add-jj", f"point_add_jj {lab}",
+                      lambda p1=p1, p2=p2: D.addjj(p1, p2), exp, transport=t,
+                      post=aff)
+        if exp == INFINITY and jac is not None:
+            S.case(sec + "/11-point-add-jj",
+                   f"point_add_jj {lab}: Z==0 encoding", 0, jac[2])
 
     # --- 12. scalar_mul_var k edge set --------------------------------------
     sv = [("k=n+1 -> P", n + 1, True),
@@ -535,36 +595,115 @@ def point_section(S, D, curve, rng, full):
             post=aff)
 
     # --- 13. comb k edge set ------------------------------------------------
-    limbs = 8 * nb // 32
-    sm = [("k=0 -> inf", 0, True), ("k=n -> inf", n, True),
-          ("k=n+1 -> G", n + 1, True), ("k=1 -> G", 1, False),
-          ("k=n-1 -> -G", n - 1, False), ("k=2^bits-1", W, True),
-          ("k=2^(bits-1)", 1 << (8 * nb - 1), False),
-          ("k=all sub-scalars K_i=1 (idx 255 at col 0)",
-           sum(1 << (32 * i) for i in range(limbs)), True),
-          ("k=all sub-scalars top bit (idx 255 at col 31)",
-           sum(1 << (32 * i + 31) for i in range(limbs)), False),
-          ("k=2^32-1 (K0 all ones)", (1 << 32) - 1, False),
-          ("k=(2^32-1)<<(bits-32) (top limb all ones)",
-           ((1 << 32) - 1) << (8 * nb - 32), False),
-          ("k=2 -> 2G", 2, False), ("k=2^32 -> anchor 2", 1 << 32, False)]
-    for lab, k, fast in sm:
+    comb_section(S, D, curve, rng, full)
+
+
+def comb_section(S, D, curve, rng, full):
+    c = D.c
+    n, nb = c["n"], c["nb"]
+    G = c["G"]
+    sec = f"point-{curve}"
+    t = D.t
+    aff = to_aff(curve)
+    a = nb
+
+    def smul_row(section, label, k):
+        # C=1 is reserved for "no usable result": a non-zero multiple of n.
+        cexp = 1 if (k and k % n == 0) else 0
+        exp = kG(curve, k)
+        raw = S.timed(section, label, lambda: D.smul(k), (cexp, exp),
+                      transport=t, post=lambda r: (r[0], aff(r[1])),
+                      detail={"k": hex(k)})
+        if exp == INFINITY and raw is not None:
+            S.case(section, f"{label}: Z==0 encoding", 0, raw[1][2])
+        return raw
+
+    for lab, k, fast, cols in comb_edge_set(nb, n):
         if not (full or fast):
             continue
-        exp = kG(curve, k)
-        jac = S.timed(sec + "/13-comb", f"scalar_mul(comb) {lab}",
-                      lambda k=k: D.smul(k), exp, transport=t, post=aff,
-                      detail={"k": hex(k)})
-        if exp == INFINITY and jac is not None:
-            S.case(sec + "/13-comb", f"scalar_mul(comb) {lab}: Z==0 encoding",
-                   0, jac[2], verdict="PASS" if jac[2] == 0 else "INFO")
+        if cols is not None:
+            S.case(sec + "/13-comb-map", f"{lab}: column/slot map", cols,
+                   comb_columns(k, a))
+        smul_row(sec + "/13-comb", f"scalar_mul(comb) {lab}", k)
+    # A valid k whose final Jacobian Z has low byte $00: the issue #148 Z test
+    # must OR every byte of Z, not reject on the low one. The fixture row fails
+    # if a change of formulas moves Z, so the case cannot go quietly inert.
+    zk = {"p256": 133, "p384": 368}[curve]
+    label = f"scalar_mul(comb) k={zk} (final Z low byte is $00)"
+    raw = smul_row(sec + "/13-comb", label, zk)
+    if raw is not None:
+        S.case(sec + "/13-comb", f"{label}: fixture, Z & $FF", 0,
+               raw[1][2] & 0xFF)
     k = rng.randrange(1, n)
     exp = kG(curve, k)
-    S.timed(sec + "/13-comb", "comb(k) vs hazmat, random k",
-            lambda: D.smul(k), exp, transport=t, post=aff, detail={"k": hex(k)})
+    smul_row(sec + "/13-comb", "comb(k) vs hazmat, random k", k)
     S.timed(sec + "/13-comb", "var-base(G, same k) vs hazmat (comb agreement)",
             lambda: D.smulv(k, G[0], G[1]), exp, transport=t, post=aff,
             detail={"k": hex(k)})
+    comb_slot_section(S, D, curve)
+
+
+def comb_slot_section(S, D, curve):
+    """Issue #148: an unusable comb slot must give C=1 and a zeroed output."""
+    c = D.c
+    n, p, nb = c["n"], c["p"], c["nb"]
+    G = c["G"]
+    a = nb
+    sec = f"point-{curve}/13-comb-slot"
+    t = D.t
+    slot = CombSlot(t, D.L, curve)
+    anchor2 = scalar_mul_oracle(1 << a, curve)
+    minus2G = affine_neg(kG(curve, 2), curve)
+    failed = (1, (0, 0, 0))
+
+    D.modp()
+    S.case(sec, "control: T[1] read back from REU is G", G, slot.read(1))
+    S.case(sec, "control: T[2] read back from REU is 2^a*G", anchor2,
+           slot.read(2))
+    for lab, idx, xy, k in [
+            ("T[1].y = 0, k=2", 1, (G[0], 0), 2),
+            ("T[1].y = p, k=2", 1, (G[0], p), 2),
+            ("T[2] = -2G (all Y non-zero), k=2+2^a", 2, minus2G,
+             2 + (1 << a))]:
+        label = f"planted {lab}: C=1, output zeroed"
+        if not S.wanted(sec, label):
+            continue
+        with slot.planted(idx, *xy):
+            S.timed(sec, label, lambda: D.smul(k), failed, transport=t,
+                    detail={"k": hex(k)})
+    S.timed(sec, "after restore: comb(2+2^a) == oracle, C=0",
+            lambda: D.smul(2 + (1 << a)), (0, kG(curve, 2 + (1 << a))),
+            transport=t, post=lambda r: (r[0], to_aff(curve)(r[1])))
+
+
+def reu_residue_section(S, D, curve, rng):
+    """g8-1 / issue #33 class: the four field entry points that start REU DMA
+    must not depend on what the caller left in $DF04 / $DF0A."""
+    c = D.c
+    p, nb = c["p"], c["nb"]
+    sec = f"field-{curve}/15-reu-residue"
+    t = D.t
+    suffix = "" if curve == "p256" else "_384"
+    D.ptrs(src1=c["tmp1"], src2=c["tmp2"], dst=c["tmp3"])
+    for name in ("fp_mul", "fp_sqr"):
+        for lab, reg, val in [("$DF04=0 (control)", REU_REU_LO, 0),
+                              ("$DF04=1", REU_REU_LO, 1),
+                              ("$DF0A=$80", REU_ADDR_CTRL, 0x80),
+                              ("$DF0A=$40", REU_ADDR_CTRL, 0x40)]:
+            x = rng.randrange(1 << (8 * nb - 1), p)
+            y = rng.randrange(1 << (8 * nb - 1), p)
+            exp = x * y if name == "fp_mul" else x * x
+
+            def run(name=name, reg=reg, val=val, x=x, y=y):
+                D.wfe(c["tmp1"], x)
+                D.wfe(c["tmp2"], y)
+                D.ptrs(src1=c["tmp1"], src2=c["tmp2"], dst=c["tmp3"])
+                call(t, D.L[name + suffix], pokes=[(reg, val)],
+                     timeout=T_FIELD)
+                return D.rfe(c["wide"], 2 * nb)
+            S.timed(sec, f"{name}{suffix} entered with {lab}", run, exp,
+                    transport=t, detail={"a": hex(x), "b": hex(y)})
+            call(t, pokes=[(REU_REU_LO, 0), (REU_ADDR_CTRL, 0)])
 
 
 def sha_section(S, transport, labels, rng, full):
@@ -760,12 +899,15 @@ def main():
                 "sha384_init", "sha384_update", "sha384_final",
                 "sha384_digest", "sha384_msg_buf", "sha2_src", "sha2_len"]
     for cv in curves:
+        suffix = "" if cv == "p256" else "_384"
+        required += COMB_LABELS[cv] + ["fp_mul" + suffix, "fp_sqr" + suffix]
         required += [v for k, v in C[cv].items()
                      if isinstance(v, str) and k not in ("G",)]
     labels = load_labels(required)
 
-    suite = Suite("prims-adversarial", strict=opts["strict"],
-                  record=opts["record"], verbose=opts["verbose"])
+    suite = ReplaySuite("prims-adversarial", opts["seed"],
+                        only=only_from_args(extra), strict=opts["strict"],
+                        record=opts["record"], verbose=opts["verbose"])
     try:
         with Machine() as m:
             transport = m.transport
@@ -781,6 +923,9 @@ def main():
                 field_section(suite, D, cv, rng, opts["full"])
                 suite.note(f"\n--- points {cv} (11, 12, 13) ---")
                 point_section(suite, D, cv, rng, opts["full"])
+                suite.note(f"\n--- REU register residue {cv} (15) ---")
+                reu_residue_section(suite, D, cv,
+                                    random.Random(f"{opts['seed']}:reu:{cv}"))
             if "--no-hang" not in extra:
                 for cv in curves:
                     suite.note(f"\n--- hang probes {cv} (10, audit F-1; "

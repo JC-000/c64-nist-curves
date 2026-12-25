@@ -11,6 +11,9 @@ fixed anchors, and unseeded random scalars per run.
 
 Usage:
     python3 tools/test_points384.py [--seed S] [--verbose] [--full]
+
+    C64_PRG_NAME / C64_LABELS_NAME select another build under build/
+    (pair with C64_SKIP_BUILD=1; C64_INIT_TIMEOUT, C64_NO_REU as usual).
 """
 
 import os
@@ -27,8 +30,11 @@ from c64_test_harness import (
 )
 
 PROJECT_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-PRG_PATH = os.path.join(PROJECT_ROOT, "build", "nist-curves.prg")
-LABELS_PATH = os.path.join(PROJECT_ROOT, "build", "labels.txt")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from audit_common import (  # noqa: E402
+    LABELS_PATH, PRG_PATH, CANARY_ADDR, exit_status, init_timeout,
+    reject_unknown_args, vice_reu_args, warn_if_vice_running,
+)
 
 sys.path.insert(0, PROJECT_ROOT)
 
@@ -48,17 +54,6 @@ G_X = P384_GX
 G_Y = P384_GY
 P384 = P384_P
 N384 = P384_N
-
-
-def _warn_if_vice_running():
-    import subprocess, sys
-    try:
-        res = subprocess.run(["pgrep", "-c", "x64sc"], capture_output=True, text=True, timeout=2)
-        n = int(res.stdout.strip() or "0")
-        if n > 0:
-            print(f"WARNING: {n} other x64sc instance(s) already running - wall-clock timings may be unreliable.", file=sys.stderr)
-    except Exception:
-        pass  # preflight must never block test execution
 
 
 # ============================================================================
@@ -419,6 +414,60 @@ def test_jacobian_double_random_z_384(transport, labels, rng, n_random):
     return passed, failed
 
 
+def test_j2a_routine_384(transport, labels, rng, n_random):
+    """ec_jacobian_to_affine_384 on random full-width Z: C=0 and the affine
+    x/y it writes must be the point that was lifted."""
+    passed = failed = 0
+    for i in range(n_random):
+        x, y = random_affine_point(rng)
+        z = rng.randrange(1 << 376, P384 - 1)
+        write_jacobian_point(transport, labels["ec384_p3"], (x * z * z) % P384,
+                             (y * z * z * z) % P384, z)
+        write_field_elem(transport, labels["ec384_affine_x"], 0)
+        write_field_elem(transport, labels["ec384_affine_y"], 0)
+        regs = jsr(transport, labels["ec_jacobian_to_affine_384"], timeout=900.0)
+        carry = regs.get("FL", regs.get("FLAGS", regs.get("SR", 0))) & 1
+        ax = read_field_elem(transport, labels["ec384_affine_x"])
+        ay = read_field_elem(transport, labels["ec384_affine_y"])
+        if carry == 0 and (ax, ay) == (x, y):
+            passed += 1
+            print(f"  PASS: j2a random[{i}]")
+        else:
+            failed += 1
+            print(f"  FAIL: j2a random[{i}] C={carry} (want 0)")
+            print(f"    z={z:#x}")
+            print(f"    expected=({x:#x}, {y:#x})")
+            print(f"    got     =({ax:#x}, {ay:#x})")
+    return passed, failed
+
+
+def test_comb_table_readback_384(transport, labels):
+    """Every comb slot 1..255 must hold sum(2^(48*t) for set bits t of
+    j) * G. Deterministic cover of the whole table; scalar_mul rows only reach
+    the slots their scalars happen to select."""
+    passed = failed = 0
+    entry = labels["sm384w_fetch_to_p2"]
+    bad = []
+    for j in range(1, 256):
+        k = sum(1 << (48 * t) for t in range(8) if j >> t & 1)
+        x, y = scalar_mul_oracle(k, "p384")
+        write_bytes(transport, labels["ec384_p2"], b"\x5A" * 96)
+        # LDA #j / JSR fetch / RTS
+        write_bytes(transport, CANARY_ADDR,
+                    bytes([0xA9, j, 0x20, entry & 0xFF, entry >> 8, 0x60]))
+        jsr(transport, CANARY_ADDR, timeout=30.0)
+        got_x = read_field_elem(transport, labels["ec384_p2"])
+        got_y = read_field_elem(transport, labels["ec384_p2"] + 48)
+        if (got_x, got_y) == (x, y):
+            passed += 1
+        else:
+            failed += 1
+            bad.append(j)
+    if bad:
+        print(f"  FAIL: {len(bad)} wrong comb slot(s): {bad[:16]}")
+    return passed, failed
+
+
 def test_point_at_infinity_384(transport, labels):
     """Doubling infinity -> infinity, pre-filled non-zero buffer.
 
@@ -630,6 +679,10 @@ def run_tests(transport, labels, rng, run_full):
          lambda: test_point_add_jj_384(transport, labels, rng, n_add)),
         (f"Jacobian doubling with random Z ({n_j2a})",
          lambda: test_jacobian_double_random_z_384(transport, labels, rng, n_j2a)),
+        (f"ec_jacobian_to_affine_384 with random Z ({n_j2a})",
+         lambda: test_j2a_routine_384(transport, labels, rng, n_j2a)),
+        ("Comb table readback (255 slots)",
+         lambda: test_comb_table_readback_384(transport, labels)),
         ("Point at infinity (double)",
          lambda: test_point_at_infinity_384(transport, labels)),
         (f"Infinity + R = R ({n_inf} random)",
@@ -648,6 +701,10 @@ def run_tests(transport, labels, rng, run_full):
             continue
         try:
             p, f = test_fn()
+            if p + f == 0:
+                total_skipped += 1
+                print("  SKIP: group ran zero rows")
+                continue
             total_passed += p
             total_failed += f
             status = "OK" if f == 0 else "FAIL"
@@ -666,12 +723,13 @@ def run_tests(transport, labels, rng, run_full):
 
 def main():
     global VERBOSE
-    _warn_if_vice_running()
+    warn_if_vice_running()
     os.chdir(PROJECT_ROOT)
 
     seed = None
     run_full = False
     args = sys.argv[1:]
+    reject_unknown_args(args, __doc__, ("--verbose", "--full"), ("--seed",))
     i = 0
     while i < len(args):
         if args[i] == "--seed" and i + 1 < len(args):
@@ -715,7 +773,7 @@ def main():
     if not os.path.exists(PRG_PATH):
         print(f"FATAL: {PRG_PATH} not found after build")
         sys.exit(1)
-    print(f"Built: {PRG_PATH}")
+    print(f"PRG under test: {PRG_PATH}")
 
     labels = Labels.from_file(LABELS_PATH)
 
@@ -726,8 +784,9 @@ def main():
         "ec_scalar_mul_var_384", "ec_base384_x", "ec_base384_y",
         "ec_set_modp_384", "ec_mulp_384",
         "fp_copy_384", "fp_zero_384",
-        "sqtab_init", "reu_mul_init",
         "ec_scalar_ptr",
+        "ec_jacobian_to_affine_384", "ec384_affine_x", "ec384_affine_y",
+        "sm384w_fetch_to_p2",
         "fp_src1", "fp_src2", "fp_dst", "fp_misc",
         "fp384_tmp1", "fp384_tmp2", "fp384_tmp3",
     ]
@@ -738,7 +797,7 @@ def main():
     print(f"Labels loaded: {len(required)} required labels verified")
 
     config = ViceConfig(prg_path=PRG_PATH, warp=True, ntsc=True, sound=False,
-                        extra_args=["-reu", "-reusize", "512"])
+                        extra_args=vice_reu_args())
 
     with ViceInstanceManager(config=config,
                              port_range_start=6511,
@@ -751,7 +810,7 @@ def main():
         print("Waiting for init sentinel...")
         start = time.time()
         sentinel_ok = False
-        while time.time() - start < 600.0:
+        while time.time() - start < init_timeout(600):
             sentinel = read_bytes(transport, 0x02A7, 1)
             if sentinel[0] == 0x42:
                 sentinel_ok = True
@@ -781,8 +840,9 @@ def main():
     print(f"\n{'='*60}")
     print(f"Results: {passed}/{total} passed, {failed} failed, {skipped} skipped")
     print(f"Mode: {mode}  Seed: {seed}")
+    print(f"PRG under test: {PRG_PATH}")
     print(f"{'='*60}")
-    sys.exit(0 if failed == 0 else 1)
+    sys.exit(exit_status(passed, failed, skipped))
 
 
 if __name__ == "__main__":

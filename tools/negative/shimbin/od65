@@ -7,6 +7,7 @@ Env:
   OD65_MODE    "count"  -> delete one Name: line, leaving od65's Count intact
                "unread" -> exit 1 with no output
   OD65_ALLOW_BUILD  if set, also corrupt objects living under a build/ dir
+  OD65_LOG     if set, one line is appended per fault actually injected
 """
 import os
 import subprocess
@@ -24,7 +25,17 @@ hit = (target and os.path.basename(path) == target
        and (os.environ.get("OD65_ALLOW_BUILD") or "/build/" not in path)
        and "--dump-exports" in args)
 
+
+
+def injected():
+    log = os.environ.get("OD65_LOG")
+    if log:
+        with open(log, "a") as fh:
+            fh.write(f"{mode} {path}\n")
+
+
 if hit and mode == "unread":
+    injected()
     sys.stderr.write("od65 shim: simulated unreadable dump\n")
     sys.exit(1)
 if hit and mode == "count":
@@ -32,6 +43,7 @@ if hit and mode == "count":
     idx = [i for i, l in enumerate(lines) if "Name:" in l]
     if idx:
         del lines[idx[-1]]
+        injected()
     out = "".join(lines)
 
 sys.stdout.write(out)

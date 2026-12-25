@@ -30,18 +30,24 @@ Oracle model (same shape as tools/vectors/README.md):
      and `cryptography.verify` must agree with the column (a
      disagreement is a hard failure, not a warning -- the vectors are
      verbatim NIST; if the oracle and NIST differ something is broken).
-     The fast-mode subset is balanced (`select_cavp_subset`): one
-     vector of every Result class present comes first, so e.g. the
-     P-384 fast subset always carries an `F (1 - Message changed)`
-     vector; `--full` runs every vector in the file.
+     The fast-mode subset is balanced (`select_cavp_complement`, the
+     five vectors test_ecdsa_adversarial.py does not run): one vector of
+     every Result class present comes first, so e.g. the P-384 fast
+     subset always carries an `F (1 - Message changed)` vector; `--full`
+     runs every vector in the file.
 
 Usage:
     python3 tools/test_ecdsa_verify.py           # 5 CAVP vectors/curve
     python3 tools/test_ecdsa_verify.py --full    # all 15 CAVP vectors/curve
+    python3 tools/test_ecdsa_verify.py --seed N  # replay the randomised rows
+
+Every random value (Q-gate, u1 = 0 and wrapper keys, nonces, messages) comes
+from the printed seed, and every FAIL prints its inputs in full.
 """
 
 import hashlib
 import os
+import random
 import re
 import secrets
 import subprocess
@@ -57,7 +63,7 @@ from c64_test_harness import (
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric.utils import (
-    encode_dss_signature, decode_dss_signature, Prehashed,
+    encode_dss_signature, Prehashed,
 )
 from cryptography.exceptions import InvalidSignature
 
@@ -74,21 +80,14 @@ LABELS_PATH = os.path.join(PROJECT_ROOT, "build",
 
 sys.path.insert(0, PROJECT_ROOT)
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from audit_common import (  # noqa: E402
+    exit_status, reject_unknown_args, warn_if_vice_running,
+)
 from tools.vectors import (  # noqa: E402
     P256_N, P384_N,
     P256_P, P256_B, P384_P, P384_B,
 )
-
-
-def _warn_if_vice_running():
-    import subprocess, sys
-    try:
-        res = subprocess.run(["pgrep", "-c", "x64sc"], capture_output=True, text=True, timeout=2)
-        n = int(res.stdout.strip() or "0")
-        if n > 0:
-            print(f"WARNING: {n} other x64sc instance(s) already running - wall-clock timings may be unreliable.", file=sys.stderr)
-    except Exception:
-        pass  # preflight must never block test execution
 
 
 # ----------------------------------------------------------------------------
@@ -120,6 +119,46 @@ RFC6979_P384 = {
 # ----------------------------------------------------------------------------
 # Helpers
 # ----------------------------------------------------------------------------
+
+SEED = secrets.randbits(64)
+
+
+def set_seed(seed):
+    global SEED
+    SEED = seed
+
+
+def group_rng(group):
+    """One RNG per group, so each replays on its own from the seed."""
+    return random.Random(f"{SEED}:{group}")
+
+
+def dump_inputs(**values):
+    """Print a failing row's inputs untruncated, with the seed."""
+    print(f"      replay with --seed {SEED}")
+    for name, v in values.items():
+        text = v.hex() if isinstance(v, bytes) else f"{v:#x}"
+        print(f"      {name:<4}= {text}")
+
+
+def rng_keypair(curve_obj, n, rng):
+    d = rng.randrange(1, n)
+    q = ec.derive_private_key(d, curve_obj).public_key().public_numbers()
+    return d, q.x, q.y
+
+
+def rng_sign_384(d, message, rng):
+    """(r, s) over SHA-384(message) with a nonce from `rng`, so a failing row
+    replays from the seed. Every caller re-checks it against the oracle."""
+    h = int.from_bytes(hashlib.sha384(message).digest(), "big")
+    while True:
+        k = rng.randrange(1, P384_N)
+        r = ec.derive_private_key(
+            k, ec.SECP384R1()).public_key().public_numbers().x % P384_N
+        s = pow(k, -1, P384_N) * (h + r * d) % P384_N
+        if r and s:
+            return r, s
+
 
 def int_to_be_bytes(val, length):
     return val.to_bytes(length, "big")
@@ -249,6 +288,7 @@ def run_case(transport, labels, curve, r, s, h_bytes, qx, qy, label,
     if expected_c is not None and expected_c != (0 if oracle_valid else 1):
         print(f"  FAIL [{curve}] {label}: stated expectation C={expected_c} "
               f"disagrees with oracle ({'VALID' if oracle_valid else 'INVALID'})")
+        dump_inputs(r=r, s=s, h=h_bytes, qx=qx, qy=qy)
         return 0, 1
     expected_c = 0 if oracle_valid else 1
     t0 = time.time()
@@ -260,6 +300,7 @@ def run_case(transport, labels, curve, r, s, h_bytes, qx, qy, label,
     except Exception as e:
         dt = time.time() - t0
         print(f"  FAIL ({dt:.1f}s) [{curve}] {label}: exception {e!r}")
+        dump_inputs(r=r, s=s, h=h_bytes, qx=qx, qy=qy)
         return 0, 1
     dt = time.time() - t0
     tag = "VALID" if oracle_valid else "INVALID"
@@ -268,6 +309,7 @@ def run_case(transport, labels, curve, r, s, h_bytes, qx, qy, label,
         return 1, 0
     print(f"  FAIL ({dt:.1f}s) [{curve}] {label}: oracle={tag} (C={expected_c})"
           f", C64 returned C={got_c}")
+    dump_inputs(r=r, s=s, h=h_bytes, qx=qx, qy=qy)
     return 0, 1
 
 
@@ -414,8 +456,9 @@ def run_q_validation_tests(transport, labels, curve, vec, byte_len, hash_name):
         "corrupted Qy must be off-curve"
 
     # (c)/(d) Random out-of-range coordinates in [p, 2^bits).
-    qx_big = p + secrets.randbelow((1 << nbits) - p)
-    qy_big = p + secrets.randbelow((1 << nbits) - p)
+    rng = group_rng(f"q-gate:{curve}")
+    qx_big = p + rng.randrange((1 << nbits) - p)
+    qy_big = p + rng.randrange((1 << nbits) - p)
 
     cases = [
         (r, s, h, x_small + p, y_small, "non-canonical Qx (= x + p, on-curve x)"),
@@ -427,6 +470,39 @@ def run_q_validation_tests(transport, labels, curve, vec, byte_len, hash_name):
         pp, ff = run_case(transport, labels, curve, r2, s2, h2, qx2, qy2,
                           f"issue66 {curve} Q-gate: {tag}")
         passed += pp; failed += ff
+    return passed, failed
+
+
+def run_u1_zero_tests(transport, labels, curve, byte_len):
+    """h = 0 gives u1 = 0, so R = u2*Q alone: the only rows that reach the
+    u1*G = infinity join (and, on ECDSA_NO_COMB, a zero scalar through the
+    ladder)."""
+    passed = failed = 0
+    n = {"p256": P256_N, "p384": P384_N}[curve]
+    curve_obj = {"p256": ec.SECP256R1(), "p384": ec.SECP384R1()}[curve]
+    c64 = {"p256": c64_verify_256, "p384": c64_verify_384}[curve]
+    rng = group_rng(f"u1-zero:{curve}")
+    d = 2 + rng.randrange(n - 3)
+    k = 2 + rng.randrange(n - 3)
+    q = ec.derive_private_key(d, curve_obj).public_key().public_numbers()
+    r = ec.derive_private_key(k, curve_obj).public_key().public_numbers().x % n
+    s = pow(k, -1, n) * r * d % n
+    h = bytes(byte_len)
+    for rr, expected_c, tag in ((r, 0, "valid"), (r % (n - 1) + 1, 1, "r+1")):
+        if oracle_verify(curve, rr, s, h, q.x, q.y) != (expected_c == 0):
+            print(f"  FAIL [{curve}] u1=0 {tag}: oracle disagrees (test bug)")
+            dump_inputs(r=rr, s=s, h=h, qx=q.x, qy=q.y)
+            failed += 1
+            continue
+        got_c = c64(transport, labels, rr, s, h, q.x, q.y)
+        if got_c == expected_c:
+            print(f"  PASS [{curve}] u1=0 {tag}: C={got_c}")
+            passed += 1
+        else:
+            print(f"  FAIL [{curve}] u1=0 {tag}: want C={expected_c}, got "
+                  f"C={got_c}")
+            dump_inputs(r=rr, s=s, h=h, qx=q.x, qy=q.y, d=d, k=k)
+            failed += 1
     return passed, failed
 
 
@@ -472,13 +548,23 @@ def select_cavp_subset(vectors, n_max):
     return (head + tail)[:n_max]
 
 
+def select_cavp_complement(vectors, n_max):
+    """Balanced subset disjoint from select_cavp_subset(vectors, n_max), which
+    is what test_ecdsa_adversarial.py runs in fast mode, so the two suites
+    together cover twice as many CAVP vectors in the same time."""
+    if n_max is None or n_max >= len(vectors):
+        return list(vectors)
+    other = select_cavp_subset(vectors, n_max)
+    return select_cavp_subset([v for v in vectors if v not in other], n_max)
+
+
 def run_cavp_tests(transport, labels, curve, hash_alg, path, section, n_max):
     """NIST CAVP SigVer vectors for one curve/hash pair.
 
     Each vector's Result column is parsed (`parse_cavp_result`) and the
     parsed verdict is what the C64 is held to; the `cryptography` oracle
     must agree with the column for every vector in the file (hard fail
-    otherwise). Fast mode runs `select_cavp_subset(vectors, n_max)`."""
+    otherwise). Fast mode runs `select_cavp_complement(vectors, n_max)`."""
     passed = failed = 0
     vectors = load_sigver_vectors(path, section)
     if not vectors:
@@ -497,7 +583,7 @@ def run_cavp_tests(transport, labels, curve, hash_alg, path, section, n_max):
     if failed:
         return passed, failed
 
-    subset = select_cavp_subset(vectors, n_max)
+    subset = select_cavp_complement(vectors, n_max)
     classes = sorted({parse_cavp_result(v["raw_result"])[0] for v in vectors})
     covered = sorted({parse_cavp_result(v["raw_result"])[0] for v in subset})
     if covered != classes:
@@ -535,9 +621,8 @@ def run_p384_msg_wrapper_tests(transport, labels):
 
     # Use a single P-384 keypair for all positive cases. Bind it via the raw
     # public-key numbers so we have qx/qy as ints in our LE/BE-agnostic form.
-    sk = ec.generate_private_key(ec.SECP384R1())
-    pub_nums = sk.public_key().public_numbers()
-    qx, qy = pub_nums.x, pub_nums.y
+    rng = group_rng("wrapper")
+    d, qx, qy = rng_keypair(ec.SECP384R1(), P384_N, rng)
 
     # Positive cases at boundary message lengths (under 1024 to keep the
     # wrapper's single-update path; multi-update is the streaming variant
@@ -545,10 +630,8 @@ def run_p384_msg_wrapper_tests(transport, labels):
     msg_lens = [0, 1, 17, 100, 500, 1023]
 
     for n in msg_lens:
-        msg = secrets.token_bytes(n)
-        # cryptography signs with SHA-384; result is DER, decode -> (r, s).
-        sig_der = sk.sign(msg, ec.ECDSA(hashes.SHA384()))
-        r, s = decode_dss_signature(sig_der)
+        msg = rng.randbytes(n)
+        r, s = rng_sign_384(d, msg, rng)
 
         # Compute expected outcome via the same external oracle used by every
         # other test in this file -- this validates the message-form wrapper
@@ -559,6 +642,7 @@ def run_p384_msg_wrapper_tests(transport, labels):
         if not oracle_valid:
             print(f"  FAIL [p384 wrapper] len={n}: oracle rejects fresh "
                   f"keypair signature (test bug, not a C64 issue)")
+            dump_inputs(r=r, s=s, msg=msg, qx=qx, qy=qy)
             failed += 1
             continue
         expected_c = 0
@@ -570,6 +654,7 @@ def run_p384_msg_wrapper_tests(transport, labels):
             dt = time.time() - t0
             print(f"  FAIL ({dt:.1f}s) [p384 wrapper] len={n} positive: "
                   f"exception {e!r}")
+            dump_inputs(r=r, s=s, msg=msg, qx=qx, qy=qy)
             failed += 1
             continue
         dt = time.time() - t0
@@ -580,14 +665,14 @@ def run_p384_msg_wrapper_tests(transport, labels):
         else:
             print(f"  FAIL ({dt:.1f}s) [p384 wrapper] len={n} positive: "
                   f"oracle=VALID (C=0), C64 returned C={got_c}")
+            dump_inputs(r=r, s=s, msg=msg, qx=qx, qy=qy)
             failed += 1
 
     # Two negatives: tamper with the message after signing (digest changes,
     # signature should no longer verify), and use a wrong public key on a
     # fresh sign. Both must produce INVALID.
-    msg = secrets.token_bytes(64)
-    sig_der = sk.sign(msg, ec.ECDSA(hashes.SHA384()))
-    r, s = decode_dss_signature(sig_der)
+    msg = rng.randbytes(64)
+    r, s = rng_sign_384(d, msg, rng)
     tampered = bytes([msg[0] ^ 1]) + msg[1:]
     h_tampered = hashlib.sha384(tampered).digest()
     oracle_valid = oracle_verify("p384", r, s, h_tampered, qx, qy)
@@ -600,6 +685,7 @@ def run_p384_msg_wrapper_tests(transport, labels):
     except Exception as e:
         dt = time.time() - t0
         print(f"  FAIL ({dt:.1f}s) [p384 wrapper] tampered msg: exception {e!r}")
+        dump_inputs(r=r, s=s, msg=tampered, qx=qx, qy=qy)
         failed += 1
     else:
         dt = time.time() - t0
@@ -610,15 +696,13 @@ def run_p384_msg_wrapper_tests(transport, labels):
         else:
             print(f"  FAIL ({dt:.1f}s) [p384 wrapper] tampered msg: "
                   f"oracle=INVALID (C=1), C64 returned C={got_c}")
+            dump_inputs(r=r, s=s, msg=tampered, qx=qx, qy=qy)
             failed += 1
 
     # Wrong public key (keep r/s/msg, swap pub).
-    sk2 = ec.generate_private_key(ec.SECP384R1())
-    other_nums = sk2.public_key().public_numbers()
-    qx2, qy2 = other_nums.x, other_nums.y
-    msg = secrets.token_bytes(50)
-    sig_der = sk.sign(msg, ec.ECDSA(hashes.SHA384()))
-    r, s = decode_dss_signature(sig_der)
+    _, qx2, qy2 = rng_keypair(ec.SECP384R1(), P384_N, rng)
+    msg = rng.randbytes(50)
+    r, s = rng_sign_384(d, msg, rng)
     h = hashlib.sha384(msg).digest()
     oracle_valid = oracle_verify("p384", r, s, h, qx2, qy2)
     assert not oracle_valid, "sig under wrong pub should not verify"
@@ -630,6 +714,7 @@ def run_p384_msg_wrapper_tests(transport, labels):
     except Exception as e:
         dt = time.time() - t0
         print(f"  FAIL ({dt:.1f}s) [p384 wrapper] wrong pub: exception {e!r}")
+        dump_inputs(r=r, s=s, msg=msg, qx=qx2, qy=qy2)
         failed += 1
     else:
         dt = time.time() - t0
@@ -640,6 +725,7 @@ def run_p384_msg_wrapper_tests(transport, labels):
         else:
             print(f"  FAIL ({dt:.1f}s) [p384 wrapper] wrong pub: "
                   f"oracle=INVALID (C=1), C64 returned C={got_c}")
+            dump_inputs(r=r, s=s, msg=msg, qx=qx2, qy=qy2)
             failed += 1
 
     return passed, failed
@@ -668,12 +754,16 @@ def run_tests(transport, labels, run_full):
         ("P-384 issue #66 Q validation (4 negatives)",
          lambda: run_q_validation_tests(transport, labels, "p384",
                                         RFC6979_P384, 48, "sha384")),
-        (f"P-256 NIST CAVP SigVer ({n_cavp or "all"} vectors, Result asserted)",
+        ("P-256 u1 = 0 (h = 0: 1 positive + 1 negative)",
+         lambda: run_u1_zero_tests(transport, labels, "p256", 32)),
+        ("P-384 u1 = 0 (h = 0: 1 positive + 1 negative)",
+         lambda: run_u1_zero_tests(transport, labels, "p384", 48)),
+        (f"P-256 NIST CAVP SigVer ({n_cavp or 'all'} vectors, Result asserted)",
          lambda: run_cavp_tests(
              transport, labels, "p256", hashlib.sha256,
              os.path.join(PROJECT_ROOT, "tools/vectors/nist_p256_sigver.rsp"),
              "P-256,SHA-256", n_cavp)),
-        (f"P-384 NIST CAVP SigVer ({n_cavp or "all"} vectors, Result asserted)",
+        (f"P-384 NIST CAVP SigVer ({n_cavp or 'all'} vectors, Result asserted)",
          lambda: run_cavp_tests(
              transport, labels, "p384", hashlib.sha384,
              os.path.join(PROJECT_ROOT, "tools/vectors/nist_p384_sigver.rsp"),
@@ -686,6 +776,9 @@ def run_tests(transport, labels, run_full):
         print(f"\n--- {name} ---")
         try:
             p, f = fn()
+            if p + f == 0:
+                print("  ERROR: group ran zero rows")
+                f = 1
             total_p += p; total_f += f
             status = "OK" if f == 0 else "FAIL"
             print(f"  {status}: {p}/{p+f} passed")
@@ -697,8 +790,13 @@ def run_tests(transport, labels, run_full):
 
 
 def main():
-    _warn_if_vice_running()
-    run_full = "--full" in sys.argv[1:]
+    warn_if_vice_running()
+    argv = sys.argv[1:]
+    reject_unknown_args(argv, __doc__, ("--full",), ("--seed",))
+    run_full = "--full" in argv
+    if "--seed" in argv:
+        set_seed(int(argv[argv.index("--seed") + 1], 0))
+    print(f"Random seed: {SEED} (replay with --seed {SEED})")
 
     os.chdir(PROJECT_ROOT)
 
@@ -714,7 +812,7 @@ def main():
     if not os.path.exists(PRG_PATH):
         print(f"FATAL: {PRG_PATH} not found after build")
         sys.exit(1)
-    print(f"Built: {PRG_PATH}")
+    print(f"PRG under test: {PRG_PATH}")
 
     labels = Labels.from_file(LABELS_PATH)
     required = [
@@ -795,8 +893,10 @@ def main():
     print(f"\n{'='*60}")
     print(f"Results: {passed}/{total} passed, {failed} failed")
     print(f"Mode: {'full' if run_full else 'fast'}")
+    print(f"Seed: {SEED}")
+    print(f"PRG under test: {PRG_PATH}")
     print(f"{'='*60}")
-    sys.exit(0 if failed == 0 else 1)
+    sys.exit(exit_status(passed, failed))
 
 
 if __name__ == "__main__":
