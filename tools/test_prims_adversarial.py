@@ -34,6 +34,9 @@ Groups, both curves unless noted:
       T[2] = -2G): C=1 and a zeroed output, table restored afterwards.
   15. REU register residue (issue #33-class): fp_mul / fp_sqr entered with
       $DF04 or $DF0A non-zero must still give the product.
+  16. fp_sqr / fp_mod_sqr edge operands (0, 1, p-1, all-FF, a_0 odd and
+      even, one non-zero byte in every position, sparse operands), with the
+      multiply landing pages poisoned first.
   14. SHA-384: chained updates split at 0/1/64/100/111/112/127/128/255
       (+ repeated zero-length updates), update(len=0) alone, 1024+1,
       lengths 65/119/120/191/192/239/240/241/2047/2048 and the FIPS
@@ -518,6 +521,53 @@ def field_section(S, D, curve, rng, full):
     D.modp()
 
 
+def sqr_edge_operands(nb, p, rng):
+    """Operands that exercise a squaring which folds floor(a_i^2/2) into the
+    cross accumulator: the carry-in is a_0 & 1, every odd a_i (i >= 1) owes
+    a bit at byte 2i-1, and the top row has no cross terms."""
+    W = (1 << (8 * nb)) - 1
+    sparse = sum(rng.randrange(1, 256) << (8 * i)
+                 for i in range(0, nb, 3))
+    alt = sum(0xFF << (8 * i) for i in range(1, nb, 2))
+    out = [("0", 0), ("1", 1), ("2", 2), ("3", 3), ("p-1", p - 1),
+           ("all-FF", W), ("all-FF even a_0", W - 1),
+           ("sparse every 3rd byte", sparse), ("sparse | 1", sparse | 1),
+           ("sparse & ~1", sparse & ~1), ("odd bytes only", alt),
+           ("odd bytes | a_0=1", alt | 1),
+           ("all 01", int.from_bytes(b"\x01" * nb, "little"))]
+    for i in range(nb):
+        out.append((f"single byte[{i}]=FF", 0xFF << (8 * i)))
+        out.append((f"byte[{i}]=B5 + a_0=1", (0xB5 << (8 * i)) | 1))
+    return out
+
+
+def sqr_edge_section(S, D, curve, rng):
+    """fp_sqr (raw product in fp_wide) and fp_mod_sqr on the operands above.
+    The multiply landing pages are poisoned first, so a row entry the
+    squaring reads but did not fetch/generate shows up."""
+    c = D.c
+    p, nb = c["p"], c["nb"]
+    sec = f"field-{curve}/16-sqr-edges"
+    t = D.t
+    suffix = "" if curve == "p256" else "_384"
+    D.modp()
+    for lab, a in sqr_edge_operands(nb, p, rng):
+
+        def raw(a=a):
+            write_bytes(t, D.L["nistcurves_mul_dma_lo"], b"\xA5" * 256)
+            write_bytes(t, D.L["nistcurves_mul_dma_hi"], b"\xA5" * 256)
+            D.wfe(c["tmp1"], a)
+            D.ptrs(src1=c["tmp1"], dst=c["tmp3"])
+            jsr(t, D.L["fp_sqr" + suffix], timeout=T_FIELD)
+            return D.rfe(c["wide"], 2 * nb)
+
+        S.timed(sec, f"fp_sqr{suffix} {lab}", raw, a * a, transport=t,
+                detail={"a": hex(a)})
+        S.timed(sec, f"mod_sqr{suffix} {lab}",
+                lambda a=a: D.unop_r0("mod_sqr", a, timeout=T_FIELD),
+                (a * a) % p, transport=t, detail={"a": hex(a)})
+
+
 def point_section(S, D, curve, rng, full):
     c = D.c
     p, n, nb = c["p"], c["n"], c["nb"]
@@ -901,6 +951,7 @@ def main():
     for cv in curves:
         suffix = "" if cv == "p256" else "_384"
         required += COMB_LABELS[cv] + ["fp_mul" + suffix, "fp_sqr" + suffix]
+        required += ["nistcurves_mul_dma_lo", "nistcurves_mul_dma_hi"]
         required += [v for k, v in C[cv].items()
                      if isinstance(v, str) and k not in ("G",)]
     labels = load_labels(required)
@@ -921,6 +972,8 @@ def main():
                 D = Drv(transport, labels, cv)
                 suite.note(f"\n--- field {cv} (9 + reduce/mul/mul_n/inv) ---")
                 field_section(suite, D, cv, rng, opts["full"])
+                sqr_edge_section(suite, D, cv,
+                                 random.Random(f"{opts['seed']}:sqr:{cv}"))
                 suite.note(f"\n--- points {cv} (11, 12, 13) ---")
                 point_section(suite, D, cv, rng, opts["full"])
                 suite.note(f"\n--- REU register residue {cv} (15) ---")

@@ -124,7 +124,7 @@ fp_rev_buf:     .res 32, 0
 
 
 ; --- fp_sqr diagonal scratch (issue #155). Two bytes holding one a[i]^2
-;     product across the accumulate chain in the fp_sqr diagonal pass.
+;     product (halved) across fp_sqr's fold into the accumulator.
 ;     These used to be `poly_prod_lo` / `poly_prod_hi`, the SPEC §8.3 product
 ;     cells that travel with the ct_mul_8x8 body in mul_8x8.s -- borrowed as
 ;     local scratch, write-then-read within three instructions, never as the
