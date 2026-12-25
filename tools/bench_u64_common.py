@@ -211,10 +211,16 @@ def build_sweep_trampoline(
 
 def poll_done_sentinel(transport, timeout, poll_interval=0.2):
     deadline = time.monotonic() + timeout
+    prev = time.monotonic()
     while time.monotonic() < deadline:
+        started = time.monotonic()
         data = transport.read_memory(DONE_SENTINEL_ADDR, 1)
         if data and data[0] == DONE_SENTINEL_VAL:
+            # The routine finished after the previous look was issued and
+            # before this one returned: that span bounds the wall error.
+            transport.last_poll_gap = time.monotonic() - prev
             return True
+        prev = started
         try:
             transport.resume()
         except Exception:
@@ -371,7 +377,7 @@ def hijack_main_loop(transport, main_loop_addr, target):
 
 def _run_one_routine_once(transport, labels, main_loop_addr,
                           routine_name, loops, setup_fn, verify_fn, timeout,
-                          restage=False):
+                          restage=False, poll_interval=None):
     if getattr(transport, "routine_in_flight", False):
         # An earlier call never signalled done.  Installing a new trampoline
         # at $C000 under it would let the old call return into the new code
@@ -426,7 +432,7 @@ def _run_one_routine_once(transport, labels, main_loop_addr,
         pass
 
     wall_start = time.monotonic()
-    poll_iv = 0.2 if timeout < 30 else 0.5
+    poll_iv = poll_interval or (0.2 if timeout < 30 else 0.5)
     ok = poll_done_sentinel(transport, timeout, poll_interval=poll_iv)
     wall = time.monotonic() - wall_start
     if ok:
@@ -459,7 +465,8 @@ def _run_one_routine_once(transport, labels, main_loop_addr,
     ms_per_call = (cycles_per_call / (cpj * 60)) * 1000.0
     return {"ok": True, "jiffies": jiffies, "cycles": cycles_per_call,
             "ms": ms_per_call, "wall": wall, "reason": "OK",
-            "cycles_per_jiffy": cpj}
+            "cycles_per_jiffy": cpj,
+            "wall_resolution": getattr(transport, "last_poll_gap", None)}
 
 
 def _failed(reason, wall=0.0):
@@ -729,7 +736,8 @@ def acquire_device_lock_or_exit(host, *,
 
 def run_one_routine(transport, labels, main_loop_addr,
                     routine_name, loops, setup_fn, verify_fn, timeout,
-                    retries: int = 2, rescale: bool = False):
+                    retries: int = 2, rescale: bool = False,
+                    poll_interval: float | None = None):
     """Run a routine with up to `retries` retries on UNVERIFIED / EXC.
 
     Every failed attempt is printed and kept in res["failed_attempts"]: an
@@ -749,7 +757,8 @@ def run_one_routine(transport, labels, main_loop_addr,
             return _run_one_routine_once(
                 transport, labels, main_loop_addr,
                 routine_name, loops, setup_fn, verify_fn, timeout,
-                restage=rescaled_from is not None)
+                restage=rescaled_from is not None,
+                poll_interval=poll_interval)
         except Exception as e:
             return _failed(f"EXC:{type(e).__name__}")
 
@@ -1163,6 +1172,10 @@ def self_test() -> int:
             fakes.arm_legs(check, client, prg_path)
             fakes.vice_gate_legs(check)
             fakes.debug_stream_legs(check, client, prg_path)
+            fakes.compare_legs(check, {
+                "C64U": client,
+                "U64E": lambda: _FakeClient(_FAKE_U64E_PRESETS),
+            })
             fakes.reu_mult_legs(check, prg_path)
             fakes.diag_legs(check, client, prg_path)
             fakes.other_self_tests(check)
