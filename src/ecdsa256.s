@@ -51,27 +51,36 @@
 .import ec_mulp, ec_sqrp
 .import ec_n256, ec_p256
 ; Issue #61: when assembled with -D ECDSA_NO_COMB (the lib-p256-verify
-; archive variant), u1*G routes through the variable-base ladder seeded
-; at G instead of the Lim-Lee comb, so the object has no link dependency
-; on points256_comb.o. The default (comb) build is byte-identical to the
-; pre-#61 object.
+; archive variant), there is no link dependency on points256_comb.o.
+; u1*G + u2*Q is computed by one joint (Shamir / Straus) double-and-add
+; ladder over the table {G, Q, G+Q}.
 .ifndef ECDSA_NO_COMB
 .import ec_scalar_mul
+.import ec_scalar_mul_var, ec_point_add_jj
+.import ec_base_x, ec_base_y
+.import ecdsa_u1_be, ecdsa_u2_be
 .else
 .import ec_gx256, ec_gy256
+.import ec_point_double, ec_point_add, ec_jacobian_to_affine
+.import ec_affine_x, ec_affine_y
 .endif
-.import ec_scalar_mul_var, ec_point_add_jj
 .import reu_reu_lo, reu_addr_ctrl     ; issue #33-class defence
 
 .import fp_r0
 .import ec_p1, ec_p2, ec_p3
 .import ec_t1, ec_t2, ec_t3
-.import ec_base_x, ec_base_y
 .import ecdsa_r, ecdsa_s, ecdsa_h, ecdsa_qx, ecdsa_qy
 .import ecdsa_w, ecdsa_u1, ecdsa_u2
-.import ecdsa_u1_be, ecdsa_u2_be
 .import ecdsa_u1g_jac
 .import fp_rev_buf
+
+.ifdef ECDSA_NO_COMB
+; Joint-ladder state. ecdsa_u1g_jac holds u1*G in the comb arm only, so
+; this arm uses three of its bytes; no point or field routine touches it.
+jt_gq_inf = ecdsa_u1g_jac+0     ; 1 = G+Q is infinity (Q = -G)
+jt_byte   = ecdsa_u1g_jac+1     ; scalar byte index, 31 down to 0
+jt_mask   = ecdsa_u1g_jac+2     ; scalar bit mask, $80 down to $01
+.endif
 
 ; Use nistcurves_zp_ptr2 ($fd-$fe by default) as the struct base pointer.
 ecdsa_in_ptr = nistcurves_zp_ptr2
@@ -389,6 +398,7 @@ ecdsa_verify_256:
         sta fp_dst+1
         jsr fp_mod_mul_n
 
+.ifndef ECDSA_NO_COMB
         ; --- Step 7: u1 * G (fixed-base comb). Needs BE scalar. ---
         ; Reverse u1 (LE) -> ecdsa_u1_be (BE) and point ec_scalar_ptr at it.
         lda #<ecdsa_u1
@@ -405,7 +415,6 @@ ecdsa_verify_256:
         sta ec_scalar_ptr
         lda #>ecdsa_u1_be
         sta ec_scalar_ptr+1
-.ifndef ECDSA_NO_COMB
         jsr ec_scalar_mul       ; ec_p3 = u1 * G (Jacobian, fixed-base comb)
         ; Issue #148: the comb reports an unusable anchor-table slot with C=1.
         ; Reject rather than proceed -- a collapsed u1*G makes this verify
@@ -413,25 +422,6 @@ ecdsa_verify_256:
         bcc @ev_u1g_ok
         jmp @ev_fail
 @ev_u1g_ok:
-.else
-        ; Issue #61 fallback: no comb linked. Seed the variable-base ladder
-        ; at G (LE affine constants from curve256.o, already in the verify
-        ; archive) and reuse ec_scalar_mul_var. Step 8 overwrites
-        ; ec_base_x/y with Q afterwards, so the seed is not clobbering
-        ; anything live. Slower than the comb (no precomputed anchors) but
-        ; needs no comb objects, no ec_precompute_256 boot pass, and no REU
-        ; bank-2 anchor residency. Zero scalar (h ≡ 0 mod n) yields the
-        ; same all-zero-Jacobian infinity encoding as the comb path.
-        ldy #31
-@u1g_seed_g:
-        lda ec_gx256,y
-        sta ec_base_x,y
-        lda ec_gy256,y
-        sta ec_base_y,y
-        dey
-        bpl @u1g_seed_g
-        jsr ec_scalar_mul_var   ; ec_p3 = u1 * G (Jacobian)
-.endif
 
         ; Stash full 96 B Jacobian u1*G into ecdsa_u1g_jac so it survives
         ; the u2*Q scalar_mul that overwrites ec_p3 below. The Jacobian
@@ -515,6 +505,69 @@ ecdsa_verify_256:
         ; the Z=1 and Z!=1 cases uniformly.
         jsr ec_set_modp         ; J+J body uses mod p
         jsr ec_point_add_jj     ; ec_p3 = ec_p1 + ec_p2
+.else
+        ; --- Steps 7-9, joint ladder: R = u1*G + u2*Q in one chain of 256
+        ; doubles, adding G, Q or G+Q per bit pair. Not constant-time (public
+        ; inputs only). The accumulator is ec_p1 (Jacobian) and every step
+        ; leaves ec_p3 == ec_p1, so ec_p3 is R when the loop ends.
+        ;
+        ; All adds are the mixed ec_point_add (P2 affine, Z2 = 1). It covers:
+        ;   accumulator infinite       -> result is the table entry
+        ;   accumulator == entry       -> ec_point_double
+        ;   accumulator == -entry      -> infinity
+        ; G and Q are never infinity (Q passed the on-curve gate). G+Q is
+        ; infinity when Q = -G, and is then skipped: it has no affine form.
+        ;
+        ; G+Q is built once, as (infinity + G) + Q, which is a doubling for
+        ; Q = G, and converted to affine (one inversion) into
+        ; ec_affine_x/y, which the ladder's point routines do not touch.
+        jsr jt_clear_p1
+        ldx #0
+        jsr jt_add              ; ec_p1 = G
+        ldx #1
+        jsr jt_add              ; ec_p1 = G + Q
+        jsr ec_jacobian_to_affine       ; C=1 iff G+Q is infinity
+        lda #0
+        rol a
+        sta jt_gq_inf
+
+        jsr jt_clear_p1         ; R = infinity
+        lda #31
+        sta jt_byte
+        lda #$80
+        sta jt_mask
+@jt_loop:
+        jsr ec_point_double     ; ec_p3 = 2R (infinity stays infinity)
+        jsr jt_keep
+        ldy jt_byte
+        ldx #0                  ; X = u1 bit + 2 * u2 bit
+        lda ecdsa_u1,y
+        and jt_mask
+        beq @jt_no_g
+        inx
+@jt_no_g:
+        lda ecdsa_u2,y
+        and jt_mask
+        beq @jt_no_q
+        inx
+        inx
+@jt_no_q:
+        dex                     ; table index: 0 = G, 1 = Q, 2 = G+Q
+        bmi @jt_next
+        cpx #2
+        bne @jt_do_add
+        lda jt_gq_inf
+        bne @jt_next            ; adding infinity: nothing to do
+@jt_do_add:
+        jsr jt_add
+@jt_next:
+        lsr jt_mask
+        bne @jt_loop
+        lda #$80
+        sta jt_mask
+        dec jt_byte
+        bpl @jt_loop
+.endif
 
         ; --- Step 10: if R == infinity (ec_p3+64..95 all zero) fail. ---
         lda #<(ec_p3+64)
@@ -638,3 +691,48 @@ ecdsa_verify_256:
 @ev_fail:
         sec
         rts
+
+.ifdef ECDSA_NO_COMB
+; jt_add: ec_p1 = ec_p3 = ec_p1 + T[X], T = { G, Q, G+Q } (affine).
+; jt_keep: ec_p1 = ec_p3.
+jt_add:
+        lda jt_x_lo,x
+        sta fp_src1
+        lda jt_x_hi,x
+        sta fp_src1+1
+        lda jt_y_lo,x
+        sta fp_src2
+        lda jt_y_hi,x
+        sta fp_src2+1
+        ldy #31
+@load:
+        lda (fp_src1),y
+        sta ec_p2,y
+        lda (fp_src2),y
+        sta ec_p2+32,y
+        dey
+        bpl @load
+        jsr ec_point_add
+jt_keep:
+        ldy #95
+@copy:
+        lda ec_p3,y
+        sta ec_p1,y
+        dey
+        bpl @copy
+        rts
+
+jt_clear_p1:
+        ldy #95
+        lda #0
+@zero:
+        sta ec_p1,y
+        dey
+        bpl @zero
+        rts
+
+jt_x_lo:        .byte <ec_gx256, <ecdsa_qx, <ec_affine_x
+jt_x_hi:        .byte >ec_gx256, >ecdsa_qx, >ec_affine_x
+jt_y_lo:        .byte <ec_gy256, <ecdsa_qy, <ec_affine_y
+jt_y_hi:        .byte >ec_gy256, >ecdsa_qy, >ec_affine_y
+.endif
