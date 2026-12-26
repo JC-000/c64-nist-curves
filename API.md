@@ -236,8 +236,9 @@ stage operands, and ZP inputs:
 - `ec_scalar_mul[_384]` and `ec_scalar_mul_var[_384]` overwrite `ec_p1` and
   `ec_p2` (`ec384_p1` / `_p2`) as well as `ec_p3`;
 - `ecdsa_verify_256/384` additionally overwrite `ec_base_x` / `_y`
-  (`ec_base384_x` / `_y`), leave `ec_scalar_ptr` pointing at internal
-  scratch, and use `nistcurves_zp_ptr2`.
+  (`ec_base384_x` / `_y`) and use `nistcurves_zp_ptr2`. The comb variants
+  also leave `ec_scalar_ptr` pointing at internal scratch; the
+  `ECDSA_NO_COMB` variants (§8.4.1) do not write it.
 
 ### Re-entrancy: **NOT re-entrant**
 
@@ -293,7 +294,7 @@ at 48 MHz the REU's post-transfer restore outlasts a turbo CPU, and a
 register write that follows the execute immediately is lost or
 misapplied — wrong row, wrong products, silent wrong crypto
 ([c64-lib-contract#144](https://github.com/JC-000/c64-lib-contract/issues/144)).
-The five `fp_mul` / `fp_sqr` row fetches use an inline 7-cycle confirm
+The four `fp_mul` / `fp_sqr` row fetches use an inline 7-cycle confirm
 (the settle is structural there — the next REU write is a full
 accumulate body away); the table build, the comb DMA routines and
 `reu_fetch_mul_row` call `nistcurves_reu_dma_wait`, whose settle length
@@ -388,7 +389,7 @@ in RAM (`cm_k` / `cm_k_384` for the comb, internal scratch for the ladder).
 |---|---|---|---|---|
 | `ec_point_double` / `ec_point_double_384` | points256_core/points384_core | `ec_p1` / `ec384_p1` (Jacobian) | `ec_p3` / `ec384_p3` (Jacobian) | Handles Z=0 (infinity) input. Uses curve-specific `a = -3` formula. |
 | `ec_point_add` / `ec_point_add_384` | points256_core/points384_core | `ec_p1` / `ec384_p1` (Jacobian), `ec_p2` / `ec384_p2` (affine X in first half, Y in second half; Z ignored) | `ec_p3` / `ec384_p3` (Jacobian) | Mixed Jacobian+affine addition (7M + 4S). **P2 must be a finite affine point**: it has no infinity encoding and is not tested (P1 and P2 both all-zero gives `(0, 0, 1)`, not infinity). Handles P1 = infinity, same-point and P1 = -P2. The Lim-Lee comb evaluate loop uses this primitive. |
-| `ec_point_add_jj` / `ec_point_add_jj_384` | points256_core/points384_core | `ec_p1` / `ec384_p1` (full Jacobian), `ec_p2` / `ec384_p2` (full Jacobian) | `ec_p3` / `ec384_p3` (Jacobian) | Full Jacobian+Jacobian addition (Bernstein-Lange add-2007-bl, 11M + 5S). Reads Z2 from `ec_p2+64` (or `ec384_p2+96`) — caller must populate it. Handles P1∞, P2∞, both∞, same projective point (tail-calls `ec_point_double`), and P1=-P2 natively. Used at the `u1*G + u2*Q` join by the comb `ecdsa_verify_256/384` and the no-comb `ecdsa_verify_384` (the no-comb P-256 joint ladder has no join). |
+| `ec_point_add_jj` / `ec_point_add_jj_384` | points256_core/points384_core | `ec_p1` / `ec384_p1` (full Jacobian), `ec_p2` / `ec384_p2` (full Jacobian) | `ec_p3` / `ec384_p3` (Jacobian) | Full Jacobian+Jacobian addition (Bernstein-Lange add-2007-bl, 11M + 5S). Reads Z2 from `ec_p2+64` (or `ec384_p2+96`) — caller must populate it. Handles P1∞, P2∞, both∞, same projective point (tail-calls `ec_point_double`), and P1=-P2 natively. Used at the `u1*G + u2*Q` join by the comb `ecdsa_verify_256/384` (the no-comb joint ladder has no join). |
 | `ec_scalar_mul` | points256_comb | `ec_scalar_ptr` (ZP pointer to 32-byte BE scalar) | `ec_p3` (Jacobian); **C=0** (note: C=0 does *not* imply an affine-convertible point — k = 0 returns C=0 with the infinity encoding) | Computes `k * G` for fixed generator G using an 8-way Lim-Lee comb over the 256-entry P-256 precompute table (Wave 7a h=8). **Requires `ec_precompute_256`.** Base-point only. **C=1 with `ec_p3` := 0 when the evaluation ends at the point at infinity having seeded from a table slot** — the anchor table is unusable, or the scalar is a non-zero multiple of `n`; either way there is no result. See the note below. Issue #148. |
 | `ec_scalar_mul_384` | points384_comb | `ec_scalar_ptr` (ZP pointer to 48-byte BE scalar) | `ec384_p3` (Jacobian); **C=0** | P-384 analogue (Wave 7a h=8). **Requires `ec_precompute_384`.** Same **C=1 / zeroed-output** unusable-slot reject. |
 | `ec_scalar_mul_var` / `ec_scalar_mul_var_384` | points256_core/points384_core | `ec_scalar_ptr` (ZP pointer to 32 / 48-byte BE scalar); `ec_base_x` / `_y` (`ec_base384_x` / `_y`): finite affine base point, LE | `ec_p3` / `ec384_p3` (Jacobian); **C undefined** | Variable-base `k * P` (double-and-add). No precompute needed. k ≡ 0 (mod n) returns the infinity encoding (`Z = 0`); unlike the comb there is no carry to branch on. |
@@ -449,8 +450,8 @@ scalar that is a non-zero multiple of `n`, which has no usable result either
 for issue #132); the verifiers cannot reach even that, since they pass
 `u1 = h·w mod n < n`, and `u1 = 0` returns the infinity encoding with **C=0**
 as before, which is correct. The `ECDSA_NO_COMB` archive variants never reach
-this path: P-384 runs `u1·G` on the variable-base ladder, and P-256 computes
-`u1·G + u2·Q` in one joint ladder (§8.4.1).
+this path: for both curves they compute `u1·G + u2·Q` in one joint ladder
+(§8.4.1).
 
 ### 5.4 Hash functions: c64-sha2
 
@@ -478,7 +479,7 @@ library's `API.md` §3.
 | Name | Source | Inputs | Output | Notes |
 |---|---|---|---|---|
 | `ecdsa_verify_256` | ecdsa256 | A (lo) / X (hi) = pointer to 160 B BE struct `r(32) | s(32) | h(32) | Qx(32) | Qy(32)` | C=0 valid, C=1 invalid/malformed | Non-constant-time (public inputs). Validates r, s ∈ [1, n-1] AND the public key Q (issue #66): range check Qx, Qy ∈ [0, p-1] plus on-curve check Qy² ≡ Qx³ − 3·Qx + b (mod p); non-canonical (Qx or Qy ≥ p) or off-curve Q returns C=1 before any scalar mul. Internally byte-reverses to LE via `fp_reverse32`, then composes `ec_scalar_mul`, `ec_scalar_mul_var`, `ec_point_add_jj`, `fp_mod_inv`, `fp_mod_mul_n` (the no-comb variant replaces the first three with a joint ladder, §8.4.1). |
-| `ecdsa_verify_384` | ecdsa384 | A (lo) / X (hi) = pointer to 240 B BE struct `r(48) | s(48) | h(48) | Qx(48) | Qy(48)` | C=0 valid, C=1 invalid/malformed | P-384 analogue using `fp_reverse48`. Same non-constant-time caveat; same full input validation incl. the Q range + on-curve gate (issue #66). |
+| `ecdsa_verify_384` | ecdsa384 | A (lo) / X (hi) = pointer to 240 B BE struct `r(48) | s(48) | h(48) | Qx(48) | Qy(48)` | C=0 valid, C=1 invalid/malformed | P-384 analogue using `fp_reverse48` (the no-comb variant uses the same joint ladder, §8.4.1). Same non-constant-time caveat; same full input validation incl. the Q range + on-curve gate (issue #66). |
 | `ecdsa_verify_with_message_384` | ecdsa384_msg | A (lo) / X (hi) = pointer to same 240 B BE struct (h slot is overwritten); c64-sha2's `sha2_src` / `sha2_len` (ZP) hold the message address and its length, 0-65535 | C=0 valid, C=1 invalid/malformed | Needs a c64-sha2 archive in the link (§8.4.1). One-shot wrapper: runs `sha384_init / sha384_update / sha384_final`, splices `sha384_digest` into struct[96..143], then tail-calls `ecdsa_verify_384`. |
 
 The verify ABI is big-endian throughout because that is the wire
@@ -994,8 +995,8 @@ switch:
 and their `*-onchip` counterparts — ship the `-D ECDSA_NO_COMB`
 variants of the packaged verifiers (issue #61), so `ecdsa_verify_256` and
 `ecdsa_verify_384` link standalone, and `ecdsa_verify_with_message_384`
-needs only c64-sha2. Without the comb, P-384 runs `u1·G` on the variable-base ladder and
-P-256 computes `u1·G + u2·Q` in one joint ladder.
+needs only c64-sha2. Without the comb, both curves compute `u1·G + u2·Q` in one
+joint ladder.
 See §8.4.1 for the contract and the performance trade-off.
 
 **Note (issue #81):** every default-profile REU-consuming archive
@@ -1062,19 +1063,20 @@ sources (`src/ecdsa256.s` / `src/ecdsa384.s`), differing in how
 | Variant | `u1·G + u2·Q` path | Shipped in |
 |---|---|---|
 | comb (default) | `u1·G` on the h=8 Lim-Lee fixed-base comb (`ec_scalar_mul[_384]`), `u2·Q` on the variable-base ladder, then a J+J add | `nistcurves.a` (full), `nistcurves-onchip.a`, `nistcurves-p256-comb.a`, `nistcurves-p256-comb-onchip.a` (issue #117), standalone PRG |
-| `-D ECDSA_NO_COMB` | P-256: one joint double-and-add over {G, Q, G+Q}. P-384: two variable-base ladders (`ec_scalar_mul_var_384`, `u1·G` seeded at `G`), then a J+J add | `nistcurves-p256-verify.a`, `nistcurves-p384-verify.a`, `nistcurves-p384-curve.a`, and their `*-onchip` counterparts (`nistcurves-p256-verify-onchip.a`, `nistcurves-p384-verify-onchip.a`, `nistcurves-p384-curve-onchip.a`) |
+| `-D ECDSA_NO_COMB` | one joint double-and-add over {G, Q, G+Q} (both curves) | `nistcurves-p256-verify.a`, `nistcurves-p384-verify.a`, `nistcurves-p384-curve.a`, and their `*-onchip` counterparts (`nistcurves-p256-verify-onchip.a`, `nistcurves-p384-verify-onchip.a`, `nistcurves-p384-curve-onchip.a`) |
 
 The no-comb variant exists so the trimmed verify archives need no
 `points256_comb.o` / `points384_comb.o` (issue #60's gap, closed by
 issue #61). Functional behaviour is identical — the full oracle ECDSA
 suite passes against a no-comb build, including the `u1 ≡ 0 (mod n)`
-edge (for P-384 both variants return the all-zero Jacobian encoding for
-`u1·G`; the P-256 joint ladder computes no separate `u1·G`).
+edge (there the comb path gets the all-zero Jacobian encoding for `u1·G`;
+the joint ladder computes no separate `u1·G`).
 
-The P-256 joint ladder converts `G+Q` to affine once (one extra field
+The joint ladder (both curves) converts `G+Q` to affine once (one extra field
 inversion), then does one doubling per scalar bit and a mixed addition
 wherever either scalar has that bit set. It preserves the caller's
-`ec_affine_x` / `ec_affine_y`, parking them in `ec_base_x` / `ec_base_y`.
+`ec_affine_x` / `ec_affine_y` (`ec384_affine_x` / `_y`), parking them in
+`ec_base_x` / `ec_base_y` (`ec_base384_x` / `_y`).
 
 **Choosing a variant:**
 
@@ -1083,10 +1085,10 @@ wherever either scalar has that bit set. It preserves the caller's
   default profile — §8.5, issue #121), no
   REU bank-2 anchor residency (P-256 16 KB at `$0000..$3FFF`; P-384
   24 KB at `$4000..$9F9F`). **Trade-off:** without the comb a verify is
-  slower per call. P-384 costs two variable-base scalar multiplies instead
-  of one-plus-comb; P-256 costs one joint ladder plus the `G+Q`
-  setup. See the measured tables in README.md / CHANGELOG.md. Right choice
-  for RAM/boot-constrained or occasional-verify consumers.
+  slower per call: each curve costs one joint ladder plus the `G+Q`
+  setup, instead of one variable-base ladder plus the comb. See the measured
+  tables in README.md / CHANGELOG.md. Right choice for RAM/boot-constrained
+  or occasional-verify consumers.
 - **Comb archives.** Comb-accelerated `u1·G`; pay the boot pass
   + REU residency. Right choice for verify-throughput consumers.
   Note: adding the comb objects to a verify archive's link line does
@@ -1664,8 +1666,8 @@ provider — it calls the deferred body for real.
 `poly_prod_lo`/`poly_prod_hi` as unresolved externals, so an APP_OWNED
 consumer owes two fewer definitions in the default profile. They were
 unresolved only because `fp_sqr` / `fp_sqr_384` borrowed the two cells
-as local scratch for the diagonal pass — write-then-read within three
-instructions, never as the §8.3 product channel. The borrow was safe
+as local scratch while adding the `a_i²` terms — write-then-read within
+three instructions, never as the §8.3 product channel. The borrow was safe
 but it made `fp256.o` / `fp384.o` import a `mul_8x8.o` symbol, so every
 link that called any field operation pulled that member in and with it
 the displaceable bare `sqtab_lo` / `sqtab_hi`. The curves now use their

@@ -74,7 +74,7 @@ WHAT THIS RUN IS NOT ENTITLED TO CLAIM
   * that the defect is fixed or gone in the firmware under test — a
     non-reproduction is an upper bound on a rate at a stated N, nothing more;
   * a stash floor and a fetch floor as one number;
-  * anything about a clock the device was not measured at, or about the five
+  * anything about a clock the device was not measured at, or about the four
     structural hot fp_mul/fp_sqr sites (no poke reaches them);
   * a bounded-spin / poll-iteration statistic — the settle loop reuses
     `nistcurves_reu_wait_cnt`, so it is destroyed on every call;

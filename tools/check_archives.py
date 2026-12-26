@@ -137,8 +137,8 @@ KNOWN_EXTERNAL = {
     # the message wrapper. Every other historical gap is closed: issue #63 fixed the
     # test-trampoline leak (trampoline moved to the never-archived main.s);
     # issue #61 closed the comb gaps: the verify archives ship the
-    # -D ECDSA_NO_COMB ecdsa*_nocomb.o variants whose u1*G routes through
-    # the variable-base ladder seeded at G, so the packaged verifiers link
+    # -D ECDSA_NO_COMB ecdsa*_nocomb.o variants, which compute u1*G + u2*Q in
+    # one joint ladder, so the packaged verifiers link
     # standalone without points256_comb.o / points384_comb.o.
     "nistcurves.a": set(SHA2_EXTERNALS),
     "nistcurves-p256-verify.a": set(),

@@ -82,8 +82,7 @@
   .if .defined(LIB_P256_VERIFY_ONLY) .or .defined(LIB_P384_VERIFY_ONLY) .or .defined(LIB_P384_CURVE_ONLY)
     ; None of the three minimal variants ship points256_comb.o /
     ; points384_comb.o (issue #90) -- they take the ECDSA_NO_COMB
-    ; verifiers (P-256: one joint u1*G + u2*Q ladder; P-384: u1*G through
-    ; the variable-base ladder), so
+    ; verifiers (both curves: one joint u1*G + u2*Q ladder), so
     ; REU bank $02 (LIB_NISTCURVES_REU_BANK_COMB) is never referenced by
     ; any of them. Only the mul-table banks $00/$01 remain, and only in
     ; the DMA profile: all three share this logic, hence one combined arm
@@ -245,7 +244,7 @@
 ; -----------------------------------------------------------------------------
 ; FP_ONCHIP_MUL: the og_common row generator + gen_mul_row[_384] entry
 ; stubs (~250 B code) become verify-hot (the generator runs inside every
-; fp_mul/fp_sqr) while the five REU row-fetch sites drop out. Both
+; fp_mul/fp_sqr) while the four REU row-fetch sites drop out. Both
 ; profiles share one figure, taken from the larger of the pair. NOTE:
 ; the generated 1 KB sqtab RAM table is verify-hot under
 ; this profile (the inline quarter-square reads it per product); it is

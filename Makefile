@@ -261,10 +261,10 @@ $(BUILD_DIR)/%.o: $(SRC_DIR)/%.s | $(BUILD_DIR)
 	$(END_OUT)
 
 # No-comb ECDSA verify variants (issue #61): same sources, -D ECDSA_NO_COMB.
-# P-256 computes u1*G + u2*Q in one joint ladder over {G, Q, G+Q}; P-384
-# routes u1*G through ec_scalar_mul_var_384 seeded at G. Both drop the link
-# dependency on points256_comb.o / points384_comb.o. Consumed by the verify
-# archives and the nocomb test PRG below; the default build never uses them.
+# Both curves compute u1*G + u2*Q in one joint ladder over {G, Q, G+Q}, which
+# drops the link dependency on points256_comb.o / points384_comb.o. Consumed
+# by the verify archives and the nocomb test PRG below; the default build
+# never uses them.
 $(BUILD_DIR)/ecdsa256_nocomb.o: $(SRC_DIR)/ecdsa256.s | $(BUILD_DIR)
 	$(BEGIN_OUT)
 	$(ASSEMBLE) -D ECDSA_NO_COMB -I $(SRC_DIR) $(CONTRACT_DEFINES) -o $@ $<
@@ -387,16 +387,16 @@ bench-u64: $(PRG)
 #                                 hash-then-verify wrapper ecdsa384_msg.o
 #                                 (consumers drive streaming SHA themselves).
 #                                 Ships ecdsa384_nocomb.o (issue #61):
-#                                 ecdsa_verify_384 links standalone; u1*G via
-#                                 variable-base ladder. See API.md §8.4.1.
+#                                 ecdsa_verify_384 links standalone; one
+#                                 joint u1*G + u2*Q ladder. See API.md §8.4.1.
 #   nistcurves-p384-curve.a    -- p384-verify plus the one-shot
 #                                 ecdsa_verify_with_message_384 wrapper, for
 #                                 the TLS 1.3 secp384r1+SHA-384 path. A
 #                                 consumer of the wrapper also links a
 #                                 c64-sha2 archive with SHA-384 (API.md
 #                                 §8.4.1); ecdsa_verify_384 alone needs none.
-#                                 Ships ecdsa384_nocomb.o (issue #61): u1*G
-#                                 via variable-base ladder.
+#                                 Ships ecdsa384_nocomb.o (issue #61): one
+#                                 joint u1*G + u2*Q ladder.
 #
 # No archive contains a hash. SHA-384 comes from the sibling library c64-sha2,
 # and the wrapper's references to it are the one documented gap.
@@ -621,9 +621,8 @@ LIB_MUL_OBJS  = $(BUILD_DIR)/constants.o $(BUILD_DIR)/reu_config.o \
 
 # Per-curve verify object sets (core point ops only -- no comb).
 # The verify ARCHIVES take the ecdsa*_nocomb.o variants (-D ECDSA_NO_COMB,
-# issue #61): P-256 runs one joint u1*G + u2*Q ladder, P-384 routes u1*G
-# through the variable-base ladder seeded at G, so the packaged verifiers
-# link standalone without the comb objects. The full
+# issue #61): both curves run one joint u1*G + u2*Q ladder, so the packaged
+# verifiers link standalone without the comb objects. The full
 # archive and the standalone PRG keep the comb-calling ecdsa*.o variants.
 LIB_P256_VERIFY_BASE_OBJS = $(BUILD_DIR)/fp256.o $(BUILD_DIR)/mod256.o \
                       $(BUILD_DIR)/curve256.o $(BUILD_DIR)/points256_core.o \
