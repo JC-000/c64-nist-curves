@@ -26,7 +26,8 @@ archmut -- planted defects fed to the check_archives.py leg that owns each:
 coldreach -- transfers planted into copies of the nistcurves.a objects, fed
           to check_archives.py measured_cold: each way resident code can reach
           the cold set is reported with its exact message, and data bytes that
-          spell a call to another member's cheap local are not.
+          spell a call to another member's cheap local are not, unless a non-@
+          label shares the address.
 """
 import contextlib
 import io
@@ -549,12 +550,24 @@ def coldreach_leg():
                  data(placed[entry]), [jsr_entry])
             case("data bytes aimed at another member's cheap local", core,
                  data(placed[local]), [])
+
+            # The same bytes once a non-@ label names that address too: the
+            # hit is kept. The alias adds no bytes, so the address holds.
+            alias = "coldreach_alias"
+            plant(comb, f"{alias} := {entry}+{off}\n")
+            try:
+                case("data bytes aimed at a cheap local with a second name",
+                     core, data(placed[local]),
+                     [f"{core}.o $---- jsr {alias} {cold}"])
+            finally:
+                shutil.copy(real_build / (comb + ".o"), td / (comb + ".o"))
     finally:
         ca.BUILD = real_build
     if len(failures) == n0:
         print("[coldreach] PASS: a call to a cold entry, a jump onto a cold "
               "cheap local and a call to entry+N are reported; data bytes "
-              "aimed at another member's cheap local are not")
+              "aimed at another member's cheap local are not, unless a non-@ "
+              "label names that address too")
 
 
 def main():
