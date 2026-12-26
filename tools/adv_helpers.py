@@ -44,9 +44,16 @@ class ReplaySuite(Suite):
         self.seed = seed
         self.only = list(only)
         self.matched = 0
+        self.required = set()
+
+    def require(self, section, label):
+        """Run and record this row whatever --only says: a selected row
+        depends on it."""
+        self.required.add((section, label))
 
     def wanted(self, section, label):
-        if not self.only or section == "harness":
+        if (not self.only or section == "harness"
+                or (section, label) in self.required):
             return True
         return any(s in f"{section} :: {label}" for s in self.only)
 

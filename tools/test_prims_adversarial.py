@@ -738,7 +738,10 @@ def sqr_edge_section(S, D, curve, rng):
              if D.L[lab] + i != wide + off]
     if D.L[above_lab] != wide + 2 * nb:
         moved.append(f"{above_lab} is not wide+{2 * nb}")
-    S.case(sec, "guard layout: neighbours of the wide product", [], moved)
+    layout = "guard layout: neighbours of the wide product"
+    if moved:
+        S.require(sec, layout)      # it stops every row below
+    S.case(sec, layout, [], moved)
     if moved:
         return
 
@@ -749,6 +752,9 @@ def sqr_edge_section(S, D, curve, rng):
                 (f"mod_sqr{suffix}", c["mod_sqr"],
                  (c["r0"], nb), (a * a) % p, curve == "p384")):
             seen = []
+            # The guard row is made from the value row's call.
+            if S.wanted(sec, f"guard {name} {lab}"):
+                S.require(sec, f"{name} {lab}")
 
             def run(carry=0xFF, routine=routine, result=result, a=a,
                     check_above=check_above):
