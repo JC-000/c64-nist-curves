@@ -255,7 +255,7 @@ leg that does not).
 - **Negative tests are destructive.** Copy the file aside before mutating and
   restore from the copy — `git checkout <file>` has destroyed uncommitted
   work here twice. Any test that perturbs image size trips the
-  `__MAIN_LAST__ <= LIB_SHARED_SQTAB_BASE` link guard first (385 bytes of slack); pass
+  `__MAIN_LAST__ <= LIB_SHARED_SQTAB_BASE` link guard first (1409 bytes of slack); pass
   `-D LIB_SHARED_SQTAB_BASE=0xA000` for headroom or you are re-testing that
   guard. After a `git stash` round-trip, always `make clean` — same-second
   mtimes leave stale objects and produce misleading "unresolved" lists.
@@ -343,7 +343,7 @@ the variant PRGs, labels and `.d` files but keeps the knob stamp on purpose.
 hash of an archive cannot see a code-byte change; compare raw member bytes
 with the Options/Files sections zeroed (they hold the assembly datetime).
 
-Current PRG size: ~36.6 KB (37504 bytes as of v0.17.0, measured, since SHA-384 moved to c64-sha2; 37743 at v0.15.0 and v0.16.0; 37739 at issue #148's comb post-condition guard; 37483 through v0.12.0 — the guard adds ~64 B of code but the page-aligned LIB_NISTCURVES_TABLES segment rounds that up to +256 B of image. Earlier: 37480 at v0.10.0's issue #98 P384_BSS fix, 37683 through v0.9.1, then −384 B RFC-vector deletion (#91) and +53 B image-shortfall restoration (#102)), loaded at $0801. **Any negative test that perturbs image size trips this guard first** — it has intercepted three such tests aimed at other asserts. Pass `-D LIB_SHARED_SQTAB_BASE=0xA000` for headroom, or you are re-testing the guard you already have. **Slack under the §4 `__MAIN_LAST__ <= LIB_SHARED_SQTAB_BASE` link guard is now 385 bytes** (`$9A7F` vs `$9C00`), up from 146; anything that grows MAIN much further needs the buffers moved first, not a bigger guard.
+Current PRG size: ~35.6 KB (36480 bytes, measured, with the smaller P-256 reduction; 37504 at v0.17.0, since SHA-384 moved to c64-sha2; 37743 at v0.15.0 and v0.16.0; 37739 at issue #148's comb post-condition guard; 37483 through v0.12.0 — the guard adds ~64 B of code but the page-aligned LIB_NISTCURVES_TABLES segment rounds that up to +256 B of image. Earlier: 37480 at v0.10.0's issue #98 P384_BSS fix, 37683 through v0.9.1, then −384 B RFC-vector deletion (#91) and +53 B image-shortfall restoration (#102)), loaded at $0801. **Any negative test that perturbs image size trips this guard first** — it has intercepted three such tests aimed at other asserts. Pass `-D LIB_SHARED_SQTAB_BASE=0xA000` for headroom, or you are re-testing the guard you already have. **Slack under the §4 `__MAIN_LAST__ <= LIB_SHARED_SQTAB_BASE` link guard is now 1409 bytes** (`$967F` vs `$9C00`), up from 385 at v0.17.0 and 146 before; anything that grows MAIN much further needs the buffers moved first, not a bigger guard.
 
 **c64-sha2 (`libs/sha2`, pinned to v0.1.1) is linked into the four test PRGs
 and nothing else.** The `$(SHA2_LIB)` rule builds its fast SHA-512 archive
