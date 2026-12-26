@@ -574,6 +574,20 @@ def joint_trace(curve, u1, u2, d):
     return seen
 
 
+P384_JOINT_FAST = frozenset((
+    "Q = G, random u1/u2: VALID",
+    "Q = -G, random u1/u2: VALID",
+    "Q = -G, u1 = u2: R = infinity INVALID",
+    "u1 = u2 = 1 (one add, at the last bit): VALID",
+    "u1 = 0, u2 = 1: VALID",
+    "u1 = 1, u2 = 2 (short scalars): VALID",
+    "u1 = 2^(bits-2), u2 = 3: VALID",
+    "u1 = 2^(bits-1), u2 = 3: VALID",
+    "u1 = 3, u2 = 2^(bits-1): VALID",
+    "last add is acc + -(G+Q): R = infinity INVALID",
+))
+
+
 def joint_cases(curve, rng):
     """(u1, u2, d) chosen freely: R = (u1 + u2*d)G, r = x(R) mod n,
     s = r/u2, h = u1*s makes a valid signature whose verify has exactly
@@ -581,8 +595,12 @@ def joint_cases(curve, rng):
     c = CURVE[curve]
     n, nb = c["n"], c["nbytes"]
     nbits = nb * 8
-    fast = curve == "p256"       # the joint ladder is P-256 only today
     out = []
+
+    def fast(label):
+        # P-384 verifies are slow in VICE: fast mode runs one row per
+        # degeneracy; --full runs them all.
+        return curve == "p256" or label in P384_JOINT_FAST
 
     def add(label, u1, u2, d, want=(), invalid=False):
         assert 0 <= u1 < n and 1 <= u2 < n and 1 <= d < n
@@ -597,7 +615,8 @@ def joint_cases(curve, rng):
             s = rr * pow(u2, -1, n) % n
             e = u1 * s % n
             out.append(Case("12-joint", f"{label}: {name}", rr, s,
-                            be(e, nb), Q[0], Q[1], e, fast=fast))
+                            be(e, nb), Q[0], Q[1], e,
+                            fast=fast(f"{label}: {name}")))
 
     def top(bits):                # random `bits`-bit prefix, top bit set
         return (1 << (bits - 1)) | rng.getrandbits(bits - 1)
@@ -611,9 +630,9 @@ def joint_cases(curve, rng):
         (1 << 100) | 1, n - 1, ("skip-inf-entry",))
     u = rng.randrange(1, n)
     d = n - 1
-    out.append(Case("12-joint", "Q = -G, u1 = u2: R = infinity INVALID", 1,
-                    pow(u, -1, n), be(1, nb), *scalar_mul_oracle(d, curve),
-                    1, fast=fast))
+    label = "Q = -G, u1 = u2: R = infinity INVALID"
+    out.append(Case("12-joint", label, 1, pow(u, -1, n), be(1, nb),
+                    *scalar_mul_oracle(d, curve), 1, fast=fast(label)))
 
     # Leading zero pairs, single-bit scalars, u1 = 0.
     d = rng.randrange(2, n - 1)
@@ -622,6 +641,10 @@ def joint_cases(curve, rng):
     add("u1 = 0, u2 random", 0, rng.randrange(1, n), d, invalid=True)
     add("u1 = 1, u2 = 2 (short scalars)", 1, 2, d)
     add("u1 = 2^(bits-2), u2 = 3", 1 << (nbits - 2), 3, d)
+    # The first ladder bit set for certain: a random scalar has it only half
+    # the time.
+    add("u1 = 2^(bits-1), u2 = 3", 1 << (nbits - 1), 3, d)
+    add("u1 = 3, u2 = 2^(bits-1)", 3, 1 << (nbits - 1), d)
 
     # A proper prefix (a, b) of (u1, u2) with a + d*b = 0 (mod n).
     for plen, tlen in [(128, nbits - 128), (2, nbits - 2), (nbits - 9, 8)]:
@@ -650,10 +673,10 @@ def joint_cases(curve, rng):
                     s = r * pow(u2, -1, n) % n
                     e = u1 * s % n
                     assert f"{kind}-{who}" in joint_trace(curve, u1, u2, d)
+                    label = f"last add is acc + -({who}): R = infinity INVALID"
                     out.append(Case(
-                        "12-joint", f"last add is acc + -({who}): R = "
-                        "infinity INVALID", r, s, be(e, nb),
-                        *scalar_mul_oracle(d, curve), e, fast=fast))
+                        "12-joint", label, r, s, be(e, nb),
+                        *scalar_mul_oracle(d, curve), e, fast=fast(label)))
                     continue
                 where = "last bit" if tlen == 0 else "mid-ladder"
                 add(f"accumulator {kind} {who}, {where}", u1, u2, d,
@@ -807,16 +830,25 @@ def run_state_cases(suite, transport, labels, curve, rng):
 
 
 # ---------------------------------------------------------------------------
-# 13. ecdsa_verify_256 leaves the caller's ec_affine_x/y alone
+# 13. ecdsa_verify_256/384 leave the caller's affine result buffers alone
 # ---------------------------------------------------------------------------
 
-def run_affine_cases(suite, transport, labels, rng):
-    """ec_affine_x/y are the public result of ec_jacobian_to_affine and are
-    not in the documented clobber set of ecdsa_verify_256: a result held
-    there survives a verify, on every exit path."""
-    c = CURVE["p256"]
+AFFINE_LABELS = {
+    "p256": ("ec_affine_x", "ec_affine_y", "ec_base_x", "ec_base_y"),
+    "p384": ("ec384_affine_x", "ec384_affine_y",
+             "ec_base384_x", "ec_base384_y"),
+}
+
+
+def run_affine_cases(suite, transport, labels, curve, rng):
+    """ec[384]_affine_x/y are the public result of ec_jacobian_to_affine[_384]
+    and are not in the documented clobber set of ecdsa_verify_256/384: a
+    result held there survives a verify, on every exit path."""
+    c = CURVE[curve]
     n, nb = c["n"], c["nbytes"]
-    sec = "ecdsa-p256/13-affine"
+    sec = f"ecdsa-{curve}/13-affine"
+    ax, ay, bx, by = AFFINE_LABELS[curve]
+    name = f"{ax[:-2]}_x/y"
     pat_x = bytes((0x11 + 7 * i) & 0xFF for i in range(nb))
     pat_y = bytes((0xE3 - 5 * i) & 0xFF for i in range(nb))
     # Stale content for ec_base_x/y: a restore on a path that never saved
@@ -824,14 +856,14 @@ def run_affine_cases(suite, transport, labels, rng):
     stale = bytes([0x5A]) * nb
 
     def sig(d, u1, u2):
-        r = scalar_mul_oracle((u1 + u2 * d) % n, "p256")[0] % n
+        r = scalar_mul_oracle((u1 + u2 * d) % n, curve)[0] % n
         s = r * pow(u2, -1, n) % n
         return r, s, u1 * s % n
 
-    d, qx, qy = keygen("p256", rng)
-    e = int.from_bytes(hashlib.sha256(rng.randbytes(40)).digest(), "big")
-    r, s = sign_with_k("p256", d, e, rng.randrange(1, n))
-    gx, gy = scalar_mul_oracle(n - 1, "p256")          # Q = -G
+    d, qx, qy = keygen(curve, rng)
+    e = int.from_bytes(c["hfn"](rng.randbytes(40)).digest(), "big")
+    r, s = sign_with_k(curve, d, e, rng.randrange(1, n))
+    gx, gy = scalar_mul_oracle(n - 1, curve)           # Q = -G
     nr, ns, ne = sig(n - 1, rng.randrange(1, n), rng.randrange(1, n))
     u = rng.randrange(1, n)
     rows = [
@@ -844,13 +876,13 @@ def run_affine_cases(suite, transport, labels, rng):
     ]
     # The cofactor exits, with the inputs of group 7.
     p = c["p"]
-    xr, yr = find_point_with_x_in("p256", rng, n, p)
+    xr, yr = find_point_with_x_in(curve, rng, n, p)
     xs = 0
-    while sqrt_point("p256", xs) is None:
+    while sqrt_point(curve, xs) is None:
         xs += 1
     rb = xs + p - n
     rows += [
-        ("r + n >= p (C=1)", rb, rb, 0, xs, sqrt_point("p256", xs), 1),
+        ("r + n >= p (C=1)", rb, rb, 0, xs, sqrt_point(curve, xs), 1),
         ("second cofactor compare valid (C=0)", xr - n, xr - n, 0, xr, yr, 0),
         ("second cofactor compare failed (C=1)", xr - n + 1, xr - n, 0, xr, yr,
          1),
@@ -860,20 +892,20 @@ def run_affine_cases(suite, transport, labels, rng):
         if not suite.wanted(sec, label):
             continue
         h = be(e_, nb)
-        exp = 0 if hazmat_verify("p256", r_, s_, h, qx_, qy_) is True else 1
+        exp = 0 if hazmat_verify(curve, r_, s_, h, qx_, qy_) is True else 1
         assert exp == want, (label, exp)
 
         def fn(r_=r_, s_=s_, h=h, qx_=qx_, qy_=qy_):
-            write_bytes(transport, labels["ec_affine_x"], pat_x)
-            write_bytes(transport, labels["ec_affine_y"], pat_y)
-            write_bytes(transport, labels["ec_base_x"], stale)
-            write_bytes(transport, labels["ec_base_y"], stale)
-            res = c64_verify(transport, labels, "p256", r_, s_, h, qx_, qy_)
+            write_bytes(transport, labels[ax], pat_x)
+            write_bytes(transport, labels[ay], pat_y)
+            write_bytes(transport, labels[bx], stale)
+            write_bytes(transport, labels[by], stale)
+            res = c64_verify(transport, labels, curve, r_, s_, h, qx_, qy_)
             return (res,
-                    read_bytes(transport, labels["ec_affine_x"], nb).hex(),
-                    read_bytes(transport, labels["ec_affine_y"], nb).hex())
+                    read_bytes(transport, labels[ax], nb).hex(),
+                    read_bytes(transport, labels[ay], nb).hex())
 
-        suite.timed(sec, f"{label}: ec_affine_x/y unchanged", fn,
+        suite.timed(sec, f"{label}: {name} unchanged", fn,
                     (exp, pat_x.hex(), pat_y.hex()), transport=transport)
 
 
@@ -906,7 +938,8 @@ def main():
         "ecdsa_result_256", "ecdsa_result_384",
         "ecdsa_verify_256", "ecdsa_verify_384",
         "ecdsa_verify_with_message_384", "sha384_msg_buf", "sha2_src",
-        "sha2_len", "ec_affine_x", "ec_affine_y", "ec_base_x", "ec_base_y"]
+        "sha2_len"]
+        + [x for cv in curves for x in AFFINE_LABELS[cv]]
         + [x for cv in curves for x in COMB_LABELS[cv]])
 
     plan = {cv: [k for k in cases_for(cv, rng, opts["full"])
@@ -929,11 +962,11 @@ def main():
                            f"placement ---")
                 run_state_cases(suite, transport, labels, cv,
                                 random.Random(f"{opts['seed']}:{cv}"))
-                if cv == "p256":
-                    suite.note(f"\n--- {cv}: caller's affine result survives "
-                               "verify ---")
-                    run_affine_cases(suite, transport, labels,
-                                     random.Random(f"{opts['seed']}:affine"))
+                suite.note(f"\n--- {cv}: caller's affine result survives "
+                           "verify ---")
+                tag = "affine" if cv == "p256" else "affine384"
+                run_affine_cases(suite, transport, labels, cv,
+                                 random.Random(f"{opts['seed']}:{tag}"))
                 suite.note(f"\n--- {cv}: NIST CAVP SigVer (reason codes "
                            f"asserted) ---")
                 run_cavp(suite, transport, labels, cv, opts["full"])
