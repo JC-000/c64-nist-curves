@@ -972,10 +972,14 @@ def measured_cold(mods):
     def cold_at(addr):
         return next((m for a, b, m in cold if a <= addr < b), None)
 
-    # Every name at an address. A cheap local (`@...`) cannot be referenced
-    # from another translation unit, so a byte pattern in one member that
-    # spells a transfer to another member's cheap local is operand bytes, not
-    # a call. Any other name at the same address keeps the hit.
+    # Every name at an address. A cheap local (`@...`) cannot be named from
+    # another translation unit, so a byte pattern in one member that spells a
+    # transfer to another member's cheap local is taken for operand bytes and
+    # not reported. Any other name at the same address keeps the hit.
+    # Known limits: a transfer written as a resident symbol plus/minus an
+    # offset, or as a hard-coded address, that lands on another member's cheap
+    # local is not reported, and no import catches it; and `labels` is keyed
+    # by name, so repeated cheap-local names overwrite each other.
     names = {}
     for n, a in sorted(labels.items(), key=lambda kv: (kv[0].startswith("@"), kv)):
         names.setdefault(a, n)

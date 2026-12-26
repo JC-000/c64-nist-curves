@@ -23,6 +23,10 @@ driver -- run_od65_fault.sh over a stub check-archives: exit 0 only when a
 archmut -- planted defects fed to the check_archives.py leg that owns each:
           an excluded archive member, an export the source scan cannot read,
           and a version equate gated on a consumer switch.
+coldreach -- transfers planted into copies of the nistcurves.a objects, fed
+          to check_archives.py measured_cold: each way resident code can reach
+          the cold set is reported with its exact message, and data bytes that
+          spell a call to another member's cheap local are not.
 """
 import contextlib
 import io
@@ -466,9 +470,96 @@ def archmut_leg():
               "export are each caught")
 
 
+def coldreach_leg():
+    """measured_cold's reach scan, over copies of the nistcurves.a objects with
+    one member reassembled from a planted source. Every case asserts the whole
+    intrusion list, addresses masked."""
+    n0 = len(failures)
+    sys.path.insert(0, str(ROOT / "tools"))
+    import check_archives as ca
+
+    mods = ca.parse_makefile_archives()["nistcurves.a"]
+    real_build = ca.BUILD
+    comb, core = "points256_comb", "points384_core"
+    entry, local = "ec_precompute_256", "@cmp_tloop"
+    cold = f"(cold, in {comb}.o)"
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            for m in mods:
+                shutil.copy(real_build / (m + ".o"), td / (m + ".o"))
+            ca.BUILD = td
+
+            def plant(member, text):
+                src = td / (member + ".planted.s")
+                src.write_text((ROOT / "src" / (member + ".s")).read_text()
+                               + "\n" + text)
+                r = subprocess.run(
+                    ["ca65", "--cpu", "6502", "-g", "-I", str(ROOT / "src"),
+                     "-o", str(td / (member + ".o")), str(src)],
+                    capture_output=True, text=True)
+                if r.returncode:
+                    raise RuntimeError(f"planted {member}.s does not assemble: "
+                                       f"{r.stderr}")
+
+            def case(desc, member, text, want):
+                try:
+                    if member:
+                        plant(member, text)
+                    got = [re.sub(r"\$[0-9A-F]{4}", "$----", i)
+                           for i in ca.measured_cold(mods)[1]]
+                    if sorted(got) != sorted(want):
+                        fail("coldreach", f"{desc}: want {want}, got {got}")
+                finally:
+                    if member:
+                        shutil.copy(real_build / (member + ".o"),
+                                    td / (member + ".o"))
+
+            case("unplanted copies", None, "", [])
+            labels = ca.link_members(mods)[0]
+            span = ca.COLD_LABEL_SPANS[comb]
+            if not (labels[span[0]] < labels.get(local, -1) < labels[span[1]]):
+                fail("coldreach", f"{local} is not a label inside the {comb} "
+                                  f"cold span; the fixture needs another one")
+                return
+            off = labels[local] - labels[entry]
+
+            jsr_entry = f"{core}.o $---- jsr {entry} {cold}"
+            imports = f"{core}.o imports {entry} {cold}"
+            case("another member calls a cold entry", core,
+                 f".import {entry}\n        jsr {entry}\n",
+                 [jsr_entry, imports])
+            case("same member jumps onto a cold cheap local", comb,
+                 f"        jmp {entry}+{off}\n",
+                 [f"{comb}.o $---- jmp {local} {cold}"])
+            case("another member calls entry+N onto a cheap local", core,
+                 f".import {entry}\n        jsr {entry}+{off}\n",
+                 [imports])
+
+            # Data bytes spelling `jsr <address>`, with no import. The address
+            # is read from a link that already holds three planted bytes.
+            def data(addr):
+                return f"        .byte $20, {addr & 0xFF}, {addr >> 8}\n"
+
+            plant(core, data(0))
+            placed = ca.link_members(mods)[0]
+            # Control: aimed at the exported entry the same bytes are reported,
+            # so the scan does read them.
+            case("data bytes aimed at a cold entry", core,
+                 data(placed[entry]), [jsr_entry])
+            case("data bytes aimed at another member's cheap local", core,
+                 data(placed[local]), [])
+    finally:
+        ca.BUILD = real_build
+    if len(failures) == n0:
+        print("[coldreach] PASS: a call to a cold entry, a jump onto a cold "
+              "cheap local and a call to entry+N are reported; data bytes "
+              "aimed at another member's cheap local are not")
+
+
 def main():
     legs = (docs_leg, empty_leg, shim_leg, names_leg, driver_leg,
-            survivors_leg, archmut_leg)
+            survivors_leg, archmut_leg, coldreach_leg)
     for leg in legs:
         leg()
     if failures:
