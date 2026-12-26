@@ -840,6 +840,20 @@ def run_affine_cases(suite, transport, labels, rng):
         ("Q = -G, valid signature (C=0)", nr, ns, ne, gx, gy, 0),
         ("Q = -G, R = infinity (C=1)", 1, pow(u, -1, n), 1, gx, gy, 1),
         ("early reject, s = 0 (C=1)", r, 0, e, qx, qy, 1),
+        ("early reject, Q off-curve (C=1)", r, s, e, qx, (qy + 1) % c["p"], 1),
+    ]
+    # The cofactor exits, with the inputs of group 7.
+    p = c["p"]
+    xr, yr = find_point_with_x_in("p256", rng, n, p)
+    xs = 0
+    while sqrt_point("p256", xs) is None:
+        xs += 1
+    rb = xs + p - n
+    rows += [
+        ("r + n >= p (C=1)", rb, rb, 0, xs, sqrt_point("p256", xs), 1),
+        ("second cofactor compare valid (C=0)", xr - n, xr - n, 0, xr, yr, 0),
+        ("second cofactor compare failed (C=1)", xr - n + 1, xr - n, 0, xr, yr,
+         1),
     ]
 
     for label, r_, s_, e_, qx_, qy_, want in rows:
