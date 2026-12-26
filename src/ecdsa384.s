@@ -56,17 +56,18 @@
 .import ec_set_modp_384, ec_set_modn_384
 .import ec_mulp_384, ec_sqrp_384
 .import ec_n384, ec_p384
-; Issue #61: -D ECDSA_NO_COMB variant routes u1*G through the
-; variable-base ladder seeded at G, so no comb object is linked (the P-256
-; twin uses a joint ladder instead); used by the lib-p384-verify /
-; lib-p384-curve archive objects.
+; Issue #61: -D ECDSA_NO_COMB (the lib-p384-verify / lib-p384-curve archive
+; objects) links no comb object. u1*G + u2*Q is computed by one joint
+; (Shamir / Straus) double-and-add ladder over the table {G, Q, G+Q}.
 .ifndef ECDSA_NO_COMB
 .import ec_scalar_mul_384
+.import ec_scalar_mul_var_384, ec_point_add_jj_384
+.import ecdsa384_u1_be, ecdsa384_u2_be
 .else
 .import ec_gx384, ec_gy384
+.import ec_point_double_384, ec_point_add_384, ec_jacobian_to_affine_384
+.import ec384_affine_x, ec384_affine_y
 .endif
-.import ec_scalar_mul_var_384
-.import ec_point_add_jj_384
 .import reu_reu_lo, reu_addr_ctrl     ; issue #33-class defence
 
 .import fp384_r0
@@ -75,9 +76,16 @@
 .import ec_base384_x, ec_base384_y
 .import ecdsa384_r, ecdsa384_s, ecdsa384_h, ecdsa384_qx, ecdsa384_qy
 .import ecdsa384_w, ecdsa384_u1, ecdsa384_u2
-.import ecdsa384_u1_be, ecdsa384_u2_be
 .import ecdsa384_u1g_jac
 .import fp_rev_buf_384
+
+.ifdef ECDSA_NO_COMB
+; Joint-ladder state. ecdsa384_u1g_jac holds u1*G in the comb arm only, so
+; this arm uses three of its bytes; no point or field routine touches it.
+jt_gq_inf = ecdsa384_u1g_jac+0  ; 1 = G+Q is infinity (Q = -G)
+jt_byte   = ecdsa384_u1g_jac+1  ; scalar byte index, 47 down to 0
+jt_mask   = ecdsa384_u1g_jac+2  ; scalar bit mask, $80 down to $01
+.endif
 
 ; Use nistcurves_zp_ptr2 ($fd-$fe by default) as the struct base pointer.
 ecdsa384_in_ptr = nistcurves_zp_ptr2
@@ -399,6 +407,7 @@ ecdsa_verify_384:
         sta fp_dst+1
         jsr fp_mod_mul_n_384
 
+.ifndef ECDSA_NO_COMB
         ; --- Step 7: u1 * G (fixed-base comb). Needs BE scalar. ---
         ; Reverse u1 (LE) -> ecdsa384_u1_be (BE) and point ec_scalar_ptr at it.
         lda #<ecdsa384_u1
@@ -415,7 +424,6 @@ ecdsa_verify_384:
         sta ec_scalar_ptr
         lda #>ecdsa384_u1_be
         sta ec_scalar_ptr+1
-.ifndef ECDSA_NO_COMB
         jsr ec_scalar_mul_384   ; ec384_p3 = u1 * G (Jacobian, fixed-base comb)
         ; Issue #148: the comb reports an unusable anchor-table slot with C=1.
         ; Reject rather than proceed -- a collapsed u1*G makes this verify
@@ -423,19 +431,6 @@ ecdsa_verify_384:
         bcc @ev384_u1g_ok
         jmp @ev_fail
 @ev384_u1g_ok:
-.else
-        ; Issue #61 fallback: no comb linked — seed the variable-base
-        ; ladder at G. (The P-256 twin uses a joint ladder instead.)
-        ldy #47
-@u1g_seed_g:
-        lda ec_gx384,y
-        sta ec_base384_x,y
-        lda ec_gy384,y
-        sta ec_base384_y,y
-        dey
-        bpl @u1g_seed_g
-        jsr ec_scalar_mul_var_384   ; ec384_p3 = u1 * G (Jacobian)
-.endif
 
         ; Stash full 144 B Jacobian u1*G into ecdsa384_u1g_jac so it survives
         ; the u2*Q scalar_mul that overwrites ec384_p3 below. See ecdsa256.s
@@ -524,6 +519,96 @@ ecdsa_verify_384:
         ; compare (see ecdsa256.s for the full rationale).
         jsr ec_set_modp_384
         jsr ec_point_add_jj_384
+.else
+        ; --- Steps 7-9, joint ladder: R = u1*G + u2*Q in one chain of 384
+        ; doubles, adding G, Q or G+Q per bit pair. Not constant-time (public
+        ; inputs only). The accumulator is ec384_p1 (Jacobian) and every step
+        ; leaves ec384_p3 == ec384_p1, so ec384_p3 is R when the loop ends.
+        ;
+        ; All adds are the mixed ec_point_add_384 (P2 affine, Z2 = 1):
+        ;   accumulator infinite       -> result is the table entry
+        ;   accumulator == entry       -> ec_point_double_384
+        ;   accumulator == -entry      -> infinity
+        ; G and Q are never infinity (Q passed the on-curve gate). G+Q is
+        ; infinity when Q = -G, and is then skipped: it has no affine form.
+        ;
+        ; G+Q is built once, as (infinity + G) + Q, which is a doubling for
+        ; Q = G, and converted to affine (one inversion) into
+        ; ec384_affine_x/y, which the ladder's point routines do not touch.
+        ; That conversion also leaves the modulus at p, which the cofactor
+        ; compare below relies on when no ladder step reaches a field op.
+        ;
+        ; ec384_affine_x/y is the caller's (ec_jacobian_to_affine_384's
+        ; result) and is not in this routine's clobber set, so it is parked
+        ; in ec_base384_x/y, which is, and nothing below reads or writes.
+        ; Steps 7 onward run as a subroutine: every verdict, valid or not, is
+        ; an rts (C = verdict) back to the single restore.
+        ; Each pair is one 96-byte block (data_p384.s).
+        .assert ec384_affine_y = ec384_affine_x + 48, lderror
+        .assert ec_base384_y = ec_base384_x + 48, lderror
+        ldx #95
+@jt_save:
+        lda ec384_affine_x,x
+        sta ec_base384_x,x
+        dex
+        bpl @jt_save
+        jsr @jt_body
+        ldx #95                 ; LDX/LDA/STA/DEX/BPL leave C alone
+@jt_restore:
+        lda ec_base384_x,x
+        sta ec384_affine_x,x
+        dex
+        bpl @jt_restore
+        rts
+
+@jt_body:
+        jsr jt_clear_p1
+        ldx #0
+        jsr jt_add              ; ec384_p1 = G
+        ldx #1
+        jsr jt_add              ; ec384_p1 = G + Q
+        jsr ec_jacobian_to_affine_384   ; C=1 iff G+Q is infinity
+        lda #0
+        rol a
+        sta jt_gq_inf
+
+        jsr jt_clear_p1         ; R = infinity
+        lda #47
+        sta jt_byte
+        lda #$80
+        sta jt_mask
+@jt_loop:
+        jsr ec_point_double_384 ; ec384_p3 = 2R (infinity stays infinity)
+        jsr jt_keep
+        ldy jt_byte
+        ldx #0                  ; X = u1 bit + 2 * u2 bit
+        lda ecdsa384_u1,y
+        and jt_mask
+        beq @jt_no_g
+        inx
+@jt_no_g:
+        lda ecdsa384_u2,y
+        and jt_mask
+        beq @jt_no_q
+        inx
+        inx
+@jt_no_q:
+        dex                     ; table index: 0 = G, 1 = Q, 2 = G+Q
+        bmi @jt_next
+        cpx #2
+        bne @jt_do_add
+        lda jt_gq_inf
+        bne @jt_next            ; adding infinity: nothing to do
+@jt_do_add:
+        jsr jt_add
+@jt_next:
+        lsr jt_mask
+        bne @jt_loop
+        lda #$80
+        sta jt_mask
+        dec jt_byte
+        bpl @jt_loop
+.endif
 
         ; --- Step 10: if R == infinity (ec384_p3+96..143 all zero) fail. ---
         lda #<(ec384_p3+96)
@@ -640,3 +725,49 @@ ecdsa_verify_384:
         sec
         rts
 
+.ifdef ECDSA_NO_COMB
+; jt_add: ec384_p1 = ec384_p3 = ec384_p1 + T[X], T = { G, Q, G+Q } (affine).
+; jt_keep: ec384_p1 = ec384_p3.
+; The 144-byte loops count Y from 144 down to 1 (LDY #143 / BPL would stop
+; after one byte).
+jt_add:
+        lda jt_x_lo,x
+        sta fp_src1
+        lda jt_x_hi,x
+        sta fp_src1+1
+        lda jt_y_lo,x
+        sta fp_src2
+        lda jt_y_hi,x
+        sta fp_src2+1
+        ldy #47
+@load:
+        lda (fp_src1),y
+        sta ec384_p2,y
+        lda (fp_src2),y
+        sta ec384_p2+48,y
+        dey
+        bpl @load
+        jsr ec_point_add_384
+jt_keep:
+        ldy #144
+@copy:
+        lda ec384_p3-1,y
+        sta ec384_p1-1,y
+        dey
+        bne @copy
+        rts
+
+jt_clear_p1:
+        ldy #144
+        lda #0
+@zero:
+        sta ec384_p1-1,y
+        dey
+        bne @zero
+        rts
+
+jt_x_lo:        .byte <ec_gx384, <ecdsa384_qx, <ec384_affine_x
+jt_x_hi:        .byte >ec_gx384, >ecdsa384_qx, >ec384_affine_x
+jt_y_lo:        .byte <ec_gy384, <ecdsa384_qy, <ec384_affine_y
+jt_y_hi:        .byte >ec_gy384, >ecdsa384_qy, >ec384_affine_y
+.endif
