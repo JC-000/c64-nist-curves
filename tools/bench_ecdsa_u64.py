@@ -35,6 +35,31 @@ Usage:
     U64_HOST=192.168.1.81 python3 tools/bench_ecdsa_u64.py --speeds 16,48
     python3 tools/bench_ecdsa_u64.py --self-test   # offline, no device
 
+Compare mode (baseline versus candidate, one invocation, one DeviceLock hold):
+
+    U64_HOST=<ip> python3 tools/bench_ecdsa_u64.py \\
+        --baseline-prg base/nist-curves.prg --baseline-labels base/labels.txt \\
+        --candidate-prg build/nist-curves.prg --candidate-labels build/labels.txt
+
+  At each speed it runs baseline, candidate, baseline (B1, C, B2), each with
+  its own reboot, upload, init wait and oracle gate: 3 reboot+upload cycles
+  per speed (6 with the default --speeds 16,48; without compare mode it is 1
+  per speed).  Per row, in percent of the mean of B1 and B2: the B1-B2 spread
+  (the noise floor), the candidate delta on host wall-clock, and on jiffies.
+  Wall-clock starts when the hijack write is issued.  The verdict is
+  WITHIN-NOISE unless the wall |delta| exceeds both the spread and the wall
+  resolution: the largest, over the three runs, of the FINAL done-sentinel
+  poll gap plus the start gap (the hijack write's round trip); compare mode
+  polls every 0.2 s.  Beyond that floor it is FASTER / SLOWER, or
+  INCONSISTENT when the three boots agree on PAL/NTSC and the jiffy delta is
+  zero or of the other sign.  A row whose oracle gate failed in any of the three runs
+  (even if a retry then passed), or that any run did not measure, is
+  UNVERIFIED with no delta, and the exit status is 1.  Byte-identical PRGs
+  are refused unless --allow-identical-prgs asks for a noise calibration.
+  A jiffy figure marked '*' passed after a retry following an exception
+  (verdict kept); '!' passed after a retry following a gate mismatch (the row
+  is UNVERIFIED).
+
 If U64_HOST is unset or the device is not reachable the tool exits with a
 clear message and leaves no artifacts on the network.
 """
@@ -381,7 +406,8 @@ def run_sweep_for_speed(client, transport, prg_data, labels, mhz, args):
 
         res = run_one_routine(
             transport, labels, main_loop,
-            tramp_name, loops, setup_fn, verify_fn, timeout)
+            tramp_name, loops, setup_fn, verify_fn, timeout,
+            poll_interval=getattr(args, "poll_interval", None))
 
         # Stop & parse the debug-stream capture.
         dbg_cycles = None
@@ -541,6 +567,132 @@ def print_summary(all_results, speeds):
 
 
 # ---------------------------------------------------------------------------
+# Compare mode: baseline, candidate, baseline under one lock hold
+# ---------------------------------------------------------------------------
+
+#: (result key, which build)
+COMPARE_RUNS = (("B1", "baseline"), ("C", "candidate"), ("B2", "baseline"))
+COMPARE_POLL_INTERVAL = 0.2
+COMPARE_OPTIONS = ("baseline_prg", "baseline_labels",
+                   "candidate_prg", "candidate_labels")
+
+
+def run_compare_for_speed(client, transport, builds, mhz, args, into):
+    """B1, C, B2 at one speed.  `into` is filled run by run, so an
+    interrupted sweep still reports what it measured."""
+    for key, which in COMPARE_RUNS:
+        prg_data, labels = builds[which]
+        print(f"\n--- compare @ {mhz} MHz: run {key} ({which}) ---",
+              flush=True)
+        into[key] = run_sweep_for_speed(
+            client, transport, prg_data, labels, mhz, args)
+
+
+def _gate_ok(res):
+    """Measured, and the oracle gate never rejected an attempt."""
+    return (res is not None and res.get("ok")
+            and "UNVERIFIED" not in res.get("failed_attempts", ()))
+
+
+COMPARE_LEGEND = (
+    "  marks: * passed after a retry following an exception (verdict kept)",
+    "         ! passed after a retry following a gate MISMATCH (row is "
+    "UNVERIFIED)",
+    "         ~ at the jiffy floor",
+)
+
+
+def compare_mark(res):
+    """row_mark, with '!' for a retry after a gate mismatch."""
+    mark = row_mark(res)
+    if "UNVERIFIED" in res.get("failed_attempts", ()):
+        mark = mark.replace("*", "!")
+    return mark
+
+
+def compare_row(b1, c, b2):
+    """Delta figures for one routine from its three results, or None when any
+    of them has no gated measurement."""
+    if not (_gate_ok(b1) and _gate_ok(c) and _gate_ok(b2)):
+        return None
+    base = (b1["run_wall"] + b2["run_wall"]) / 2.0
+    delta = c["run_wall"] - base
+    spread = abs(b1["run_wall"] - b2["run_wall"])
+    resolution = max(r["wall_resolution"] for r in (b1, c, b2))
+    # Jiffy counts from boots with different CIA latches are different units.
+    jiffy_delta = None
+    if len({r.get("cycles_per_jiffy") for r in (b1, c, b2)}) == 1:
+        jbase = (b1["jiffies"] + b2["jiffies"]) / 2.0
+        jiffy_delta = 100.0 * (c["jiffies"] - jbase) / jbase
+    if abs(delta) <= max(spread, resolution) + 1e-6:
+        verdict = "WITHIN-NOISE"
+    elif jiffy_delta is not None and jiffy_delta * delta <= 0:
+        # The C64's own clock says the other direction, or no change.
+        verdict = "INCONSISTENT"
+    else:
+        verdict = "FASTER" if delta < 0 else "SLOWER"
+    return {"spread": 100.0 * spread / base, "wall": 100.0 * delta / base,
+            "jiffy": jiffy_delta, "resolution": 100.0 * resolution / base,
+            "verdict": verdict}
+
+
+def print_compare(all_results, speeds, names, calibration=False):
+    """Print one table per speed; return the exit status."""
+    bad = []
+    for mhz in speeds:
+        runs = all_results.get(mhz, {})
+        print()
+        print("=" * 118)
+        print(f"  Compare @ {mhz} MHz: B1 (baseline) / C (candidate) / "
+              f"B2 (baseline); wall = host seconds; % of mean(B1,B2)")
+        print("  wall starts when the hijack write is issued")
+        print("=" * 118)
+        print(f"  {'Primitive':<26}{'jiffies B1/C/B2':<20}"
+              f"{'wall s B1/C/B2':<22}{'spread':>8}{'wall d':>9}"
+              f"{'jiffy d':>9}  verdict")
+        notes = []
+        for name in names:
+            three = [runs.get(key, {}).get(name) for key, _w in COMPARE_RUNS]
+            jif = "/".join(
+                f"{r['jiffies']}{compare_mark(r)}" if r and r.get("ok")
+                else short_reason(r) for r in three)
+            wall = "/".join(
+                f"{r['run_wall']:.2f}" if r and r.get("ok") else "-"
+                for r in three)
+            row = compare_row(*three)
+            if row is None:
+                bad.append(f"{name}@{mhz}")
+                spread = dwall = djiffy = "-"
+                verdict = "UNVERIFIED"
+            else:
+                spread = f"{row['spread']:.2f}%"
+                dwall = f"{row['wall']:+.2f}%"
+                djiffy = ("-" if row["jiffy"] is None
+                          else f"{row['jiffy']:+.2f}%")
+                verdict = row["verdict"]
+                notes.append(row["resolution"])
+                if row["jiffy"] is None:
+                    print(f"  WARNING: boots disagree on PAL/NTSC; no jiffy "
+                          f"delta for the next row")
+            print(f"  {name:<26}{jif:<20}{wall:<22}{spread:>8}{dwall:>9}"
+                  f"{djiffy:>9}  {verdict}")
+        for line in COMPARE_LEGEND:
+            print(line)
+        if calibration:
+            print("  NOTE: --allow-identical-prgs: the verdict column is a "
+                  "noise calibration")
+        if notes:
+            print(f"  wall resolution (final poll gap + start gap) up to "
+                  f"{max(notes):.2f}%; a smaller delta is WITHIN-NOISE")
+            print("  INCONSISTENT: the wall delta is beyond the noise floor "
+                  "but the jiffy delta is zero or of the other sign")
+    if bad:
+        print(f"  FAILED: {len(bad)} row(s) without a verdict: "
+              + ", ".join(bad))
+    return 1 if bad else 0
+
+
+# ---------------------------------------------------------------------------
 # Offline self-test (no device, no VICE)
 # ---------------------------------------------------------------------------
 
@@ -690,12 +842,26 @@ def self_test():
 # ---------------------------------------------------------------------------
 
 def parse_args():
-    p = argparse.ArgumentParser()
+    p = argparse.ArgumentParser(
+        epilog="Compare mode (all four --baseline-*/--candidate-* options) "
+               "runs baseline, candidate, baseline under one DeviceLock hold "
+               "and costs 3 reboot+upload cycles per speed (6 with the "
+               "default --speeds), against 1 per speed otherwise.")
     p.add_argument("--speeds", type=str, default="16,48",
                    help="Comma-separated speeds in MHz (default: 16,48).")
     p.add_argument("--init-timeout", type=float, default=360.0)
-    p.add_argument("--prg", type=str, default=PRG_PATH)
-    p.add_argument("--labels", type=str, default=LABELS_PATH)
+    p.add_argument("--prg", type=str, default=None,
+                   help="PRG to bench (default: build/nist-curves.prg).")
+    p.add_argument("--labels", type=str, default=None,
+                   help="Its labels file (default: build/labels.txt).")
+    p.add_argument("--baseline-prg", help="Compare mode: baseline PRG.")
+    p.add_argument("--baseline-labels", help="Compare mode: its labels file.")
+    p.add_argument("--candidate-prg", help="Compare mode: candidate PRG.")
+    p.add_argument("--candidate-labels",
+                   help="Compare mode: its labels file.")
+    p.add_argument("--allow-identical-prgs", action="store_true",
+                   help="Compare mode: run even if the two PRGs are "
+                        "byte-identical (noise calibration).")
     p.add_argument("--debug-stream", action="store_true",
                    default=bool(os.environ.get("BENCH_DEBUG_STREAM")),
                    help="Enable U64E debug-stream cycle cross-check "
@@ -710,35 +876,18 @@ def parse_args():
     return p.parse_args()
 
 
-def main():
-    args = parse_args()
-    if args.self_test:
-        sys.exit(self_test())
-
-    host = os.environ.get("U64_HOST")
-    if not host:
-        print("ERROR: U64_HOST not set")
-        print("  Set U64_HOST=<ip> (and optionally U64_PASSWORD) to run the "
-              "bench.")
-        print("  Skipping bench; the PRG still builds and the code paths "
-              "still link.")
-        sys.exit(2)
-    password = os.environ.get("U64_PASSWORD")
-
-    speeds = [int(s.strip()) for s in args.speeds.split(",")]
-    for m in speeds:
-        if m not in ALL_SPEEDS:
-            print(f"ERROR: unsupported turbo speed {m} MHz; must be one of "
-                  f"{ALL_SPEEDS}")
-            sys.exit(2)
-
-    print(f"Loading PRG: {args.prg}")
-    with open(args.prg, "rb") as f:
+def load_build(prg_path, labels_path, which=None):
+    """(PRG bytes, Labels), with every label the plan needs present."""
+    tag = f" ({which})" if which else ""
+    print(f"Loading PRG{tag}: {prg_path}")
+    with open(prg_path, "rb") as f:
         prg_data = f.read()
     print(f"  {len(prg_data)} bytes")
+    if which:
+        print(f"  sha256 {hashlib.sha256(prg_data).hexdigest()}")
 
-    print(f"Loading labels: {args.labels}")
-    labels = Labels.from_file(args.labels)
+    print(f"Loading labels{tag}: {labels_path}")
+    labels = Labels.from_file(labels_path)
 
     required = [
         "main_loop",
@@ -757,8 +906,69 @@ def main():
     required += [t for (t, *_r) in BENCH_PLAN]
     missing = [n for n in required if labels.address(n) is None]
     if missing:
-        print(f"FATAL: missing labels: {missing}")
+        print(f"FATAL: missing labels{tag}: {missing}")
         sys.exit(1)
+    return prg_data, labels
+
+
+def main():
+    args = parse_args()
+    if args.self_test:
+        sys.exit(self_test())
+
+    given = [n for n in COMPARE_OPTIONS if getattr(args, n) is not None]
+    compare = bool(given)
+    if compare and len(given) != len(COMPARE_OPTIONS):
+        print("ERROR: compare mode needs all of " + ", ".join(
+            "--" + n.replace("_", "-") for n in COMPARE_OPTIONS))
+        sys.exit(2)
+    if compare and (args.prg is not None or args.labels is not None):
+        print("ERROR: --prg/--labels cannot be combined with compare mode")
+        sys.exit(2)
+    if args.allow_identical_prgs and not compare:
+        print("ERROR: --allow-identical-prgs applies to compare mode only")
+        sys.exit(2)
+    # "is None": an explicit --prg "" must fail on open, not bench the default.
+    if args.prg is None:
+        args.prg = PRG_PATH
+    if args.labels is None:
+        args.labels = LABELS_PATH
+    args.poll_interval = COMPARE_POLL_INTERVAL if compare else None
+
+    host = os.environ.get("U64_HOST")
+    if not host:
+        print("ERROR: U64_HOST not set")
+        print("  Set U64_HOST=<ip> (and optionally U64_PASSWORD) to run the "
+              "bench.")
+        print("  Skipping bench; the PRG still builds and the code paths "
+              "still link.")
+        sys.exit(2)
+    password = os.environ.get("U64_PASSWORD")
+
+    speeds = [int(s.strip()) for s in args.speeds.split(",")]
+    for m in speeds:
+        if m not in ALL_SPEEDS:
+            print(f"ERROR: unsupported turbo speed {m} MHz; must be one of "
+                  f"{ALL_SPEEDS}")
+            sys.exit(2)
+
+    if compare and len(set(speeds)) != len(speeds):
+        print(f"ERROR: compare mode takes each speed once, got {speeds}")
+        sys.exit(2)
+
+    if compare:
+        builds = {w: load_build(getattr(args, w + "_prg"),
+                                getattr(args, w + "_labels"), w)
+                  for w in ("baseline", "candidate")}
+        if (builds["baseline"][0] == builds["candidate"][0]
+                and not args.allow_identical_prgs):
+            print("ERROR: baseline and candidate PRGs are byte-identical; "
+                  "pass --allow-identical-prgs for a noise calibration")
+            sys.exit(2)
+        print(f"Compare mode: 3 reboot+upload cycles per speed, "
+              f"{3 * len(speeds)} for this run")
+    else:
+        prg_data, labels = load_build(args.prg, args.labels)
 
     print(f"Probing U64 at {host} ...")
     pr = probe_u64(host, password=password)
@@ -809,8 +1019,13 @@ def main():
         t_start = time.monotonic()
         try:
             for mhz in speeds:
-                all_results[mhz] = run_sweep_for_speed(
-                    client, transport, prg_data, labels, mhz, args)
+                if compare:
+                    run_compare_for_speed(
+                        client, transport, builds, mhz, args,
+                        all_results.setdefault(mhz, {}))
+                else:
+                    all_results[mhz] = run_sweep_for_speed(
+                        client, transport, prg_data, labels, mhz, args)
         except KeyboardInterrupt:
             print("\n[interrupted]")
         finally:
@@ -828,8 +1043,13 @@ def main():
     finally:
         lock.release()
 
-    print_summary(all_results, speeds)
-    rc = report_status(all_results, speeds, [r[1] for r in BENCH_PLAN])
+    names = [r[1] for r in BENCH_PLAN]
+    if compare:
+        rc = print_compare(all_results, speeds, names,
+                           calibration=args.allow_identical_prgs)
+    else:
+        print_summary(all_results, speeds)
+        rc = report_status(all_results, speeds, names)
     if rc:
         sys.exit(rc)
 

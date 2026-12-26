@@ -226,8 +226,10 @@ def _patched(obj, **values):
                 setattr(obj, k, v)
 
 
-def drive(tool, machine, client, plan=None, argv=(), prg_path="", extra=None):
+def drive(tool, machine, client, plan=None, argv=(), prg_path="", extra=None,
+          single=True):
     """Run a bench tool's real main() end to end against `machine`.
+    single=False leaves --prg/--labels off (bench_ecdsa_u64 compare mode).
 
     Returns (exit code or exception, stdout).
     """
@@ -264,8 +266,8 @@ def drive(tool, machine, client, plan=None, argv=(), prg_path="", extra=None):
     buf = io.StringIO()
     result = 0
     saved_argv, saved_host = sys.argv, os.environ.get("U64_HOST")
-    sys.argv = [tool + ".py", "--prg", prg_path, "--labels", prg_path,
-                *argv]
+    base = ["--prg", prg_path, "--labels", prg_path] if single else []
+    sys.argv = [tool + ".py", *base, *argv]
     os.environ["U64_HOST"] = "fake.invalid"
     try:
         with _patched(m, **patches), contextlib.redirect_stdout(buf):
@@ -730,6 +732,486 @@ def debug_stream_legs(check, client_factory, prg_path):
                   "dbg=" not in line, f"line={line!r}")
             check("bench_ecdsa_u64: the drop count is printed",
                   "1000 packets dropped" in line, f"line={line!r}")
+
+
+class _CompareMachine(FakeMachine):
+    """A FakeMachine whose timings depend on which boot is running.
+
+    `boots_plan` is one dict per expected run_prg, in order:
+    {"jiffies": j, "wall": seconds, "script": {label: [outcomes]}}, plus
+    optional transport faults, all in (fake) seconds:
+      "request_late"  the hijack write reaches the C64 this long after it
+                      is issued
+      "reply_late"    the hijack write's reply comes back this long after
+                      the C64 started
+      "slow_resume"   the resume() right after the hijack takes this long
+      "read_dur"      each read of the done sentinel takes this long
+      "read_raises"   this many reads of bench_ticks raise OSError
+    and "boots": False for a run whose init sentinel never appears.
+    The two PRGs carry DIFFERENT label addresses, so a run driven with the
+    other build's labels cannot be executed.
+    """
+
+    def __init__(self, boots_plan, labels_by_prg):
+        super().__init__()
+        self.plan = list(boots_plan)
+        self.labels_by_prg = labels_by_prg
+        self.uploads = []
+        self.cfg = {}
+        self.resume_delay = 0.0
+        self.raises = 0
+
+    def write_memory(self, addr, data):
+        hijack = addr == MAIN_LOOP + 1 and bytes(data) == b"\x00"
+        if hijack:
+            time.sleep(self.cfg.get("request_late", 0.0))
+        super().write_memory(addr, data)
+        if hijack:
+            time.sleep(self.cfg.get("reply_late", 0.0))
+            self.resume_delay = self.cfg.get("slow_resume", 0.0)
+
+    def read_memory(self, addr, length):
+        if addr == DONE:
+            time.sleep(self.cfg.get("read_dur", 0.0))
+        if addr == self.labels.table.get("bench_ticks") and self.raises:
+            self.raises -= 1
+            raise OSError("simulated read failure")
+        return super().read_memory(addr, length)
+
+    def resume(self):
+        delay, self.resume_delay = self.resume_delay, 0.0
+        time.sleep(delay)
+
+    def run_prg(self, data):
+        cfg = self.cfg = self.plan[len(self.uploads)]
+        self.uploads.append(bytes(data))
+        self.labels = self.labels_by_prg[bytes(data)]
+        self.pal = cfg.get("pal", 0)
+        self.boots = cfg.get("boots", True)
+        self.raises = cfg.get("read_raises", 0)
+        if cfg.get("interrupt"):
+            self.interrupt_on = cfg["interrupt"]
+        self.jiffies = {"*": cfg.get("jiffies", 500)}
+        # poll_done_sentinel looks every 0.2 s in compare mode: half a step
+        # short of `wall` makes the measured wall come out at `wall`.
+        wall = cfg.get("wall", 30.0)
+        self.slow = _Always(wall - 0.1)
+        self.script = {k: list(v) for k, v in cfg.get("script", {}).items()}
+        super().run_prg(data)
+
+
+class _Always(dict):
+    def __init__(self, value):
+        super().__init__()
+        self.value = value
+
+    def get(self, key, default=None):
+        return self.value
+
+
+_V256, _V384 = "ecdsa_verify_256", "ecdsa_verify_384"
+_T256 = "bench_ecdsa_verify_256_tramp"
+
+
+def _compare_row(out, name):
+    """The compare table's row for `name` (per-call lines say 'loops=')."""
+    rows = _table_rows(out, name)
+    return rows[0].split() if len(rows) == 1 else []
+
+
+def _compare_start_legs(check, go, timing, client_factory):
+    """Where a run's wall-clock starts, and what the verdict needs."""
+    flat = ((1800, 30.0),) * 3
+
+    def one(boots):
+        rc, out, _mc = go(client_factory(), boots)
+        return _compare_row(out, _V256), out
+
+    # The C64 starts when the hijack write lands, not when its reply and
+    # the resume come back.
+    for what, late in (("C only", ("r1",)), ("B1 and B2", ("r0", "r2"))):
+        row, _out = one(timing(*flat, **{k: {"reply_late": 0.6}
+                                        for k in late}))
+        check(f"compare: hijack reply 0.6 s late on {what}: walls equal, "
+              f"WITHIN-NOISE",
+              row[2:3] == ["30.00/30.00/30.00"]
+              and row[-1:] == ["WITHIN-NOISE"], f"row={row}")
+    # The other side of the same uncertainty: the write itself is late, so
+    # the run really does start 0.6 s after the timestamp.
+    for what, late, jiffies in (
+            ("C only", ("r1",), (1800, 1803, 1800)),
+            ("B1 and B2", ("r0", "r2"), (1803, 1800, 1803))):
+        row, _out = one(timing(*((j, 30.0) for j in jiffies),
+                               **{k: {"request_late": 0.6} for k in late}))
+        check(f"compare: hijack write 0.6 s late on {what} is inside the "
+              f"start uncertainty: WITHIN-NOISE",
+              row[-1:] == ["WITHIN-NOISE"], f"row={row}")
+    row, _out = one(timing((1800, 30.0), (1500, 25.0), (1800, 30.0),
+                           r1={"reply_late": 0.6}))
+    check("compare: a delta beyond the start uncertainty is still FASTER",
+          row[-1:] == ["FASTER"], f"row={row}")
+    # A resume slower than the routine: the first poll finds it done, and
+    # all that is known is that it ended some time after the hijack.
+    row, _out = one(timing((1800, 30.0), (1803, 30.0), (1800, 30.0),
+                           r1={"slow_resume": 40.0}))
+    check("compare: done at the first poll is bounded from the hijack: "
+          "WITHIN-NOISE", row[-1:] == ["WITHIN-NOISE"], f"row={row}")
+
+    for what, c in (("wall slower, jiffies faster", (1788, 31.0)),
+                    ("wall faster, jiffies slower", (1812, 29.0)),
+                    ("wall faster, jiffies unchanged", (1800, 29.0))):
+        row, out = one(timing((1800, 30.0), c, (1800, 30.0)))
+        check(f"compare: {what} is INCONSISTENT",
+              row[-1:] == ["INCONSISTENT"], f"row={row}")
+
+
+def _compare_floor_legs(check, go, timing, client_factory):
+    """The noise floor, the per-speed bookkeeping and the printed cost."""
+    def run(boots, **kw):
+        return go(client_factory(), boots, **kw)
+
+    def one(boots):
+        rc, out, _mc = run(boots)
+        return _compare_row(out, _V256), out
+
+    # spread is |B1-B2|, all of it
+    row, _out = one(timing((1920, 32.0), (1776, 29.6), (1800, 30.0)))
+    check("compare: B2 faster than B1 still gives a positive spread",
+          row[-4:] == ["6.45%", "-4.52%", "-4.52%", "WITHIN-NOISE"],
+          f"row={row}")
+    row, _out = one(timing((1800, 30.0), (1776, 29.6), (1920, 32.0)))
+    check("compare: a delta above half the spread is WITHIN-NOISE",
+          row[-1:] == ["WITHIN-NOISE"], f"row={row}")
+
+    # the resolution is the largest of the three runs', whichever it is
+    for boot, who in enumerate(("B1", "C", "B2")):
+        row, _out = one(timing((1800, 30.0), (1776, 29.6), (1800, 30.0),
+                               **{f"r{boot}": {"reply_late": 0.6}}))
+        check(f"compare: a wide start gap on {who} alone sets the floor",
+              row[2:3] == ["30.00/29.60/30.00"]
+              and row[-1:] == ["WITHIN-NOISE"], f"row={row}")
+
+    # the poll gap runs from the last empty look's ISSUE: 0.5 read + 0.2
+    # sleep + 0.5 read = 1.2 s of 30.6
+    slow = {"read_dur": 0.5}
+    _row, out = one(timing(*((1800, 30.2),) * 3,
+                           r0=slow, r1=slow, r2=slow))
+    check("compare: resolution includes both reads around the last poll gap",
+          "up to 3.92%" in out,
+          next((ln for ln in out.splitlines() if "resolution" in ln), ""))
+
+    # the floor's slack is float noise, not 50 ms
+    m = importlib.import_module("bench_ecdsa_u64")
+
+    def res(wall):
+        return {"ok": True, "run_wall": wall, "wall_resolution": 0.2,
+                "jiffies": round(wall * 60), "cycles_per_jiffy": 17045}
+
+    for wall, want in ((30.23, "SLOWER"), (29.77, "FASTER"),
+                       (30.2, "WITHIN-NOISE")):
+        got = m.compare_row(res(30.0), res(wall), res(30.0))["verdict"]
+        check(f"compare: {wall} s against 30.0 s, floor 0.2 s, is {want}",
+              got == want, f"got {got}")
+
+    for boot, who in enumerate(("B1", "C", "B2")):
+        row, _out = one(timing((1800, 30.0), (1500, 25.0), (1800, 30.0),
+                               **{f"r{boot}": {"pal": 1}}))
+        check(f"compare: PAL boot of {who} alone gives no jiffy delta",
+              row[-2:-1] == ["-"], f"row={row}")
+        rc, out, _mc = run(timing(
+            (1800, 30.0), (1500, 25.0), (1800, 30.0),
+            **{f"r{boot}": {"boots": False}}))
+        row = _compare_row(out, _V256)
+        check(f"compare: {who} never boots: exit 1, UNVERIFIED, no delta",
+              rc == 1 and len(row) > 1 and row[1].split("/")[boot] == "INIT"
+              and row[-4:] == ["-", "-", "-", "UNVERIFIED"],
+              f"rc={rc!r} row={row}")
+
+    # two speeds with different timings, and a failure at the first only
+    at16 = timing((1800, 30.0), (1500, 25.0), (1800, 30.0))
+    at48 = timing((1200, 20.0), (1440, 24.0), (1200, 20.0))
+    rc, out, _mc = run(at16 + at48, speeds="16,48")
+    got = [r.split()[1:3] for r in _table_rows(out, _V256)]
+    want = [["1800/1500/1800", "30.00/25.00/30.00"],
+            ["1200/1440/1200", "20.00/24.00/20.00"]]
+    check("compare: each speed's table shows that speed's runs",
+          got == want, f"got={got}")
+    check("compare: cost line, two speeds",
+          "Compare mode: 3 reboot+upload cycles per speed, 6 for this run"
+          in out)
+    rc, out, _mc = run(at16)
+    check("compare: cost line, one speed",
+          "Compare mode: 3 reboot+upload cycles per speed, 3 for this run"
+          in out)
+    bad16 = timing((1800, 30.0), (1500, 25.0), (1800, 30.0),
+                   r1={"script": {_T256: ["wrong"] * 3}})
+    rc, out, _mc = run(bad16 + at48, speeds="16,48")
+    check("compare: a failure at the first speed only still exits 1",
+          rc == 1, f"rc={rc!r}")
+
+
+def _compare_text_legs(check, go, timing, client_factory):
+    """The retry marks, their legend and the calibration reminder."""
+    boots = timing((1800, 30.0), (1500, 25.0), (1800, 30.0))
+    boots[1]["read_raises"] = 1
+    rc, out, _mc = go(client_factory(), boots)
+    row = _compare_row(out, _V256)
+    check("compare: retry after an exception is '*' and keeps the verdict",
+          rc in (0, None) and row[1:2] == ["1800/1500*/1800"]
+          and row[-1:] == ["FASTER"], f"rc={rc!r} row={row}")
+    check("compare: legend explains '*' as an exception, verdict kept",
+          "* passed after a retry following an exception (verdict kept)"
+          in out)
+    rc, out, _mc = go(client_factory(), timing(
+        (1800, 30.0), (1500, 25.0), (1800, 30.0),
+        r1={"script": {_T256: ["wrong"]}}))
+    row = _compare_row(out, _V256)
+    check("compare: retry after a gate mismatch is '!' and UNVERIFIED",
+          rc == 1 and row[1:2] == ["1800/1500!/1800"]
+          and row[-1:] == ["UNVERIFIED"], f"rc={rc!r} row={row}")
+    check("compare: legend explains '!' as a mismatch, row UNVERIFIED",
+          "! passed after a retry following a gate MISMATCH (row is "
+          "UNVERIFIED)" in out)
+
+    reminder = "the verdict column is a noise calibration"
+    same = timing(*((1800, 30.0),) * 3)
+    rc, out, _mc = go(client_factory(), same, cand_key="twin",
+                      more=["--allow-identical-prgs"])
+    check("compare: --allow-identical-prgs prints the calibration reminder",
+          reminder in out, f"rc={rc!r}")
+    rc, out, _mc = go(client_factory(), same)
+    check("compare: no calibration reminder without the flag",
+          rc in (0, None) and reminder not in out, f"rc={rc!r}")
+
+
+def compare_legs(check, generations):
+    """bench_ecdsa_u64 compare mode: its real main() on each generation."""
+    import hashlib
+    import tempfile
+    tool = "bench_ecdsa_u64"
+    plan = [_V256, _V384]
+    with tempfile.TemporaryDirectory() as tmp:
+        files = {}
+        for key, content in (("base", b"\x01\x08BASE"),
+                             ("cand", b"\x01\x08CAND"),
+                             ("twin", b"\x01\x08BASE")):
+            path = os.path.join(tmp, key)
+            with open(path, "wb") as f:
+                f.write(content)
+            files[key] = (path, content)
+        base, cand = files["base"], files["cand"]
+
+        def go(client, boots, speeds="16", cand_key="cand", more=(),
+               args=None, script_plan=plan, extra=None, drop=None):
+            labels = {base[1]: FakeLabels(), cand[1]: FakeLabels()}
+            labels[cand[1]].next = 0x6000
+            if drop:
+                which, gone = drop
+                one = labels[files[which][1]]
+                one.address = lambda n, one=one: None if n == gone else one[n]
+            by_path = {base[0]: labels[base[1]], cand[0]: labels[cand[1]],
+                       files["twin"][0]: labels[base[1]]}
+            machine = _CompareMachine(boots, labels)
+            other = files[cand_key]
+            if args is None:
+                args = ["--baseline-prg", base[0], "--baseline-labels",
+                        base[0], "--candidate-prg", other[0],
+                        "--candidate-labels", other[0]]
+            events = client.events
+
+            def lock(host, **kw):
+                events.append(("lock",))
+                return _Obj(release=lambda: events.append(("unlock",)))
+
+            rc, out = drive(
+                tool, machine, client, plan=script_plan, single=False,
+                argv=[*args, "--speeds", speeds, *more],
+                extra={"acquire_device_lock_or_exit": lock,
+                       "Labels": _Obj(from_file=lambda p: by_path[p]),
+                       **(extra or {})})
+            return rc, out, machine
+
+        def timing(b1, c, b2, **kw):
+            boots = [{"jiffies": j, "wall": w} for j, w in (b1, c, b2)]
+            for i, extra in kw.items():
+                boots[int(i[1:])].update(extra)
+            return boots
+
+        def writes(client):
+            return [e for e in client.events
+                    if e[0] in ("set", "reboot", "run_prg")]
+
+        for dev, make_client in generations.items():
+            tag = f"compare[{dev}]"
+            # delta arithmetic; jiffies and wall move by different amounts
+            client = make_client()
+            rc, out, mc = go(client, timing((1800, 30.0), (1600, 25.0),
+                                            (1860, 31.0)))
+            row = _compare_row(out, _V256)
+            check(f"{tag}: clean compare exits 0", rc in (0, None),
+                  f"rc={rc!r} {out[-800:]}")
+            check(f"{tag}: run order is baseline, candidate, baseline",
+                  mc.uploads == [base[1], cand[1], base[1]],
+                  f"uploads={mc.uploads}")
+            marks = [e[0] for e in client.events
+                     if e[0] in ("lock", "unlock", "run_prg")]
+            check(f"{tag}: all three runs under one lock hold",
+                  marks == ["lock", "run_prg", "run_prg", "run_prg",
+                            "unlock"], f"marks={marks}")
+            want = ["1800/1600/1860", "30.00/25.00/31.00", "3.28%", "-18.03%",
+                    "-12.57%", "FASTER"]
+            check(f"{tag}: row reports jiffies, wall, spread, both deltas",
+                  row[1:] == want, f"row={row} want={want}")
+            for key in ("base", "cand"):
+                data = files[key][1]
+                check(f"{tag}: prints sha256 and size of the {key} PRG",
+                      hashlib.sha256(data).hexdigest() in out
+                      and f"{len(data)} bytes" in out)
+
+            rc, out, mc = go(make_client(), timing((1800, 30.0), (2100, 35.0),
+                                                   (1800, 30.0)))
+            row = _compare_row(out, _V256)
+            check(f"{tag}: a slower candidate is SLOWER, delta +16.67%",
+                  row[-3:] == ["+16.67%", "+16.67%", "SLOWER"], f"row={row}")
+
+            # noise floor: |-3.23%| is inside a 6.45% B1-B2 spread
+            rc, out, mc = go(make_client(), timing((1800, 30.0), (1500, 30.0),
+                                                   (1920, 32.0)))
+            row = _compare_row(out, _V256)
+            check(f"{tag}: delta inside the spread is WITHIN-NOISE",
+                  rc in (0, None) and row[-4:] ==
+                  ["6.45%", "-3.23%", "-19.35%", "WITHIN-NOISE"],
+                  f"rc={rc!r} row={row}")
+
+            # equal baselines: one 0.2 s poll step is still not a result
+            rc, out, mc = go(make_client(), timing((1800, 30.0), (1788, 29.8),
+                                                   (1800, 30.0)))
+            row = _compare_row(out, _V256)
+            check(f"{tag}: a delta of one poll step is WITHIN-NOISE",
+                  row[2] == "30.00/29.80/30.00" and row[-1:] == ["WITHIN-NOISE"],
+                  f"row={row}")
+
+            # gate failures, on the candidate, on B2, and passed-on-retry
+            for what, key, outcomes in (
+                    ("candidate gate failure", "r1", ["wrong"] * 3),
+                    ("B1 gate failure", "r0", ["wrong"] * 3),
+                    ("B2 gate failure", "r2", ["wrong"] * 3),
+                    ("candidate wrong once then right", "r1", ["wrong"]),
+                    ("B1 wrong once then right", "r0", ["wrong"]),
+                    ("B2 wrong once then right", "r2", ["wrong"]),
+                    ("candidate timeout", "r1", ["timeout"])):
+                rc, out, mc = go(make_client(), timing(
+                    (1800, 30.0), (1500, 25.0), (1800, 30.0),
+                    **{key: {"script": {_T256: outcomes}}}))
+                row = _compare_row(out, _V256)
+                check(f"{tag}: {what} exits 1", rc == 1, f"rc={rc!r}")
+                check(f"{tag}: {what} is UNVERIFIED, no delta, no verdict",
+                      row[-1:] == ["UNVERIFIED"] and row[-4:-1] == ["-"] * 3
+                      and not {"FASTER", "SLOWER", "WITHIN-NOISE"} & set(row),
+                      f"row={row}")
+
+            rc, out, mc = go(make_client(), timing(
+                (1800, 30.0), (1500, 25.0), (1800, 30.0),
+                r1={"script": {_T256: ["wrong"] * 3}}))
+            row = _compare_row(out, _V384)
+            check(f"{tag}: the other row keeps its verdict",
+                  row[-1:] == ["FASTER"], f"row={row}")
+
+            rc, out, mc = go(make_client(), timing(
+                (1800, 30.0), (1500, 25.0), (1800, 30.0), r1={"pal": 1}))
+            row = _compare_row(out, _V256)
+            check(f"{tag}: a PAL candidate boot gets no jiffy delta",
+                  row[-3:] == ["-16.67%", "-", "FASTER"]
+                  and "disagree on PAL/NTSC" in out, f"row={row}")
+
+            client = make_client()
+            rc, out, mc = go(client, timing(
+                (1800, 30.0), (1500, 25.0), (1800, 30.0),
+                r2={"interrupt": _T256}))
+            row = _compare_row(out, _V256)
+            check(f"{tag}: an interrupted B2 exits 1 as UNVERIFIED",
+                  rc == 1 and row[-1:] == ["UNVERIFIED"]
+                  and client.events[-1] == ("unlock",),
+                  f"rc={rc!r} row={row}")
+
+            # two speeds: B1 C B2 at each
+            flat = timing((1800, 30.0), (1500, 25.0), (1800, 30.0))
+            rc, out, mc = go(make_client(), flat + flat, speeds="16,48")
+            check(f"{tag}: two speeds run B1 C B2 at each, two tables",
+                  rc in (0, None)
+                  and mc.uploads == [base[1], cand[1], base[1]] * 2
+                  and len(_table_rows(out, _V256)) == 2,
+                  f"rc={rc!r} uploads={len(mc.uploads)}")
+
+            # identical PRGs
+            client = make_client()
+            rc, out, mc = go(client, flat, cand_key="twin")
+            check(f"{tag}: identical PRGs refused before the lock or a write",
+                  rc == 2 and not client.events,
+                  f"rc={rc!r} events={client.events[:4]}")
+            rc, out, mc = go(make_client(), flat, cand_key="twin",
+                             more=["--allow-identical-prgs"])
+            check(f"{tag}: --allow-identical-prgs runs the self-comparison",
+                  rc in (0, None) and mc.uploads == [base[1]] * 3,
+                  f"rc={rc!r} uploads={len(mc.uploads)}")
+
+            foreign = 5 if dev == "C64U" else 64
+            client = make_client()
+            rc, out, mc = go(client, flat, speeds=f"16,{foreign}")
+            check(f"{tag}: foreign speed {foreign} refused before any config "
+                  f"write/reboot/upload", rc == 2 and not writes(client),
+                  f"rc={rc!r} writes={writes(client)}")
+
+        client_factory = next(iter(generations.values()))
+        _compare_start_legs(check, go, timing, client_factory)
+        _compare_floor_legs(check, go, timing, client_factory)
+        _compare_text_legs(check, go, timing, client_factory)
+
+        # a build without one of the labels the plan needs
+        for which in ("base", "cand"):
+            client = client_factory()
+            rc, out, mc = go(client, timing(*((1800, 30.0),) * 3),
+                             drop=(which, "sha2_len"))
+            check(f"compare: missing label in the {which} build refused "
+                  f"before the lock or a write",
+                  rc == 1 and not client.events and "sha2_len" in out,
+                  f"rc={rc!r} events={client.events[:4]}")
+
+        # Single-PRG mode: an empty --prg / --labels names no file.  It must
+        # not fall back to the default build and reboot the device.  The
+        # defaults point at real fixtures here, so a fallback would run.
+        defaults = {"PRG_PATH": base[0], "LABELS_PATH": base[0]}
+        rc, out, mc = go(client_factory(), [{"wall": 30.0}],
+                         args=[], extra=defaults)
+        check("single: no --prg/--labels benches the default build",
+              rc in (0, None) and mc.uploads == [base[1]],
+              f"rc={rc!r} uploads={mc.uploads}")
+        for opt in ("--prg", "--labels"):
+            client = client_factory()
+            rc, out, mc = go(client, [{"wall": 30.0}], args=[opt, ""],
+                             extra=defaults)
+            check(f'single: {opt} "" fails before the lock or a device write',
+                  rc not in (0, None) and not client.events,
+                  f"rc={rc!r} events={client.events[:4]}")
+
+        four = ["--baseline-prg", base[0], "--baseline-labels", base[0],
+                "--candidate-prg", cand[0], "--candidate-labels", cand[0]]
+        for what, args in (
+                ("three of the four options", four[:6]),
+                ("--prg beside compare options", four + ["--prg", base[0]]),
+                ("--labels beside compare options",
+                 four + ["--labels", base[0]]),
+                ("--allow-identical-prgs alone",
+                 ["--allow-identical-prgs"])):
+            client = client_factory()
+            rc, out, mc = go(client, [], args=args)
+            check(f"compare: {what} refused (rc 2), no device write",
+                  rc == 2 and not client.events,
+                  f"rc={rc!r} events={client.events[:4]}")
+        client = client_factory()
+        rc, out, mc = go(client, [], speeds="16,16")
+        check("compare: a repeated speed is refused (rc 2)",
+              rc == 2 and not client.events, f"rc={rc!r}")
 
 
 def _count_calls(code):
