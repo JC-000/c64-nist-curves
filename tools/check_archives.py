@@ -374,13 +374,13 @@ ZP_DEFAULT_SYMS = ZP_VERIFY_SYMS | ZP_COMB_SYMS
 # Values are the per-variant measurement: ZP by variant only (the profile does
 # not change which ZP scratch the field layer uses), REU banks and COLD by
 # variant AND profile (the onchip archives ship no reu_mul table and no
-# reu_mul_init body), RESIDENT by variant only (the four default/onchip pairs
-# measure within 0.3-1.3%, inside SPEC §5's ±5% band).
+# reu_mul_init body), RESIDENT by variant only (one figure covering the larger
+# of each default/onchip pair).
 MANIFEST_VALUES = {
     "nistcurves.a": {
         "LIB_NISTCURVES_ZP_USAGE_BYTES": 19,
         "LIB_NISTCURVES_REU_BANKS_USED": 0x07,
-        "LIB_NISTCURVES_RESIDENT_BYTES": 18250,
+        "LIB_NISTCURVES_RESIDENT_BYTES": 17050,
         "LIB_NISTCURVES_COLD_BYTES": 1850,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0007,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0007,
@@ -388,7 +388,7 @@ MANIFEST_VALUES = {
     "nistcurves-onchip.a": {
         "LIB_NISTCURVES_ZP_USAGE_BYTES": 19,
         "LIB_NISTCURVES_REU_BANKS_USED": 0x04,
-        "LIB_NISTCURVES_RESIDENT_BYTES": 18250,
+        "LIB_NISTCURVES_RESIDENT_BYTES": 17050,
         "LIB_NISTCURVES_COLD_BYTES": 1650,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0005,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0005,
@@ -396,7 +396,7 @@ MANIFEST_VALUES = {
     "nistcurves-p256-verify.a": {
         "LIB_NISTCURVES_ZP_USAGE_BYTES": 15,
         "LIB_NISTCURVES_REU_BANKS_USED": 0x03,
-        "LIB_NISTCURVES_RESIDENT_BYTES": 8800,
+        "LIB_NISTCURVES_RESIDENT_BYTES": 7800,
         "LIB_NISTCURVES_COLD_BYTES": 440,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0007,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0007,
@@ -404,7 +404,7 @@ MANIFEST_VALUES = {
     "nistcurves-p256-verify-onchip.a": {
         "LIB_NISTCURVES_ZP_USAGE_BYTES": 15,
         "LIB_NISTCURVES_REU_BANKS_USED": 0x00,
-        "LIB_NISTCURVES_RESIDENT_BYTES": 8800,
+        "LIB_NISTCURVES_RESIDENT_BYTES": 7800,
         "LIB_NISTCURVES_COLD_BYTES": 250,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0005,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0005,
@@ -447,7 +447,7 @@ MANIFEST_VALUES = {
         # placed: banks/RESIDENT are the full arm's; COLD is its (safe-
         # direction) upper bound, the archive's own cold set measuring 1406.
         "LIB_NISTCURVES_REU_BANKS_USED": 0x07,
-        "LIB_NISTCURVES_RESIDENT_BYTES": 18250,
+        "LIB_NISTCURVES_RESIDENT_BYTES": 17050,
         "LIB_NISTCURVES_COLD_BYTES": 1850,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0000,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0007,
@@ -455,12 +455,12 @@ MANIFEST_VALUES = {
     # P-256 comb archives (issue #117). REU banks: the comb bank $02 is
     # claimed in BOTH profiles (ec_precompute_256 populates it, the comb
     # evaluate loop DMA-fetches from it); onchip drops only the mul-table
-    # banks. RESIDENT is variant-shared (measured 8991 DMA / 9094 onchip,
-    # 1.1% apart); COLD splits per profile (the 186 B reu_mul_init delta).
+    # banks. RESIDENT is variant-shared (measured 8048 DMA / 8232 onchip);
+    # COLD splits per profile (the 186 B reu_mul_init delta).
     "nistcurves-p256-comb.a": {
         "LIB_NISTCURVES_ZP_USAGE_BYTES": 17,
         "LIB_NISTCURVES_REU_BANKS_USED": 0x07,
-        "LIB_NISTCURVES_RESIDENT_BYTES": 9300,
+        "LIB_NISTCURVES_RESIDENT_BYTES": 8300,
         "LIB_NISTCURVES_COLD_BYTES": 1060,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0007,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0007,
@@ -468,7 +468,7 @@ MANIFEST_VALUES = {
     "nistcurves-p256-comb-onchip.a": {
         "LIB_NISTCURVES_ZP_USAGE_BYTES": 17,
         "LIB_NISTCURVES_REU_BANKS_USED": 0x04,
-        "LIB_NISTCURVES_RESIDENT_BYTES": 9300,
+        "LIB_NISTCURVES_RESIDENT_BYTES": 8300,
         "LIB_NISTCURVES_COLD_BYTES": 870,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0005,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0005,

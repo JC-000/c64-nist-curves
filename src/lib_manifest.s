@@ -246,8 +246,8 @@
 ; -----------------------------------------------------------------------------
 ; FP_ONCHIP_MUL: the og_common row generator + gen_mul_row[_384] entry
 ; stubs (~250 B code) become verify-hot (the generator runs inside every
-; fp_mul/fp_sqr) while the six REU row-fetch sites drop out -- a net
-; delta inside the rounding, so both profiles share one figure. NOTE:
+; fp_mul/fp_sqr) while the five REU row-fetch sites drop out. Both
+; profiles share one figure, taken from the larger of the pair. NOTE:
 ; the generated 1 KB sqtab RAM table is verify-hot under
 ; this profile (the inline quarter-square reads it per product); it is
 ; excluded from the equate per the generated-RW-state rule above, so
@@ -260,22 +260,21 @@
 ; actually contribute, measured by od65 segment sums cross-validated
 ; against real `ld65 -m` links of a consumer against the built archive:
 ;
-;   LIB_P256_VERIFY_ONLY  ->  8700  (fp256/mod256/curve256/points256_core
-;                                    + ecdsa256_nocomb + mul_8x8; no comb,
-;                                    no P-384, no inv256)
-;   LIB_P384_VERIFY_ONLY  ->  8300  (the P-384 mirror of the above)
-;   LIB_P384_CURVE_ONLY   ->  the P-384 verify set + ecdsa384_msg.o (51 B);
-;                                    its own measurement is at its arm below
+;   LIB_P256_VERIFY_ONLY  ->  fp256/mod256/curve256/points256_core
+;                             + ecdsa256_nocomb + mul_8x8; no comb,
+;                             no P-384, no inv256
+;   LIB_P384_VERIFY_ONLY  ->  the P-384 mirror of the above
+;   LIB_P384_CURVE_ONLY   ->  the P-384 verify set + ecdsa384_msg.o (51 B)
 ;
-; Keyed on variant ALONE, like ZP_USAGE_BYTES and unlike REU_BANKS_USED /
-; COLD_BYTES: the four default/onchip archive pairs measure within
-; 83-103 B (0.3-1.3%) of each other -- the onchip row generator replaces
-; the six REU row-fetch sites at near-parity -- which is inside SPEC §5's
-; ±5% band, so each variant shares one figure across both profiles.
+; Each measurement is at its arm below. Keyed on variant ALONE, like
+; ZP_USAGE_BYTES and unlike REU_BANKS_USED / COLD_BYTES: the onchip member of
+; a default/onchip pair measures 140-184 B above the DMA one, so each variant
+; declares one figure that covers the larger.
 ; -----------------------------------------------------------------------------
 .ifndef LIB_NISTCURVES_RESIDENT_BYTES
   .if .defined(LIB_P256_VERIFY_ONLY)
-    LIB_NISTCURVES_RESIDENT_BYTES = 8800
+    ; Measured resident: 7571 DMA / 7755 onchip.
+    LIB_NISTCURVES_RESIDENT_BYTES = 7800
   .elseif .defined(LIB_P384_VERIFY_ONLY)
     LIB_NISTCURVES_RESIDENT_BYTES = 8450
   .elseif .defined(LIB_P384_CURVE_ONLY)
@@ -284,26 +283,14 @@
     ; bundled.)
     LIB_NISTCURVES_RESIDENT_BYTES = 8500
   .elseif .defined(LIB_P256_COMB_ONLY)
-    ; Issue #117: od65 segment sums (code+rodata) over the archive
-    ; members, minus the cold blocks itemized in the COLD arm below:
-    ;
-    ;   DMA arm    10036 total - 1045 cold = 8991 resident
-    ;   onchip arm  9953 total -  859 cold = 9094 resident
-    ;
-    ; The 103 B profile delta (1.1%) is safe-direction per SPEC §5, so
-    ; the variant shares one figure across both profiles like every
-    ; other variant. §6.6: next 256-byte boundary above the larger
-    ; measurement (9094) = 9216, margin +1.3% onchip / +2.5% DMA.
-    ; Issue #130 (SPEC v0.13.0 §8.2 completion confirm): +24 B fp256
-    ; (inline confirms) + 39 B nistcurves_reu_dma_wait (resident, both
-    ; profiles) + 6 B points256_comb -> 9060 DMA / 9163 onchip resident;
-    ; 9216 still covers both (+0.6% onchip). Pinned by check-archives.
-    LIB_NISTCURVES_RESIDENT_BYTES = 9300
+    ; Issue #117: code+rodata over the archive members, minus the cold
+    ; blocks itemized in the COLD arm below. Measured resident: 8048 DMA /
+    ; 8232 onchip. Pinned by check-archives.
+    LIB_NISTCURVES_RESIDENT_BYTES = 8300
   .else
-    ; Measured code+rodata, resident + cold: 19826 DMA / 19646 onchip. Less the
-    ; COLD arm below: 17986 / 17996. 18250 covers both. (27400 while sha384.o
-    ; was bundled.)
-    LIB_NISTCURVES_RESIDENT_BYTES = 18250
+    ; Measured resident (code+rodata less the COLD arm below): 16876 DMA /
+    ; 17016 onchip. 17050 covers both. (27400 while sha384.o was bundled.)
+    LIB_NISTCURVES_RESIDENT_BYTES = 17050
   .endif
 .endif
 

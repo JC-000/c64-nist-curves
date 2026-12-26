@@ -908,16 +908,16 @@ switch:
 
   | Archive | `-D` switch(es) | `ZP_USAGE_BYTES` | `REU_BANKS_USED` | `SHARED_PRIMITIVES` | `SHARED_CONSUMES` | `RESIDENT_BYTES` | `COLD_BYTES` | precalc rows |
   |---|---|---:|---|---|---|---:|---:|---|
-  | `nistcurves.a` | (default) | 19 | `$07` | `$0007` | `$0007` | 18250 | 1850 | sqtab, reu_mul, lim_lee_comb_p256, lim_lee_comb_p384 (4) |
-  | `nistcurves-onchip.a` | `FP_ONCHIP_MUL` | 19 | `$04` | `$0005` | `$0005` | 18250 | 1650 | sqtab, lim_lee_comb_p256, lim_lee_comb_p384 (3) |
-  | `nistcurves-p256-verify.a` | `LIB_P256_VERIFY_ONLY` | 15 | `$03` | `$0007` | `$0007` | 8800 | 440 | sqtab, reu_mul (2) |
-  | `nistcurves-p256-verify-onchip.a` | `LIB_P256_VERIFY_ONLY` + `FP_ONCHIP_MUL` | 15 | `$00` | `$0005` | `$0005` | 8800 | 250 | sqtab (1) |
+  | `nistcurves.a` | (default) | 19 | `$07` | `$0007` | `$0007` | 17050 | 1850 | sqtab, reu_mul, lim_lee_comb_p256, lim_lee_comb_p384 (4) |
+  | `nistcurves-onchip.a` | `FP_ONCHIP_MUL` | 19 | `$04` | `$0005` | `$0005` | 17050 | 1650 | sqtab, lim_lee_comb_p256, lim_lee_comb_p384 (3) |
+  | `nistcurves-p256-verify.a` | `LIB_P256_VERIFY_ONLY` | 15 | `$03` | `$0007` | `$0007` | 7800 | 440 | sqtab, reu_mul (2) |
+  | `nistcurves-p256-verify-onchip.a` | `LIB_P256_VERIFY_ONLY` + `FP_ONCHIP_MUL` | 15 | `$00` | `$0005` | `$0005` | 7800 | 250 | sqtab (1) |
   | `nistcurves-p384-verify.a` | `LIB_P384_VERIFY_ONLY` | 15 | `$03` | `$0007` | `$0007` | 8450 | 440 | sqtab, reu_mul (2) |
   | `nistcurves-p384-verify-onchip.a` | `LIB_P384_VERIFY_ONLY` + `FP_ONCHIP_MUL` | 15 | `$00` | `$0005` | `$0005` | 8450 | 250 | sqtab (1) |
   | `nistcurves-p384-curve.a` | `LIB_P384_CURVE_ONLY` | 15 | `$03` | `$0007` | `$0007` | 8500 | 440 | sqtab, reu_mul (2) |
   | `nistcurves-p384-curve-onchip.a` | `LIB_P384_CURVE_ONLY` + `FP_ONCHIP_MUL` | 15 | `$00` | `$0005` | `$0005` | 8500 | 250 | sqtab (1) |
-  | `nistcurves-p256-comb.a` | `LIB_P256_COMB_ONLY` | 17 | `$07` | `$0007` | `$0007` | 9300 | 1060 | sqtab, reu_mul, lim_lee_comb_p256 (3) |
-  | `nistcurves-p256-comb-onchip.a` | `LIB_P256_COMB_ONLY` + `FP_ONCHIP_MUL` | 17 | `$04` | `$0005` | `$0005` | 9300 | 870 | sqtab, lim_lee_comb_p256 (2) |
+  | `nistcurves-p256-comb.a` | `LIB_P256_COMB_ONLY` | 17 | `$07` | `$0007` | `$0007` | 8300 | 1060 | sqtab, reu_mul, lim_lee_comb_p256 (3) |
+  | `nistcurves-p256-comb-onchip.a` | `LIB_P256_COMB_ONLY` + `FP_ONCHIP_MUL` | 17 | `$04` | `$0005` | `$0005` | 8300 | 870 | sqtab, lim_lee_comb_p256 (2) |
 
   **What the two byte figures cover.** Per SPEC §5, `RESIDENT_BYTES` and
   `COLD_BYTES` are **code + rodata only**. RW scratch (the `*_BSS`
@@ -927,13 +927,13 @@ switch:
   budgeted separately — see the §8.3 memory map. Worked example for the
   archive most consumers link, measured with `od65 --dump-segments` over
   the extracted members of `build/lib/nistcurves-p256-verify.a`:
-  `P256_CODE` + `MUL_CODE` + `P256_RODATA` = **9075** B code + rodata,
-  against a declared `RESIDENT + COLD` of 8800 + 440 = 9240 — **165 B of
+  `P256_CODE` + `MUL_CODE` + `P256_RODATA` = **8009** B code + rodata,
+  against a declared `RESIDENT + COLD` of 7800 + 440 = 8240 — **231 B of
   headroom**. Add 1353 B BSS (`data_p256.o` 1314 + `data_shared.o` 36 +
   `data_reu_wait.o` 3), 512 B of DMA landing pages, and 1024 B of `sqtab` if
   no sibling library already owns it, and total RAM for that archive is
-  10940 B, or 11964 B
-  counting `sqtab` — not the 18250 the *whole-library* manifest reports.
+  9874 B, or 10898 B
+  counting `sqtab` — not the 17050 the *whole-library* manifest reports.
   Since v0.9.0 (issue #90) each archive links its own
   `lib_manifest_<variant>.o`, so read the row above for the archive you
   actually link rather than the default one.
@@ -947,7 +947,7 @@ switch:
   sides were the table: **six of the (then) twelve archives were understating
   their footprint** by 5 to 72 bytes when the measurement leg was first
   run, in the direction that lets a consumer's fit check pass while the
-  library overruns their region. The eleven now carry 1.0-3.7% headroom.
+  library overruns their region. The eleven now carry 0.6-3.4% headroom.
   A segment the classification does not recognise fails the check rather
   than being silently omitted, so a new segment cannot escape the
   accounting.
@@ -1185,7 +1185,7 @@ issue #83 and c64-x25519 `docs/design/issue_72_onchip_mul.md`.
 - **Resident/cold (§5):** the row generator (~250 B) becomes verify-hot
   and the REU row-fetch path drops out — a net delta inside the §5
   rounding, so `RESIDENT_BYTES` still shares one figure across both
-  profiles for a given variant (18250 for the full archive; see §8.4 for
+  profiles for a given variant (17050 for the full archive; see §8.4 for
   the per-variant figures). `COLD_BYTES` does **not** share across
   profiles: every default/onchip pair differs by ~186-200 B, the
   boot-only `reu_mul_init` body present in every DMA-profile archive and
@@ -1384,7 +1384,7 @@ tables. (A P-256-comb-only archive has no P-384 table to check against.)
 ```asm
 .import LIB_NISTCURVES_REU_BANKS_USED       ; bitmask, default $07 ($00-$07 depending on archive, §8.4)
 .import LIB_NISTCURVES_ZP_USAGE_BYTES       ; default 19, 15-17 for the minimal archives (§8.4)
-.import LIB_NISTCURVES_RESIDENT_BYTES       ; default 18250
+.import LIB_NISTCURVES_RESIDENT_BYTES       ; default 17050
 .import LIB_NISTCURVES_COLD_BYTES           ; default 1850 (1650 under FP_ONCHIP_MUL; §8.4)
 .import LIB_NISTCURVES_SHARED_PRIMITIVES    ; standalone default $0007
                                             ; (sqtab | reu_mul | ct_mul_8x8);
