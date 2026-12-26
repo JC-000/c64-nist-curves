@@ -12,19 +12,19 @@
 ;       floor. On U64E fw 3.15 @ 48 MHz, no settle = silent wrong crypto; a delay alone fixes
 ;       it. No measurement says which next access is sensitive: a REU register write or the
 ;       first landing-buffer read (contract#144). The asserts below measure ONLY the write
-;       distance (the fp_sqr diagonal reads the buffer ~15 cy after execute). Measured
+;       distance (the fp_sqr_384 diagonal reads the buffer ~15 cy after execute). Measured
 ;       floor: >= 49 cycles @ 48 MHz, U64E fw 3.15. UNBRACKETED at 64 MHz.
 ;
 ; Two forms, chosen per site by how soon the NEXT REU register access is:
 ;
-;   REU_DMA_CONFIRM   -- hot sites (the six fp_mul / fp_sqr row fetches).
+;   REU_DMA_CONFIRM   -- hot sites (the five fp_mul / fp_sqr row fetches).
 ;       Inline `bit reu_status / bvs done` (7 cycles, A/X/Y preserved --
 ;       BIT copies bit 6 into V without touching A; the read clears bits
 ;       5-7 as the clause notes). Only if bit 6 is clear does it fall into
 ;       the bounded spin + settle routine. Obligation (b) is met
 ;       STRUCTURALLY at these sites: the next REU register write is the
 ;       next row fetch, and the accumulate body between them is >= ~80
-;       cycles even on the shortest path (fp_sqr diagonal), i.e. above the
+;       cycles even on the shortest path (fp_sqr_384 diagonal), i.e. above the
 ;       48 MHz floor with margin. If a 64 MHz bracket ever exceeds that
 ;       distance, switch these sites to the jsr form.
 ;
@@ -56,8 +56,9 @@
 ; if a 64 MHz bracket exceeds the hot sites' distance, switch them to the
 ; jsr form rather than raising this constant.
 ; Measured margins (2026-08-28, negative test by inflating the floor): the
-; diagonal-squaring sites trip between 60 and 70 B (tightest), fp_mul's
-; between 100 and 120, fp_sqr's between 120 and 140 -- in both curves.
+; fp_sqr_384's diagonal site trips between 60 and 70 B (tightest), fp_mul's
+; between 100 and 120, fp_sqr_384's cross site between 120 and 140.
+; P-256 fp_sqr has one site, asserted to its fold branch: 114 B.
 ; `.ifndef` so the negative test (ca65 -D REU_SETTLE_FLOOR_CYCLES_48MHZ=<n>)
 ; can prove the asserts fire and measure each site's margin; NOT a consumer
 ; knob -- the floor is a measurement, not a preference.
