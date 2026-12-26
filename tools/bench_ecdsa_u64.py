@@ -904,8 +904,11 @@ def main():
     if args.allow_identical_prgs and not compare:
         print("ERROR: --allow-identical-prgs applies to compare mode only")
         sys.exit(2)
-    args.prg = args.prg or PRG_PATH
-    args.labels = args.labels or LABELS_PATH
+    # "is None": an explicit --prg "" must fail on open, not bench the default.
+    if args.prg is None:
+        args.prg = PRG_PATH
+    if args.labels is None:
+        args.labels = LABELS_PATH
     args.poll_interval = COMPARE_POLL_INTERVAL if compare else None
 
     host = os.environ.get("U64_HOST")

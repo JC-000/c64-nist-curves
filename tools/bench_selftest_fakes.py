@@ -869,7 +869,7 @@ def compare_legs(check, generations):
         base, cand = files["base"], files["cand"]
 
         def go(client, boots, speeds="16", cand_key="cand", more=(),
-               args=None, script_plan=plan):
+               args=None, script_plan=plan, extra=None, make_labels=None):
             labels = {base[1]: FakeLabels(), cand[1]: FakeLabels()}
             labels[cand[1]].next = 0x6000
             by_path = {base[0]: labels[base[1]], cand[0]: labels[cand[1]],
@@ -890,7 +890,8 @@ def compare_legs(check, generations):
                 tool, machine, client, plan=script_plan, single=False,
                 argv=[*args, "--speeds", speeds, *more],
                 extra={"acquire_device_lock_or_exit": lock,
-                       "Labels": _Obj(from_file=lambda p: by_path[p])})
+                       "Labels": _Obj(from_file=lambda p: by_path[p]),
+                       **(extra or {})})
             return rc, out, machine
 
         def timing(b1, c, b2, **kw):
@@ -1024,6 +1025,23 @@ def compare_legs(check, generations):
 
         client_factory = next(iter(generations.values()))
         _compare_start_legs(check, go, timing, client_factory)
+
+        # Single-PRG mode: an empty --prg / --labels names no file.  It must
+        # not fall back to the default build and reboot the device.  The
+        # defaults point at real fixtures here, so a fallback would run.
+        defaults = {"PRG_PATH": base[0], "LABELS_PATH": base[0]}
+        rc, out, mc = go(client_factory(), [{"wall": 30.0}],
+                         args=[], extra=defaults)
+        check("single: no --prg/--labels benches the default build",
+              rc in (0, None) and mc.uploads == [base[1]],
+              f"rc={rc!r} uploads={mc.uploads}")
+        for opt in ("--prg", "--labels"):
+            client = client_factory()
+            rc, out, mc = go(client, [{"wall": 30.0}], args=[opt, ""],
+                             extra=defaults)
+            check(f'single: {opt} "" fails before the lock or a device write',
+                  rc not in (0, None) and not client.events,
+                  f"rc={rc!r} events={client.events[:4]}")
 
         four = ["--baseline-prg", base[0], "--baseline-labels", base[0],
                 "--candidate-prg", cand[0], "--candidate-labels", cand[0]]
