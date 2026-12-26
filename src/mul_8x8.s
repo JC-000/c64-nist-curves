@@ -470,8 +470,8 @@ reu_fetch_mul_row:
 ;   - one product a*v per byte value v in the staged src buffer [0..X]
 ;     (zero bytes skipped: the inner loops' beq fast-path never reads
 ;     index 0)
-;   - the diagonal entry at index nistcurves_mul_cached_a (a*a; the fp_sqr diagonal
-;     pass reads it, and in fp_sqr nistcurves_mul_cached_a is itself a src byte)
+;   - the diagonal entry at index nistcurves_mul_cached_a (a*a; fp_sqr folds it
+;     in as a_i^2, nistcurves_mul_cached_a being a src byte there)
 ; Entries at all other indices are left stale from previous rows; the
 ; consumers above never read them for the current row.
 ;
@@ -483,11 +483,12 @@ reu_fetch_mul_row:
 ; placeholder operand $FFFF below is ALWAYS overwritten before the loop
 ; runs.
 ;
-; Input:  X = last source-buffer index (31 for P-256, 47 for P-384)
-;         og_src_ld+1/+2 = staged-src buffer address (patched by stub)
+; Input:  X = last index into the staged-src window (fp_mul: 31 / 47 over the
+;         whole buffer; fp_sqr: 30-i / 46-i, clamped to 0, over bytes i+1..top)
+;         og_src_ld+1/+2 = window base address (patched by stub or fp_sqr)
 ;         nistcurves_mul_cached_a = row multiplicand a
 ; Clobbers: A, X, Y, poly_prod_lo/hi, ct_mul_8x8 scratch + SMC sites.
-;   All five call sites (fp256.s two, fp384.s three) reload X and Y after
+;   All four call sites (fp256.s two, fp384.s two) reload X and Y after
 ;   the (former) fetch block, so the wider clobber set vs the DMA path
 ;   (A only) is safe.
 ; =============================================================================

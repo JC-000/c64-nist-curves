@@ -54,11 +54,11 @@ from audit_common import (  # noqa: E402
 VERBOSE = False
 RANDOM_CASES = 20
 
-# Squaring whose diagonal carry ripples past an $FF byte, i.e. takes the
-# loop-back branch of @diag_prop in fp_sqr_384. Random operands miss it in
-# about 9% of runs. Here the low diagonal (0x81^2) carries into byte 2, which
-# the doubled cross term (2*0x81*0xFE = 0xFFFC at byte 1) left at $FF.
-SQR_RIPPLE = 0xFE81
+# Squaring whose halved-diagonal carry ripples past an $FF byte, i.e. takes
+# the loop-back branch of @sqr_fold_prop in fp_sqr_384. Here row 0's cross
+# term a_0*a_4 = 0xFF*0x01 leaves byte 4 at $FF, and row 1's fold at bytes
+# 2..3 carries into it.
+SQR_RIPPLE = 0x100EACCFF
 
 
 # ============================================================================
