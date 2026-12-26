@@ -1186,6 +1186,13 @@ def compare_legs(check, generations):
         check("single: no --prg/--labels benches the default build",
               rc in (0, None) and mc.uploads == [base[1]],
               f"rc={rc!r} uploads={mc.uploads}")
+        # Single-PRG mode prints the wall-clock from after the hijack and the
+        # resume: a reply 2 s late on the hijack write is not in it.
+        rc, out, mc = go(client_factory(), [{"wall": 30.0, "reply_late": 2.0}],
+                         args=[], extra=defaults)
+        line = _call_line(out, _V256)
+        check("single: the printed wall excludes the hijack round trip",
+              "[wall 28.0s]" in line, f"line={line!r}")
         for opt in ("--prg", "--labels"):
             client = client_factory()
             rc, out, mc = go(client, [{"wall": 30.0}], args=[opt, ""],

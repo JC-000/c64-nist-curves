@@ -56,6 +56,10 @@ Compare mode (baseline versus candidate, one invocation, one DeviceLock hold):
   (even if a retry then passed), or that any run did not measure, is
   UNVERIFIED with no delta, and the exit status is 1.  Byte-identical PRGs
   are refused unless --allow-identical-prgs asks for a noise calibration.
+  Reading a result: the noise floor is a single B1-B2 sample, so one verdict
+  is not enough to act on.  Require agreement across at least two invocations,
+  plus a calibration run on identical PRGs.  Exit status 0 is not a keep
+  signal: INCONSISTENT, WITHIN-NOISE and SLOWER also exit 0.
   A jiffy figure marked '*' passed after a retry following an exception
   (verdict kept); '!' passed after a retry following a gate mismatch (the row
   is UNVERIFIED).
@@ -846,7 +850,11 @@ def parse_args():
         epilog="Compare mode (all four --baseline-*/--candidate-* options) "
                "runs baseline, candidate, baseline under one DeviceLock hold "
                "and costs 3 reboot+upload cycles per speed (6 with the "
-               "default --speeds), against 1 per speed otherwise.")
+               "default --speeds), against 1 per speed otherwise. Its noise "
+               "floor is a single B1-B2 sample: a verdict needs agreement "
+               "across at least two invocations plus an identical-PRG "
+               "calibration run. Exit status 0 is not a keep signal "
+               "(INCONSISTENT also exits 0).")
     p.add_argument("--speeds", type=str, default="16,48",
                    help="Comma-separated speeds in MHz (default: 16,48).")
     p.add_argument("--init-timeout", type=float, default=360.0)
