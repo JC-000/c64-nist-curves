@@ -287,8 +287,9 @@
     ; 8232 onchip. Pinned by check-archives.
     LIB_NISTCURVES_RESIDENT_BYTES = 8300
   .else
-    ; Measured resident (code+rodata less the COLD arm below): 16855 DMA /
-    ; 17037 onchip. 17050 covers both. (27400 while sha384.o was bundled.)
+    ; Measured resident (code+rodata less the measured cold set, not the
+    ; declared COLD figure): 16855 DMA / 17037 onchip. 17050 covers both.
+    ; (27400 while sha384.o was bundled.)
     LIB_NISTCURVES_RESIDENT_BYTES = 17050
   .endif
 .endif

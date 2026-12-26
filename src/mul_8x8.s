@@ -464,28 +464,31 @@ reu_fetch_mul_row:
 ; og_common - FP_ONCHIP_MUL shared row-generation loop (issue #69: REU DMA
 ;   stall is wall-clock-anchored and caps turbo scaling)
 ;
-; Instead of DMA-fetching the full 512 B a-row, compute on-chip -- via
-; ct_mul_8x8 -- exactly the nistcurves_mul_dma_lo/hi entries the fp_mul / fp_sqr
-; inner loops will read for the current row:
-;   - one product a*v per byte value v in the staged src buffer [0..X]
-;     (zero bytes skipped: the inner loops' beq fast-path never reads
-;     index 0)
-;   - the diagonal entry at index nistcurves_mul_cached_a (a*a; fp_sqr folds it
-;     in as a_i^2, nistcurves_mul_cached_a being a src byte there)
+; Instead of DMA-fetching the full 512 B a-row, compute on-chip the
+; nistcurves_mul_dma_lo/hi entries that the fp_mul / fp_sqr code will read
+; for the current row:
+;   - one product a*v per non-zero byte value v in the window
+;     og_src_ld[0..X], by the inline quarter-square below (zero bytes
+;     skipped: the inner loops' beq fast-path never reads index 0)
+;   - the a*a entry at index nistcurves_mul_cached_a, by ct_mul_8x8
+;     (fp_sqr folds it in as a_i^2, nistcurves_mul_cached_a being a src
+;     byte there; fp_mul computes it too)
 ; Entries at all other indices are left stale from previous rows; the
-; consumers above never read them for the current row.
+; callers never read them for the current row.
 ;
-; Entry points live with their curve objects so no cross-curve import
+; The entry stubs live with their curve objects so no cross-curve import
 ; leaks into this object (archive linkability, SPEC §6 / check-archives):
-; fp256.s `gen_mul_row` and fp384.s `gen_mul_row_384` are 6-instruction
-; stubs that SMC-patch the og_src_ld operand to their own staged-src
-; buffer (nistcurves_mul_src2_buf / mul_src2_buf_384) and jmp og_common. The
-; placeholder operand $FFFF below is ALWAYS overwritten before the loop
-; runs.
+; fp256.s `gen_mul_row` and fp384.s `gen_mul_row_384`, used by fp_mul /
+; fp_mul_384, SMC-patch the og_src_ld operand to their own staged-src
+; buffer (nistcurves_mul_src2_buf / mul_src2_buf_384) and jmp og_common.
+; fp_sqr / fp_sqr_384 patch the operand themselves, to the buffer + i + 1,
+; and jsr og_common directly. The placeholder operand $FFFF below is ALWAYS
+; overwritten before the loop runs.
 ;
 ; Input:  X = last index into the staged-src window (fp_mul: 31 / 47 over the
 ;         whole buffer; fp_sqr: 30-i / 46-i, clamped to 0, over bytes i+1..top)
-;         og_src_ld+1/+2 = window base address (patched by stub or fp_sqr)
+;         og_src_ld+1/+2 = window base address (patched by a stub, fp_sqr
+;         or fp_sqr_384)
 ;         nistcurves_mul_cached_a = row multiplicand a
 ; Clobbers: A, X, Y, poly_prod_lo/hi, ct_mul_8x8 scratch + SMC sites.
 ;   All four call sites (fp256.s two, fp384.s two) reload X and Y after
