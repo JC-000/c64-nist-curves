@@ -949,7 +949,7 @@ returns to BASIC after hashing must restore them.
 
 ### Calling contract / re-entrancy
 Library routines are NOT re-entrant. The multiply DMA buffers
-(`mul_dma_lo`/`mul_dma_hi` at $7a00/$7b00 in the current build; see
+(`mul_dma_lo`/`mul_dma_hi` at $7600/$7700 in the current build; see
 `build/labels.txt`), the `mul_cached_a`/
 `mul_src2_buf` scratch, and the `fp_src1`/`fp_src2`/`fp_dst`/`fp_misc`
 zero-page slots are all clobbered by every field operation and are

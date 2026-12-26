@@ -265,14 +265,10 @@ sq_i:   .res 2, 0              ; 16-bit index counter (0..511)
 ; x25519's deferring arm already imports it; a SPEC PR enumerating the §8.3
 ; provider surface explicitly is in flight upstream.
 ;
-; fp256.s/fp384.s also use the pair as plain diagonal-squaring scratch
-; (write-then-read within one fp_sqr call, independent of ct_mul_8x8).
-; Under deferral those references resolve to the provider's cells, which is
-; harmless on this single-threaded, non-re-entrant library (the earlier
-; comment's fear -- "a deferred buffer points our field arithmetic at
-; another library's memory" -- is the v0.9.1 mul_src2_buf rule, which
-; protects private STAGING buffers; the product cells are the body's
-; OUTPUT interface, where sharing is the whole point).
+; fp256.s/fp384.s do not reference the pair (their squaring scratch moved to
+; data_p256.s / data_p384.s, issue #155). Sharing the provider's cells is
+; harmless on this single-threaded, non-re-entrant library: they are the
+; body's OUTPUT interface, not a private staging buffer.
 ;
 ; Consequence for the §6.3 APP_OWNED archives: poly_prod_lo/hi become
 ; documented unresolved externals there (the app's provider exports them,
@@ -491,8 +487,9 @@ reu_fetch_mul_row:
 ;         og_src_ld+1/+2 = staged-src buffer address (patched by stub)
 ;         nistcurves_mul_cached_a = row multiplicand a
 ; Clobbers: A, X, Y, poly_prod_lo/hi, ct_mul_8x8 scratch + SMC sites.
-;   All six call sites reload X and Y after the (former) fetch block, so
-;   the wider clobber set vs the DMA path (A only) is safe.
+;   All five call sites (fp256.s two, fp384.s three) reload X and Y after
+;   the (former) fetch block, so the wider clobber set vs the DMA path
+;   (A only) is safe.
 ; =============================================================================
 .import nistcurves_mul_dma_lo, nistcurves_mul_dma_hi
 .export og_common, og_src_ld
