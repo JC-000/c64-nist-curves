@@ -583,6 +583,7 @@ P384_JOINT_FAST = frozenset((
     "u1 = 1, u2 = 2 (short scalars): VALID",
     "u1 = 2^(bits-2), u2 = 3: VALID",
     "u1 = 2^(bits-1), u2 = 3: VALID",
+    "u1 = 3, u2 = 2^(bits-1): VALID",
     "last add is acc + -(G+Q): R = infinity INVALID",
 ))
 
@@ -643,6 +644,7 @@ def joint_cases(curve, rng):
     # The first ladder bit set for certain: a random scalar has it only half
     # the time.
     add("u1 = 2^(bits-1), u2 = 3", 1 << (nbits - 1), 3, d)
+    add("u1 = 3, u2 = 2^(bits-1)", 3, 1 << (nbits - 1), d)
 
     # A proper prefix (a, b) of (u1, u2) with a + d*b = 0 (mod n).
     for plen, tlen in [(128, nbits - 128), (2, nbits - 2), (nbits - 9, 8)]:
