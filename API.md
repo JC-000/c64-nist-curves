@@ -1074,7 +1074,9 @@ the joint ladder computes no separate `u1·G`).
 
 The joint ladder (both curves) converts `G+Q` to affine once (one extra field
 inversion), then does one doubling per scalar bit and a mixed addition
-wherever either scalar has that bit set. It preserves the caller's
+wherever either scalar has that bit set. If `Q = -G`, `G+Q` is the point at
+infinity and has no affine form: the ladder records that and adds nothing
+where both scalars have the bit set. It preserves the caller's
 `ec_affine_x` / `ec_affine_y` (`ec384_affine_x` / `_y`), parking them in
 `ec_base_x` / `ec_base_y` (`ec_base384_x` / `_y`).
 
