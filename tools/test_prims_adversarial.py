@@ -608,17 +608,108 @@ def sqr_edge_operands(nb, p, rng):
     # Row i's last cross product is (i, top). The two values differ, so the
     # row entry for the top byte is not the one the a*a head writes anyway:
     # an on-chip row generator one byte short reads a stale entry.
-    for i in (0, 1, 15, nb - 2):
+    # nb//2 - 1 is 15 for P-256 and 23 for P-384; 15 is kept for both.
+    for i in sorted({0, 1, 15, nb // 2 - 1, nb - 2}):
         out.append((f"pair byte[{i}]=B5, byte[{nb - 1}]=C7",
                     (0xB5 << (8 * i)) | (0xC7 << (8 * (nb - 1)))))
     out.append(("all-FF, top byte FE", W ^ (1 << (8 * (nb - 1)))))
     return out
 
 
+# Guard bytes around the wide product (group 16). Per curve: the labels the
+# four bytes below the buffer and the first byte above it are expected to be,
+# as {offset from the wide buffer: (label, offset into it)}. A PRG that lays
+# them out differently fails the layout row instead of being poked blind.
+#
+# Below, what each byte gets:
+#   "zero"  wide-4..-2 (P-384), wide-4 (P-256): zero pad of the routine's own
+#           copy of the operand. Written at entry, so it must read 0 on exit.
+#   "snap"  P-256 wide-3..-2 (REU wait counter) and wide-1 (the sticky
+#           nistcurves_reu_dma_timeout): live state, not planted. Read before,
+#           compared for equality after, then written back.
+#   "carry" P-384 wide-1 (fp384_sqr_pairs): $FF is planted. The routine writes
+#           it before it reads it and rewrites it after row 0, so its exit value
+#           shows nothing; a stray add into it in row 0 carries out of the
+#           planted $FF into byte 0 of the product.
+# Above, four bytes are planted and compared, then restored: fp384_tmp1 on
+# P-384 (both variants; nothing in either routine uses it) and fp_r0 on P-256
+# (fp_sqr only: fp_mod_sqr writes its result there, so it is not checked).
+SQR_GUARD_LAYOUT = {
+    "p256": ({-4: ("nistcurves_mul_src2_buf", 34, "zero"),
+              -3: ("nistcurves_reu_wait_cnt", 0, "snap"),
+              -2: ("nistcurves_reu_wait_cnt", 1, "snap"),
+              -1: ("nistcurves_reu_dma_timeout", 0, "snap")}, "fp_r0"),
+    "p384": ({-4: ("mul_src2_buf_384", 48, "zero"),
+              -3: ("mul_src2_buf_384", 49, "zero"),
+              -2: ("mul_src2_buf_384", 50, "zero"),
+              -1: ("fp384_sqr_pairs", 0, "carry")}, "fp384_tmp1"),
+}
+SQR_ABOVE = bytes([0xA5, 0x5A, 0xA5, 0x5A])
+# Planted after the operand, so a row past the top one has a non-zero a_i.
+SQR_TAIL = bytes([0xC3, 0xB7, 0xD9, 0xEB])
+
+
+def sqr_guarded_call(D, curve, routine, a, result, check_above, carry=0xFF):
+    """jsr routine on operand a with guard bytes around the wide product.
+    Returns (value of the result buffer, list of guard violations).
+
+    The operand sits in tmp2, not tmp1: on P-384 tmp1 starts at the byte above
+    fp384_wide and has to be free for planting."""
+    c, t, nb = D.c, D.t, D.nb
+    below, above_lab = SQR_GUARD_LAYOUT[curve]
+    wide = D.L[c["wide"]]
+    op = D.L[c["tmp2"]]
+    above = wide + 2 * nb
+
+    write_bytes(t, D.L["nistcurves_mul_dma_lo"], b"\xA5" * 256)
+    write_bytes(t, D.L["nistcurves_mul_dma_hi"], b"\xA5" * 256)
+    D.wfe(c["tmp2"], a)
+    write_bytes(t, op + nb, SQR_TAIL)
+    D.wfe(c["r0"], 0xDEADBEEF)
+    D.ptrs(src1=c["tmp2"], dst=c["tmp1"])
+
+    saved_below = bytes(read_bytes(t, wide - 4, 4))
+    saved_above = bytes(read_bytes(t, above, 4))
+    for off, (_, _, kind) in below.items():
+        if kind == "carry":
+            write_bytes(t, wide + off, bytes([carry]))
+        elif kind == "zero":
+            write_bytes(t, wide + off, b"\xA5")
+    if check_above:
+        write_bytes(t, above, SQR_ABOVE)
+
+    jsr(t, D.L[routine], timeout=T_FIELD)
+    value = D.rfe(result[0], result[1])
+
+    bad = []
+    now = bytes(read_bytes(t, wide - 4, 4))
+    for off, (lab, i, kind) in below.items():
+        if kind == "carry":
+            continue
+        want = 0 if kind == "zero" else saved_below[4 + off]
+        if now[4 + off] != want:
+            bad.append(f"wide{off} ({lab}+{i}): {now[4 + off]:#04x}, "
+                       f"want {want:#04x}")
+    write_bytes(t, wide - 4, saved_below)
+    if check_above:
+        got = bytes(read_bytes(t, above, 4))
+        if got != SQR_ABOVE:
+            bad.append(f"wide+{2 * nb}.. ({above_lab}): {got.hex()}, "
+                       f"want {SQR_ABOVE.hex()}")
+        write_bytes(t, above, saved_above)
+    got = bytes(read_bytes(t, op, nb + 4))
+    if got != le(a, nb) + SQR_TAIL:
+        bad.append(f"operand {c['tmp2']} or the bytes after it changed: "
+                   f"{got.hex()}")
+    return value, bad
+
+
 def sqr_edge_section(S, D, curve, rng):
     """fp_sqr (raw product in fp_wide) and fp_mod_sqr on the operands above.
     The multiply landing pages are poisoned first, so a row entry the
-    squaring reads but did not fetch/generate shows up.
+    squaring reads but did not fetch/generate shows up. Every call also gets
+    a "guard" row: writes just outside the wide product and into the operand
+    (SQR_GUARD_LAYOUT).
 
     The test PRGs put nistcurves_mul_src2_buf at the start of a page, so the
     page carry in P-256 fp_sqr's onchip row-address patch (`adc #0` after
@@ -630,28 +721,58 @@ def sqr_edge_section(S, D, curve, rng):
     and run this group with C64_PRG_NAME=sqrcarry/nist-curves-onchip.prg,
     C64_LABELS_NAME=sqrcarry/labels_onchip.txt, C64_SKIP_BUILD=1,
     C64_INIT_TIMEOUT=1800, --only=16-sqr-edges. All rows pass; with the carry
-    dropped from the source, p256 rows (p-1, the sparse ones) fail."""
+    dropped from the source, p256 rows (p-1, the sparse ones) fail.
+
+    The same patch in fp_sqr_384 (mul_src2_buf_384) is exercised the same way
+    with `start = $781C` (buffer at $7FE8, the row address crosses at i=23):
+    dropping its `adc #0` fails p384 rows (the sparse ones, pair (46, 47))."""
     c = D.c
     p, nb = c["p"], c["nb"]
     sec = f"field-{curve}/16-sqr-edges"
     t = D.t
     suffix = "" if curve == "p256" else "_384"
     D.modp()
+    below, above_lab = SQR_GUARD_LAYOUT[curve]
+    wide = D.L[c["wide"]]
+    moved = [f"{lab}+{i} is not wide{off}" for off, (lab, i, _) in below.items()
+             if D.L[lab] + i != wide + off]
+    if D.L[above_lab] != wide + 2 * nb:
+        moved.append(f"{above_lab} is not wide+{2 * nb}")
+    S.case(sec, "guard layout: neighbours of the wide product", [], moved)
+    if moved:
+        return
+
     for lab, a in sqr_edge_operands(nb, p, rng):
+        for name, routine, result, expected, check_above in (
+                (f"fp_sqr{suffix}", "fp_sqr" + suffix,
+                 (c["wide"], 2 * nb), a * a, True),
+                (f"mod_sqr{suffix}", c["mod_sqr"],
+                 (c["r0"], nb), (a * a) % p, curve == "p384")):
+            seen = []
 
-        def raw(a=a):
-            write_bytes(t, D.L["nistcurves_mul_dma_lo"], b"\xA5" * 256)
-            write_bytes(t, D.L["nistcurves_mul_dma_hi"], b"\xA5" * 256)
-            D.wfe(c["tmp1"], a)
-            D.ptrs(src1=c["tmp1"], dst=c["tmp3"])
-            jsr(t, D.L["fp_sqr" + suffix], timeout=T_FIELD)
-            return D.rfe(c["wide"], 2 * nb)
+            def run(carry=0xFF, routine=routine, result=result, a=a,
+                    check_above=check_above):
+                return sqr_guarded_call(D, curve, routine, a, result,
+                                        check_above, carry)
 
-        S.timed(sec, f"fp_sqr{suffix} {lab}", raw, a * a, transport=t,
-                detail={"a": hex(a)})
-        S.timed(sec, f"mod_sqr{suffix} {lab}",
-                lambda a=a: D.unop_r0("mod_sqr", a, timeout=T_FIELD),
-                (a * a) % p, transport=t, detail={"a": hex(a)})
+            def first(run=run, seen=seen):
+                value, bad = run()
+                seen.append((value, bad))
+                return value
+
+            S.timed(sec, f"{name} {lab}", first, expected, transport=t,
+                    detail={"a": hex(a)})
+            if not seen:
+                continue
+            value, bad = seen[0]
+            # Attribute a wrong value to the planted carry byte: the same call
+            # with $00 there must then be right.
+            if (value != expected and below[-1][2] == "carry"
+                    and run(carry=0)[0] == expected):
+                bad.append(f"wide-1 ({below[-1][0]}): stray add in; right "
+                           f"with $00 planted, wrong with $FF "
+                           f"(off by {value - expected:+#x})")
+            S.case(sec, f"guard {name} {lab}", [], bad, detail={"a": hex(a)})
 
 
 def point_section(S, D, curve, rng, full):
