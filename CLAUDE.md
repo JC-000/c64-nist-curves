@@ -645,7 +645,7 @@ archive contract.
 | mod256.s | P-256 Solinas reduction, modular ops, binary GCD inverse, P-256 prime |
 | curve256.s | P-256 curve parameters (little-endian). A duplicate copy of the RFC 6979 self-test vectors used to live here; issue #91 deleted it — nothing referenced it, and ld65's whole-member pull shipped 288 B of dead data into every P-256 archive. The vectors the test suite uses are unaffected: they live in `tools/test_ecdsa_verify.py`, transcribed from the RFC (an on-chip copy could not serve as an oracle anyway — see the testing-model note below). |
 | points256_core.s | P-256 `ec_point_double` / `ec_point_add` / `ec_point_add_jj` / `ec_scalar_mul_var` / `ec_jacobian_to_affine`. Verify-path code — present in every P-256 archive. |
-| points256_comb.s | P-256 fixed-base Lim-Lee h=8 comb: `ec_precompute_256` + `ec_scalar_mul` + `sm256_reu_*` helpers. Excluded from `lib-p256-verify` (verify uses variable-base only). |
+| points256_comb.s | P-256 fixed-base Lim-Lee h=8 comb: `ec_precompute_256` + `ec_scalar_mul` + `sm256_reu_*` helpers. Excluded from `lib-p256-verify` (its verify uses the no-comb joint ladder). |
 | inv256.s | P-256 Fermat inversion via addition chain (reference only; 41x slower than binary GCD) |
 | fp384.s | 48-byte field arithmetic (add/sub/mul/sqr) for P-384 |
 | mod384.s | P-384 Solinas reduction, modular ops, binary GCD inverse, P-384 prime |
@@ -863,8 +863,10 @@ different operand contracts and different consumers:
   48 B in src/data_p256.s / src/data_p384.s); the rest of the formula
   maps onto the existing `ec_t1..t6` slots.
 
-The ECDSA verify pipeline (`ecdsa_verify_256` / `ecdsa_verify_384`)
-uses `ec_point_add_jj` at the `u1*G + u2*Q` join: u1*G is held in a
+The ECDSA verify pipeline (the comb `ecdsa_verify_256` / `ecdsa_verify_384`
+and the no-comb `ecdsa_verify_384`; the no-comb P-256 verify is one joint
+ladder with mixed adds and has no join) uses `ec_point_add_jj` at the
+`u1*G + u2*Q` join: u1*G is held in a
 persistent Jacobian buffer (`ecdsa_u1g_jac` 96 B / `ecdsa384_u1g_jac`
 144 B in src/data_p256.s / src/data_p384.s) across the u2*Q scalar_mul, copied into ec_p2
 just before the J+J call. This eliminates the affine conversion that
@@ -902,7 +904,11 @@ consumption by TLS callers (planned `c64-https` integration path).
 - **Building blocks:** verify composes `ec_scalar_mul` (fixed-base
   `u1 * G`), `ec_scalar_mul_var` (variable-base `u2 * Q`), `ec_point_add_jj`,
   `fp_mod_inv` (mod n for `w = s^-1`), and `fp_mod_mul_n` (mod-n multiply
-  for `u1 = h*w`, `u2 = r*w`). All of those remain callable directly for
+  for `u1 = h*w`, `u2 = r*w`). The `ECDSA_NO_COMB` P-256 verify replaces the
+  two scalar multiplies and the J+J join with one joint ladder over
+  {G, Q, G+Q} (`ec_point_double` / mixed `ec_point_add`; G+Q is converted to
+  affine once, and the caller's `ec_affine_x/y` is preserved via
+  `ec_base_x/y`). All of those remain callable directly for
   consumers who want to drive the LE primitives without the BE wrapper.
 - **Buffers:** ~448 B P-256 scratch (`ecdsa_r/s/h/qx/qy`, `ecdsa_w/u1/u2`,
   `ecdsa_u1_be/u2_be`, `ecdsa_u1g_jac` 96 B, `fp_rev_buf`) declared in
@@ -1012,8 +1018,9 @@ keep all library calls on a single thread of control.
   `ecdsa_verify_256/384` reject on C=1; `u1 = 0` still returns the infinity
   encoding with C=0, which is correct (so C=0 does **not** imply an
   affine-convertible point — callers still need `ec_jacobian_to_affine`'s
-  issue #132 carry). The `ECDSA_NO_COMB` variants route `u1·G` through the
-  variable-base ladder and never reach this path. Giving these entry points a
+  issue #132 carry). The `ECDSA_NO_COMB` variants never reach this path:
+  P-384 routes `u1·G` through the variable-base ladder, and P-256 computes
+  `u1·G + u2·Q` in one joint ladder. Giving these entry points a
   defined carry where none was documented is a SPEC v1.1.0 §7 ABI-counter
   event — `LIB_NISTCURVES_ABI_VERSION` went to 3 at this change (4 at issue #153,
   5 at v0.16.0's sqtab export removal), bumped in the commit that caused it.
@@ -1256,9 +1263,10 @@ keep all library calls on a single thread of control.
   `ecdsa_verify_with_message_384` unlinkable from ANY archive). Fixed
   in two steps: #63 moved the trampoline to `main.s`; #61 added
   `-D ECDSA_NO_COMB` variants (`ecdsa256_nocomb.o` /
-  `ecdsa384_nocomb.o`) that route `u1·G` through the variable-base
-  ladder seeded at G — the verify/curve archives ship those, so every
-  archive is now link-complete. The default build and full archive keep
+  `ecdsa384_nocomb.o`) that need no comb (P-384 routes `u1·G` through the
+  variable-base ladder seeded at G; P-256 computes `u1·G + u2·Q` in one
+  joint ladder over {G, Q, G+Q}) — the verify/curve archives ship those, so
+  every archive is now link-complete. The default build and full archive keep
   the comb-fast variants (default PRG byte-identical). Trade-off and
   variant table: **API.md §8.4.1**. Contract pinned by
   `make check-archives`; the no-comb functional path is exercised

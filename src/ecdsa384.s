@@ -57,8 +57,9 @@
 .import ec_mulp_384, ec_sqrp_384
 .import ec_n384, ec_p384
 ; Issue #61: -D ECDSA_NO_COMB variant routes u1*G through the
-; variable-base ladder seeded at G (see ecdsa256.s for the rationale);
-; used by the lib-p384-verify / lib-p384-curve archive objects.
+; variable-base ladder seeded at G, so no comb object is linked (the P-256
+; twin uses a joint ladder instead); used by the lib-p384-verify /
+; lib-p384-curve archive objects.
 .ifndef ECDSA_NO_COMB
 .import ec_scalar_mul_384
 .else
@@ -424,7 +425,7 @@ ecdsa_verify_384:
 @ev384_u1g_ok:
 .else
         ; Issue #61 fallback: no comb linked — seed the variable-base
-        ; ladder at G. See the ecdsa256.s twin for the full rationale.
+        ; ladder at G. (The P-256 twin uses a joint ladder instead.)
         ldy #47
 @u1g_seed_g:
         lda ec_gx384,y

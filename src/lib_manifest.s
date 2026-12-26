@@ -82,7 +82,8 @@
   .if .defined(LIB_P256_VERIFY_ONLY) .or .defined(LIB_P384_VERIFY_ONLY) .or .defined(LIB_P384_CURVE_ONLY)
     ; None of the three minimal variants ship points256_comb.o /
     ; points384_comb.o (issue #90) -- they take the ECDSA_NO_COMB
-    ; verifiers, which route u1*G through the variable-base ladder -- so
+    ; verifiers (P-256: one joint u1*G + u2*Q ladder; P-384: u1*G through
+    ; the variable-base ladder), so
     ; REU bank $02 (LIB_NISTCURVES_REU_BANK_COMB) is never referenced by
     ; any of them. Only the mul-table banks $00/$01 remain, and only in
     ; the DMA profile: all three share this logic, hence one combined arm
