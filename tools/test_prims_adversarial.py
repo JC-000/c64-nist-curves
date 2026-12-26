@@ -608,7 +608,8 @@ def sqr_edge_operands(nb, p, rng):
     # Row i's last cross product is (i, top). The two values differ, so the
     # row entry for the top byte is not the one the a*a head writes anyway:
     # an on-chip row generator one byte short reads a stale entry.
-    for i in (0, 1, 15, nb - 2):
+    # nb//2 - 1 is 15 for P-256 and 23 for P-384; 15 is kept for both.
+    for i in sorted({0, 1, 15, nb // 2 - 1, nb - 2}):
         out.append((f"pair byte[{i}]=B5, byte[{nb - 1}]=C7",
                     (0xB5 << (8 * i)) | (0xC7 << (8 * (nb - 1)))))
     out.append(("all-FF, top byte FE", W ^ (1 << (8 * (nb - 1)))))
