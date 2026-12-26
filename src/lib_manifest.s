@@ -267,7 +267,7 @@
 ;
 ; Each measurement is at its arm below. Keyed on variant ALONE, like
 ; ZP_USAGE_BYTES and unlike REU_BANKS_USED / COLD_BYTES: the onchip member of
-; a default/onchip pair measures 140-184 B above the DMA one, so each variant
+; a default/onchip pair measures 182-184 B above the DMA one, so each variant
 ; declares one figure that covers the larger.
 ; -----------------------------------------------------------------------------
 .ifndef LIB_NISTCURVES_RESIDENT_BYTES
@@ -275,21 +275,21 @@
     ; Measured resident: 7571 DMA / 7755 onchip.
     LIB_NISTCURVES_RESIDENT_BYTES = 7800
   .elseif .defined(LIB_P384_VERIFY_ONLY)
-    ; Measured resident: 8297 DMA / 8439 onchip.
-    LIB_NISTCURVES_RESIDENT_BYTES = 8450
-  .elseif .defined(LIB_P384_CURVE_ONLY)
-    ; Measured code+rodata, resident + cold: 8784 DMA / 8648 onchip. Less the
-    ; COLD arm below: 8346 / 8488. 8500 covers both. (17800 while sha384.o was
-    ; bundled.)
+    ; Measured resident: 8307 DMA / 8491 onchip.
     LIB_NISTCURVES_RESIDENT_BYTES = 8500
+  .elseif .defined(LIB_P384_CURVE_ONLY)
+    ; Measured code+rodata, resident + cold: 8794 DMA / 8700 onchip. Less the
+    ; measured cold set: 8356 / 8540. 8550 covers both. (17800 while sha384.o
+    ; was bundled.)
+    LIB_NISTCURVES_RESIDENT_BYTES = 8550
   .elseif .defined(LIB_P256_COMB_ONLY)
     ; Issue #117: code+rodata over the archive members, minus the cold
     ; blocks itemized in the COLD arm below. Measured resident: 8048 DMA /
     ; 8232 onchip. Pinned by check-archives.
     LIB_NISTCURVES_RESIDENT_BYTES = 8300
   .else
-    ; Measured resident (code+rodata less the COLD arm below): 16876 DMA /
-    ; 17016 onchip. 17050 covers both. (27400 while sha384.o was bundled.)
+    ; Measured resident (code+rodata less the COLD arm below): 16855 DMA /
+    ; 17037 onchip. 17050 covers both. (27400 while sha384.o was bundled.)
     LIB_NISTCURVES_RESIDENT_BYTES = 17050
   .endif
 .endif

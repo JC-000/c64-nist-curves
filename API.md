@@ -913,10 +913,10 @@ switch:
   | `nistcurves-onchip.a` | `FP_ONCHIP_MUL` | 19 | `$04` | `$0005` | `$0005` | 17050 | 1650 | sqtab, lim_lee_comb_p256, lim_lee_comb_p384 (3) |
   | `nistcurves-p256-verify.a` | `LIB_P256_VERIFY_ONLY` | 15 | `$03` | `$0007` | `$0007` | 7800 | 440 | sqtab, reu_mul (2) |
   | `nistcurves-p256-verify-onchip.a` | `LIB_P256_VERIFY_ONLY` + `FP_ONCHIP_MUL` | 15 | `$00` | `$0005` | `$0005` | 7800 | 250 | sqtab (1) |
-  | `nistcurves-p384-verify.a` | `LIB_P384_VERIFY_ONLY` | 15 | `$03` | `$0007` | `$0007` | 8450 | 440 | sqtab, reu_mul (2) |
-  | `nistcurves-p384-verify-onchip.a` | `LIB_P384_VERIFY_ONLY` + `FP_ONCHIP_MUL` | 15 | `$00` | `$0005` | `$0005` | 8450 | 250 | sqtab (1) |
-  | `nistcurves-p384-curve.a` | `LIB_P384_CURVE_ONLY` | 15 | `$03` | `$0007` | `$0007` | 8500 | 440 | sqtab, reu_mul (2) |
-  | `nistcurves-p384-curve-onchip.a` | `LIB_P384_CURVE_ONLY` + `FP_ONCHIP_MUL` | 15 | `$00` | `$0005` | `$0005` | 8500 | 250 | sqtab (1) |
+  | `nistcurves-p384-verify.a` | `LIB_P384_VERIFY_ONLY` | 15 | `$03` | `$0007` | `$0007` | 8500 | 440 | sqtab, reu_mul (2) |
+  | `nistcurves-p384-verify-onchip.a` | `LIB_P384_VERIFY_ONLY` + `FP_ONCHIP_MUL` | 15 | `$00` | `$0005` | `$0005` | 8500 | 250 | sqtab (1) |
+  | `nistcurves-p384-curve.a` | `LIB_P384_CURVE_ONLY` | 15 | `$03` | `$0007` | `$0007` | 8550 | 440 | sqtab, reu_mul (2) |
+  | `nistcurves-p384-curve-onchip.a` | `LIB_P384_CURVE_ONLY` + `FP_ONCHIP_MUL` | 15 | `$00` | `$0005` | `$0005` | 8550 | 250 | sqtab (1) |
   | `nistcurves-p256-comb.a` | `LIB_P256_COMB_ONLY` | 17 | `$07` | `$0007` | `$0007` | 8300 | 1060 | sqtab, reu_mul, lim_lee_comb_p256 (3) |
   | `nistcurves-p256-comb-onchip.a` | `LIB_P256_COMB_ONLY` + `FP_ONCHIP_MUL` | 17 | `$04` | `$0005` | `$0005` | 8300 | 870 | sqtab, lim_lee_comb_p256 (2) |
 
@@ -948,7 +948,7 @@ switch:
   sides were the table: **six of the (then) twelve archives were understating
   their footprint** by 5 to 72 bytes when the measurement leg was first
   run, in the direction that lets a consumer's fit check pass while the
-  library overruns their region. The eleven now carry 0.6-3.4% headroom.
+  library overruns their region. The eleven now carry 0.5-3.5% headroom.
   A segment the classification does not recognise fails the check rather
   than being silently omitted, so a new segment cannot escape the
   accounting.
@@ -1191,7 +1191,7 @@ issue #83 and c64-x25519 `docs/design/issue_72_onchip_mul.md`.
   export it under `FP_ONCHIP_MUL`, and `nistcurves.inc` does not declare
   it for these archives (issue #170).
 - **Resident/cold (§5):** the row generator (~250 B) becomes verify-hot
-  and the REU row-fetch path drops out — a net 140-184 B (measured by
+  and the REU row-fetch path drops out — a net 182-184 B (measured by
   `make check-archives`), so `RESIDENT_BYTES` still shares one figure across
   both profiles for a given variant, taken from the larger (17050 for the full archive; see §8.4 for
   the per-variant figures). `COLD_BYTES` does **not** share across
