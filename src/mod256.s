@@ -142,40 +142,33 @@ fp_mod_sub:
 ; fp_mod_reduce256 - Solinas fast reduction for P-256
 ; =============================================================================
 
-; Macros for Solinas accumulator
+; Accumulator model (same shape as fp_mod_reduce384):
+;   A = low byte of the running signed 16-bit sum
+;   Y = high byte of the running signed 16-bit sum
+;   X = current output byte index (0..31), preserved across dispatch.
+; Every term sets its own carry (clc / sec) and folds the carry or borrow
+; into Y at once, so no carry is live from one term to the next.
 
 .macro sol_add_byte off
         .local skip
         clc
-        lda sol_sum_lo
         adc fp_wide + off
-        sta sol_sum_lo
         bcc skip
         iny
 skip:
 .endmacro
 
+; Add 2*fp_wide[off] as two chained adds (A holds the sum, so it cannot
+; also carry the doubled byte).
 .macro sol_add2_byte off
-        .local noinc1, noinc2
-        lda fp_wide + off
-        asl
-        bcc noinc1
-        iny
-noinc1:
-        clc
-        adc sol_sum_lo
-        sta sol_sum_lo
-        bcc noinc2
-        iny
-noinc2:
+        sol_add_byte off
+        sol_add_byte off
 .endmacro
 
 .macro sol_sub_byte off
         .local skip
         sec
-        lda sol_sum_lo
         sbc fp_wide + off
-        sta sol_sum_lo
         bcs skip
         dey
 skip:
@@ -183,39 +176,35 @@ skip:
 
 fp_mod_reduce256:
         lda #0
-        sta sol_sum_lo
         tay
         ldx #0
 
 sol_byte_loop:
         clc
-        lda sol_sum_lo
         adc fp_wide,x
-        sta sol_sum_lo
         bcc :+
         iny
 :
+        sta sol_lo_save                 ; dispatch setup needs A
         lda sol_jmp_tbl_lo,x
         sta sol_dispatch+1
         lda sol_jmp_tbl_hi,x
         sta sol_dispatch+2
+        lda sol_lo_save
 sol_dispatch:
         jmp $0000
 sol_after_contrib:
-        lda sol_sum_lo
         sta fp_r0,x
-        sty sol_sum_lo
-        cpy #$80
-        lda #0
+        tya                             ; next byte's sum starts at the old hi
+        ldy #0
+        cmp #$80                        ; sign-extend it into the new hi
         bcc :+
-        lda #$ff
+        dey
 :
-        tay
         inx
         cpx #32
         bcc sol_byte_loop
 
-        lda sol_sum_lo
         sta sol_overflow
         sty sol_overflow+1
 
@@ -587,11 +576,7 @@ sol_b31:
         jmp sol_after_contrib
 
 ; Scratch variables for Solinas reduction
-sol_acc_lo:      .byte 0
-sol_acc_hi:      .byte 0
-sol_sum_lo:      .byte 0
-sol_sum_hi:      .byte 0
-sol_byte_idx:    .byte 0
+sol_lo_save:     .byte 0
 sol_overflow:    .word 0
 
 ; =============================================================================

@@ -373,6 +373,71 @@ def comb_edge_set(nb, n):
 # Sections
 # ---------------------------------------------------------------------------
 
+# FIPS 186 D.2.3 terms of the P-256 fast reduction: multiplier, then the
+# eight 32-bit words of the term, most significant first (None = zero word).
+_ = None
+P256_SOLINAS_TERMS = (
+    (1, (7, 6, 5, 4, 3, 2, 1, 0)),
+    (2, (15, 14, 13, 12, 11, _, _, _)),
+    (2, (_, 15, 14, 13, 12, _, _, _)),
+    (1, (15, 14, _, _, _, 10, 9, 8)),
+    (1, (8, 13, 15, 14, 13, 11, 10, 9)),
+    (-1, (10, 8, _, _, _, 13, 12, 11)),
+    (-1, (11, 9, _, _, 15, 14, 13, 12)),
+    (-1, (12, _, 10, 9, 8, 15, 14, 13)),
+    (-1, (13, _, 11, 10, 9, _, 15, 14)),
+)
+del _
+
+
+def p256_solinas_edges(rng, p):
+    """512-bit inputs placed by their signed, uncorrected Solinas sum S.
+
+    S = sum(value[i] * word_i(w)) is linear in the sixteen words of w, and
+    S >> 256 is the signed correction count the reduce loop has to work off.
+    The expected result of every row is still w % p (Python ints); S only
+    chooses the input, and each value[i] is checked to be congruent to
+    2^(32i) first so a transcription slip cannot aim a row elsewhere."""
+    value = [0] * 16
+    for mult, words in P256_SOLINAS_TERMS:
+        for pos, i in enumerate(reversed(words)):
+            if i is not None:
+                value[i] += mult << (32 * pos)
+    for i, v in enumerate(value):
+        assert (v - (1 << (32 * i))) % p == 0, f"Solinas term table: word {i}"
+
+    R, m32 = 1 << 256, (1 << 32) - 1
+
+    def total(w):
+        return sum(value[i] * ((w >> (32 * i)) & m32) for i in range(16))
+
+    def words(idx):
+        return sum(m32 << (32 * i) for i in idx)
+
+    rows = []
+    for lab, w in (("max", words(i for i in range(16) if value[i] > 0)),
+                   ("min", words(i for i in range(16) if value[i] < 0))):
+        rows.append((f"Solinas sum {lab} (correction count "
+                     f"{total(w) >> 256:+d})", w))
+
+    # Exact sums: pick a random high half, then solve for the low half
+    # (which contributes to S with weight 1).
+    for lab, t in (("p-1", p - 1), ("p", p), ("p+1", p + 1), ("0", 0),
+                   ("-1", -1), ("2^256-1", R - 1), ("2^256", R),
+                   ("-2^256", -R), ("2p", 2 * p), ("-p", -p)):
+        for _attempt in range(10000):
+            high = rng.getrandbits(256) << 256
+            low = t - total(high)
+            if 0 <= low < R:
+                assert total(high + low) == t
+                rows.append((f"Solinas sum == {lab}, high half non-zero",
+                             high + low))
+                break
+        else:
+            raise AssertionError(f"no input with Solinas sum {lab}")
+    return rows
+
+
 def field_section(S, D, curve, rng, full):
     c = D.c
     p, n, nb = c["p"], c["n"], c["nb"]
@@ -453,6 +518,8 @@ def field_section(S, D, curve, rng, full):
                     ((1 << (16 * nb)) - 1) ^ ((1 << (32 * i)) - 1)))
     for i in range(4 if full else 2):
         lim.append((f"rand wide #{i}", rng.getrandbits(16 * nb)))
+    if curve == "p256":
+        lim += p256_solinas_edges(rng, p)
     for lab, w in lim:
         S.timed(sec + "/mod-reduce", f"mod_reduce {lab}",
                 lambda w=w: D.reduce(w), w % p, transport=t,
