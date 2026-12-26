@@ -293,7 +293,7 @@ at 48 MHz the REU's post-transfer restore outlasts a turbo CPU, and a
 register write that follows the execute immediately is lost or
 misapplied — wrong row, wrong products, silent wrong crypto
 ([c64-lib-contract#144](https://github.com/JC-000/c64-lib-contract/issues/144)).
-The six `fp_mul` / `fp_sqr` row fetches use an inline 7-cycle confirm
+The five `fp_mul` / `fp_sqr` row fetches use an inline 7-cycle confirm
 (the settle is structural there — the next REU write is a full
 accumulate body away); the table build, the comb DMA routines and
 `reu_fetch_mul_row` call `nistcurves_reu_dma_wait`, whose settle length

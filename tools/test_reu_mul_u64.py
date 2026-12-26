@@ -48,7 +48,7 @@ stash cell's trial is one DISTINCT stashed row (N <= 256).
 
 SETTLE CONTROL IS A POKE, NOT A REBUILD
 ----------------------------------------
-The library has 13 REU execute sites: 6 hot ones in fp_mul / fp_sqr whose
+The library has 12 REU execute sites: 5 hot ones in fp_mul / fp_sqr whose
 settle is met STRUCTURALLY (no poke reaches them) and 7 tight ones that
 `jsr nistcurves_reu_dma_wait`.  Only the latter are reachable here, and that
 limit is a property of the library, not of this tool.
@@ -74,7 +74,7 @@ WHAT THIS RUN IS NOT ENTITLED TO CLAIM
   * that the defect is fixed or gone in the firmware under test — a
     non-reproduction is an upper bound on a rate at a stated N, nothing more;
   * a stash floor and a fetch floor as one number;
-  * anything about a clock the device was not measured at, or about the six
+  * anything about a clock the device was not measured at, or about the five
     structural hot fp_mul/fp_sqr sites (no poke reaches them);
   * a bounded-spin / poll-iteration statistic — the settle loop reuses
     `nistcurves_reu_wait_cnt`, so it is destroyed on every call;
@@ -362,7 +362,7 @@ MITIGATION_LABELS = [
 
 # If the mechanism is "the CPU resumes before the transfer has landed",
 # staleness is index-dependent and concentrated at LOW destination indices —
-# exactly what x25519 measured (mul_dma_lo[0..1], mul_dma_hi[0]).  The fp_sqr
+# exactly what x25519 measured (mul_dma_lo[0..1], mul_dma_hi[0]).  The fp_sqr_384
 # diagonal site reads index `a` of row `a`, so the exposed rows are precisely
 # the small ones.  A purely random sample can miss that region, so 1..8 are
 # forced in; 0 is the row the `beq` fast path skips; 127/128/254/255 are the
@@ -868,13 +868,18 @@ def build_trampoline(labels, symbols: bool = False):
     a.b(CLI)
     a.absl(JMP, "done")
 
-    # -- OP_FP_SQR: the exposed diagonal-squaring site.  src/reu_dma_done.inc
+    # -- OP_FP_SQR: P-256 fp_sqr (no stage runs it: 'sqr' is in
+    #    UNIMPLEMENTED_STAGES).  It was written for an exposed diagonal-squaring
+    #    site that P-256 no longer has: fp_sqr has one row fetch, and its first
+    #    landing-buffer read (the diagonal fold) is 114 B later.  The exposed
+    #    site is fp_sqr_384's diagonal, which this op does not call.
+    #    src/reu_dma_done.inc
     #    frames obligation (b) as "the next REU REGISTER WRITE lands on a busy
     #    controller", and every structural assert measures bytes to the next
     #    `sta reu_reu_hi`.  But the only hardware observation anyone has is a
     #    DATA-landing hazard, governed by execute -> first read of
     #    nistcurves_mul_dma_lo — which the asserts do not measure.  At the
-    #    fp_sqr diagonal site that distance is +15 cycles; x25519's failing
+    #    fp_sqr_384 diagonal site that distance is +15 cycles; x25519's failing
     #    shape was ~+10.
     a.label("fpsqr")
     a.absl(JSR, "_fp_sqr")
@@ -3966,7 +3971,7 @@ STAGES = ["arbiter", "fetch", "stash", "crosscheck"]      # implemented, in orde
 # (exit 2): it used to be accepted, printed "NOT RUN" in prose, declared no
 # cell, and so exited 3 alone or was silently dropped beside other stages.
 UNIMPLEMENTED_STAGES = {
-    "sqr": "the fp_sqr diagonal-site leg (+15 cy data-read distance) is not "
+    "sqr": "the fp_sqr_384 diagonal-site leg (+15 cy data-read distance) is not "
            "implemented in this revision",
 }
 
@@ -4058,7 +4063,7 @@ def describe_plan(opts, rows) -> None:
         print(f"  7. reboot-per-cell cross-check on 3 cells chosen to span the "
           f"risk (most-likely-to-fail, first-after-a-clock-change, a clean "
           f"one), compared as RATES not verdicts")
-    print(f"  8. optional: REU size; bank. (The fp_sqr diagonal-site stage "
+    print(f"  8. optional: REU size; bank. (The fp_sqr_384 diagonal-site stage "
           f"'sqr' is NOT implemented; --only sqr is refused with exit 2.)")
     print()
     print(f"Settle control    : POKE nistcurves_reu_dma_wait "
@@ -4166,7 +4171,7 @@ def parse_args(argv):
         epilog=exit_status_help())
     p.add_argument("--only", default="arbiter,fetch,stash",
                    help=f"stages, in order: {','.join(STAGES)} "
-                        f"(default arbiter,fetch,stash). 'sqr' (fp_sqr "
+                        f"(default arbiter,fetch,stash). 'sqr' (fp_sqr_384 "
                         f"diagonal site) is NOT implemented and is refused "
                         f"with exit 2; so is crosscheck without fetch")
     p.add_argument("--speeds", default="48,16",

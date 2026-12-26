@@ -56,9 +56,9 @@
 ; if a 64 MHz bracket exceeds the hot sites' distance, switch them to the
 ; jsr form rather than raising this constant.
 ; Measured margins (2026-08-28, negative test by inflating the floor): the
-; fp_sqr_384's diagonal site trips between 60 and 70 B (tightest), fp_mul's
-; between 100 and 120, fp_sqr_384's cross site between 120 and 140.
-; P-256 fp_sqr has one site, asserted to its fold branch: 114 B.
+; fp_sqr_384's diagonal site trips between 60 and 70 B (tightest), fp_mul (both
+; curves) between 100 and 120, and fp_sqr_384's cross site between 120 and 140.
+; P-256 fp_sqr has one site, asserted up to @sqr_fold: 114 B.
 ; `.ifndef` so the negative test (ca65 -D REU_SETTLE_FLOOR_CYCLES_48MHZ=<n>)
 ; can prove the asserts fire and measure each site's margin; NOT a consumer
 ; knob -- the floor is a measurement, not a preference.
