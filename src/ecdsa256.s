@@ -63,6 +63,7 @@
 .import ec_gx256, ec_gy256
 .import ec_point_double, ec_point_add, ec_jacobian_to_affine
 .import ec_affine_x, ec_affine_y
+.import ec_base_x, ec_base_y          ; holds the caller's ec_affine_x/y
 .endif
 .import reu_reu_lo, reu_addr_ctrl     ; issue #33-class defence
 
@@ -521,6 +522,31 @@ ecdsa_verify_256:
         ; G+Q is built once, as (infinity + G) + Q, which is a doubling for
         ; Q = G, and converted to affine (one inversion) into
         ; ec_affine_x/y, which the ladder's point routines do not touch.
+        ;
+        ; ec_affine_x/y is the caller's (ec_jacobian_to_affine's result) and
+        ; is not in this routine's clobber set, so it is parked in
+        ; ec_base_x/y, which is, and nothing below reads or writes. Steps 7
+        ; onward run as a subroutine: every verdict, valid or not, is an rts
+        ; (C = verdict) back to the single restore.
+        ; Each pair is one 64-byte block (data_p256.s).
+        .assert ec_affine_y = ec_affine_x + 32, lderror
+        .assert ec_base_y = ec_base_x + 32, lderror
+        ldx #63
+@jt_save:
+        lda ec_affine_x,x
+        sta ec_base_x,x
+        dex
+        bpl @jt_save
+        jsr @jt_body
+        ldx #63                 ; LDX/LDA/STA/DEX/BPL leave C alone
+@jt_restore:
+        lda ec_base_x,x
+        sta ec_affine_x,x
+        dex
+        bpl @jt_restore
+        rts
+
+@jt_body:
         jsr jt_clear_p1
         ldx #0
         jsr jt_add              ; ec_p1 = G
