@@ -56,6 +56,9 @@ Compare mode (baseline versus candidate, one invocation, one DeviceLock hold):
   (even if a retry then passed), or that any run did not measure, is
   UNVERIFIED with no delta, and the exit status is 1.  Byte-identical PRGs
   are refused unless --allow-identical-prgs asks for a noise calibration.
+  A jiffy figure marked '*' passed after a retry following an exception
+  (verdict kept); '!' passed after a retry following a gate mismatch (the row
+  is UNVERIFIED).
 
 If U64_HOST is unset or the device is not reachable the tool exits with a
 clear message and leaves no artifacts on the network.
@@ -591,6 +594,22 @@ def _gate_ok(res):
             and "UNVERIFIED" not in res.get("failed_attempts", ()))
 
 
+COMPARE_LEGEND = (
+    "  marks: * passed after a retry following an exception (verdict kept)",
+    "         ! passed after a retry following a gate MISMATCH (row is "
+    "UNVERIFIED)",
+    "         ~ at the jiffy floor",
+)
+
+
+def compare_mark(res):
+    """row_mark, with '!' for a retry after a gate mismatch."""
+    mark = row_mark(res)
+    if "UNVERIFIED" in res.get("failed_attempts", ()):
+        mark = mark.replace("*", "!")
+    return mark
+
+
 def compare_row(b1, c, b2):
     """Delta figures for one routine from its three results, or None when any
     of them has no gated measurement."""
@@ -617,7 +636,7 @@ def compare_row(b1, c, b2):
             "verdict": verdict}
 
 
-def print_compare(all_results, speeds, names):
+def print_compare(all_results, speeds, names, calibration=False):
     """Print one table per speed; return the exit status."""
     bad = []
     for mhz in speeds:
@@ -635,7 +654,7 @@ def print_compare(all_results, speeds, names):
         for name in names:
             three = [runs.get(key, {}).get(name) for key, _w in COMPARE_RUNS]
             jif = "/".join(
-                f"{r['jiffies']}{row_mark(r)}" if r and r.get("ok")
+                f"{r['jiffies']}{compare_mark(r)}" if r and r.get("ok")
                 else short_reason(r) for r in three)
             wall = "/".join(
                 f"{r['run_wall']:.2f}" if r and r.get("ok") else "-"
@@ -657,6 +676,11 @@ def print_compare(all_results, speeds, names):
                           f"delta for the next row")
             print(f"  {name:<26}{jif:<20}{wall:<22}{spread:>8}{dwall:>9}"
                   f"{djiffy:>9}  {verdict}")
+        for line in COMPARE_LEGEND:
+            print(line)
+        if calibration:
+            print("  NOTE: --allow-identical-prgs: the verdict column is a "
+                  "noise calibration")
         if notes:
             print(f"  wall resolution (final poll gap + start gap) up to "
                   f"{max(notes):.2f}%; a smaller delta is WITHIN-NOISE")
@@ -1021,7 +1045,8 @@ def main():
 
     names = [r[1] for r in BENCH_PLAN]
     if compare:
-        rc = print_compare(all_results, speeds, names)
+        rc = print_compare(all_results, speeds, names,
+                           calibration=args.allow_identical_prgs)
     else:
         print_summary(all_results, speeds)
         rc = report_status(all_results, speeds, names)

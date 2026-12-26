@@ -746,6 +746,7 @@ class _CompareMachine(FakeMachine):
                       the C64 started
       "slow_resume"   the resume() right after the hijack takes this long
       "read_dur"      each read of the done sentinel takes this long
+      "read_raises"   this many reads of bench_ticks raise OSError
     and "boots": False for a run whose init sentinel never appears.
     The two PRGs carry DIFFERENT label addresses, so a run driven with the
     other build's labels cannot be executed.
@@ -758,6 +759,7 @@ class _CompareMachine(FakeMachine):
         self.uploads = []
         self.cfg = {}
         self.resume_delay = 0.0
+        self.raises = 0
 
     def write_memory(self, addr, data):
         hijack = addr == MAIN_LOOP + 1 and bytes(data) == b"\x00"
@@ -771,6 +773,9 @@ class _CompareMachine(FakeMachine):
     def read_memory(self, addr, length):
         if addr == DONE:
             time.sleep(self.cfg.get("read_dur", 0.0))
+        if addr == self.labels.table.get("bench_ticks") and self.raises:
+            self.raises -= 1
+            raise OSError("simulated read failure")
         return super().read_memory(addr, length)
 
     def resume(self):
@@ -783,6 +788,7 @@ class _CompareMachine(FakeMachine):
         self.labels = self.labels_by_prg[bytes(data)]
         self.pal = cfg.get("pal", 0)
         self.boots = cfg.get("boots", True)
+        self.raises = cfg.get("read_raises", 0)
         if cfg.get("interrupt"):
             self.interrupt_on = cfg["interrupt"]
         self.jiffies = {"*": cfg.get("jiffies", 500)}
@@ -942,6 +948,40 @@ def _compare_floor_legs(check, go, timing, client_factory):
     rc, out, _mc = run(bad16 + at48, speeds="16,48")
     check("compare: a failure at the first speed only still exits 1",
           rc == 1, f"rc={rc!r}")
+
+
+def _compare_text_legs(check, go, timing, client_factory):
+    """The retry marks, their legend and the calibration reminder."""
+    boots = timing((1800, 30.0), (1500, 25.0), (1800, 30.0))
+    boots[1]["read_raises"] = 1
+    rc, out, _mc = go(client_factory(), boots)
+    row = _compare_row(out, _V256)
+    check("compare: retry after an exception is '*' and keeps the verdict",
+          rc in (0, None) and row[1:2] == ["1800/1500*/1800"]
+          and row[-1:] == ["FASTER"], f"rc={rc!r} row={row}")
+    check("compare: legend explains '*' as an exception, verdict kept",
+          "* passed after a retry following an exception (verdict kept)"
+          in out)
+    rc, out, _mc = go(client_factory(), timing(
+        (1800, 30.0), (1500, 25.0), (1800, 30.0),
+        r1={"script": {_T256: ["wrong"]}}))
+    row = _compare_row(out, _V256)
+    check("compare: retry after a gate mismatch is '!' and UNVERIFIED",
+          rc == 1 and row[1:2] == ["1800/1500!/1800"]
+          and row[-1:] == ["UNVERIFIED"], f"rc={rc!r} row={row}")
+    check("compare: legend explains '!' as a mismatch, row UNVERIFIED",
+          "! passed after a retry following a gate MISMATCH (row is "
+          "UNVERIFIED)" in out)
+
+    reminder = "the verdict column is a noise calibration"
+    same = timing(*((1800, 30.0),) * 3)
+    rc, out, _mc = go(client_factory(), same, cand_key="twin",
+                      more=["--allow-identical-prgs"])
+    check("compare: --allow-identical-prgs prints the calibration reminder",
+          reminder in out, f"rc={rc!r}")
+    rc, out, _mc = go(client_factory(), same)
+    check("compare: no calibration reminder without the flag",
+          rc in (0, None) and reminder not in out, f"rc={rc!r}")
 
 
 def compare_legs(check, generations):
@@ -1125,6 +1165,7 @@ def compare_legs(check, generations):
         client_factory = next(iter(generations.values()))
         _compare_start_legs(check, go, timing, client_factory)
         _compare_floor_legs(check, go, timing, client_factory)
+        _compare_text_legs(check, go, timing, client_factory)
 
         # a build without one of the labels the plan needs
         for which in ("base", "cand"):
