@@ -16,7 +16,8 @@ Optimized NIST P-256 and P-384 elliptic curve arithmetic for the Commodore 64.
 - Optimizations ported from [c64-x25519](https://github.com/JC-000/c64-x25519):
   REU DMA multiply tables, self-modifying code, loop unrolling, dedicated squaring
 - h=8 Lim-Lee fixed-base comb scalar multiplication with 256-entry REU-resident anchor table (Wave 7a)
-- Deferred-doubling squaring (half as many doubling passes over cross terms)
+- Deferred-doubling squaring (cross terms are accumulated once and doubled at
+  the end; each multiply row is loaded once, with no separate diagonal pass)
 - Carry-propagation INC fusion in fp_mul / fp_sqr accumulator spill
 - Unrolled binary GCD shift loops for modular inversion
 - Self-modifying dispatch in Solinas reduction
@@ -119,9 +120,11 @@ Provenance: measured via `tools/bench_p256.py` / `tools/bench_p384.py`
 were measured 2026-05-19 at master `406ae66` (PR #38). Not re-measured
 since; the numbers predate v0.7.0's +512 B verify gate, which adds cost
 only to the `ecdsa_verify_*` entry paths (≪ 1 jiffy), not to these
-primitives. Re-run the bench tools to refresh.
+primitives. The table also predates the squaring and P-256 reduction changes
+listed under [Unreleased] in [`CHANGELOG.md`](CHANGELOG.md). Re-run the bench
+tools to refresh.
 
-S/M ratio after Wave 4e: P-256 fp_mod_sqr / fp_mod_mul = 0.94; P-384 = 0.86.
+S/M ratio in this table: P-256 fp_mod_sqr / fp_mod_mul = 0.94; P-384 = 0.86.
 
 ### Ultimate 64 Elite turbo benchmarks (VIC blanked)
 
@@ -147,7 +150,8 @@ Provenance: measured via `tools/bench_p256_u64.py` /
 Wave 7a-era sweep (2026-04-12, `c377277`); the `ec_point_add_jj` and
 `fp_mod_mul_n` rows were measured 2026-05-19 at master `406ae66`
 (PR #38). Not re-measured since; the numbers predate v0.7.0's +512 B
-verify gate, which affects only the `ecdsa_verify_*` entry paths.
+verify gate, which affects only the `ecdsa_verify_*` entry paths, and the
+squaring and P-256 reduction changes under [Unreleased] in `CHANGELOG.md`.
 Re-run the bench tools (`U64_HOST=<ip>`) to refresh — **pass an explicit
 `--speeds`**, since both default to every speed the device reports, with a
 reboot and an upload for each. On Ultimate firmware below
@@ -194,7 +198,8 @@ At 64 MHz, `ec_scalar_mul` is 13.2× faster than at 1 MHz (P-256) and
 1.65×, and 48 → 64 MHz only 6% and 7%. That is the speed-invariant REU
 row-fetch floor described in the next section. The field multiply shows the
 same shape: P-256 `fp_mod_mul` goes 85,225 → 8,788 → 5,113 cyc at
-1 / 16 / 64 MHz, P-384 `fp_mod_mul_384` 159,370 → 14,967 → 8,149. Squaring
+1 / 16 / 64 MHz, P-384 `fp_mod_mul_384` 159,370 → 14,967 → 8,149. In this
+sweep, which used the squaring code that had a separate diagonal pass, squaring
 scales worse than multiplication on this device. At 1 MHz P-256
 `fp_mod_sqr` costs 0.96× `fp_mod_mul`; at 64 MHz it costs 1.70× (8,708
 cyc). The full 15-routine × 16-speed tables are in the run logs and are
@@ -220,7 +225,7 @@ only ~1.5×.
 
 The **`FP_ONCHIP_MUL` turbo profile** (v0.5.0) computes multiply rows
 on-chip with an inline quarter-square (not constant-time; only the `a*a`
-diagonal term calls `ct_mul_8x8`) instead of DMA-fetching them. Measured, oracle-gated (C64U):
+entry of each row calls `ct_mul_8x8`) instead of DMA-fetching them. Measured, oracle-gated (C64U):
 
 | `ecdsa_verify_256` wall | 16 MHz | 48 MHz | 64 MHz |
 |---|---|---|---|
@@ -233,7 +238,9 @@ at master `d24cee0` read 39.6 s (16 MHz) / 27.4 s (48 MHz), within 5% of the
 row above. The onchip row and the 64 MHz verify were not re-measured.
 
 **Measurement scope:** all floor and crossover figures in this section
-were measured on a C64 Ultimate fw 1.1.0. Cross-device data from the
+were measured on a C64 Ultimate fw 1.1.0, before the squaring change (which
+removes some row fetches), the P-256 reduction change and the joint ladder.
+Cross-device data from the
 c64-x25519 onchip hardware gate shows the per-row DMA stall is
 firmware/generation-dependent — ~160 wall-clock ticks per 512 B row
 fetch on C64U fw 1.1.0 vs ~189 on U64E fw 3.14 (532 cy on a real 1750
@@ -373,8 +380,9 @@ instead.) Treat the
 first-order cost comparison against other primitives measured the same way.
 
 Cycle counts captured on U64E fw 3.14d (NTSC, 1 jiffy = 17045 cy). Issue #17 cites an ~85 s in-tree hand-port baseline for
-`ecdsa_verify_256` at 1 MHz; `ecdsa_verify_256 ≈ ec_scalar_mul +
-ec_scalar_mul_var + ec_point_add + 1 inv`. Run `make bench-u64`
+`ecdsa_verify_256` at 1 MHz; in the comb builds, which these tables measure,
+`ecdsa_verify_256 ≈ ec_scalar_mul + ec_scalar_mul_var + ec_point_add_jj +
+1 inv`. Run `make bench-u64`
 with `U64_HOST=<ip>` set (and optionally `BENCH_DEBUG_STREAM=1` to enable
 the debug-stream cross-check) to re-populate the table.
 
@@ -573,7 +581,9 @@ Inputs are big-endian because that's the wire format for X.509 / ASN.1
 signatures and the SHA-2 digest spec. Internally the verifier calls
 `fp_reverse32` / `fp_reverse48` to translate to the library's native
 little-endian layout before driving `ec_scalar_mul`, `ec_scalar_mul_var`,
-`ec_point_add_jj`, and `fp_mod_inv` under the hood.
+`ec_point_add_jj`, and `fp_mod_inv` under the hood. The `ECDSA_NO_COMB`
+variants in the `*-verify*` and `*-curve*` archives replace the first three
+with one joint double-and-add for `u1·G + u2·Q` (API.md §8.4.1).
 
 ### c64-https wiring example (ca65)
 
