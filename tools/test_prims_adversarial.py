@@ -618,7 +618,19 @@ def sqr_edge_operands(nb, p, rng):
 def sqr_edge_section(S, D, curve, rng):
     """fp_sqr (raw product in fp_wide) and fp_mod_sqr on the operands above.
     The multiply landing pages are poisoned first, so a row entry the
-    squaring reads but did not fetch/generate shows up."""
+    squaring reads but did not fetch/generate shows up.
+
+    The test PRGs put nistcurves_mul_src2_buf at the start of a page, so the
+    page carry in P-256 fp_sqr's onchip row-address patch (`adc #0` after
+    `lda #>(nistcurves_mul_src2_buf+1)`) is not exercised by a normal run. To
+    exercise it, copy src/c64.cfg, add `start = $78EF` to the
+    LIB_NISTCURVES_BSS line (any address ending $EF above the preceding
+    segment), then
+        make CFG=<copy> BUILD_DIR=build/sqrcarry onchip-prg
+    and run this group with C64_PRG_NAME=sqrcarry/nist-curves-onchip.prg,
+    C64_LABELS_NAME=sqrcarry/labels_onchip.txt, C64_SKIP_BUILD=1,
+    C64_INIT_TIMEOUT=1800, --only=16-sqr-edges. All rows pass; with the carry
+    dropped from the source, p256 rows (p-1, the sparse ones) fail."""
     c = D.c
     p, nb = c["p"], c["nb"]
     sec = f"field-{curve}/16-sqr-edges"
