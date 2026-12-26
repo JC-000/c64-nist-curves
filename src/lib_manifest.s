@@ -30,9 +30,7 @@
 ;
 ; The numbers are approximate -- safe-direction per SPEC §5 (round up, never down). Refreshed at each
 ; release that substantively changes one of them. Build size as of this
-; equate refresh: 37683 B PRG (build/nist-curves.prg, v0.7.0 / issue #66;
-; unchanged by the issue #81 reu_mul_init move -- code reordered, no net
-; growth).
+; equate refresh: 36480 B PRG (build/nist-curves.prg).
 ; =============================================================================
 
 
@@ -276,10 +274,11 @@
     ; Measured resident: 7571 DMA / 7755 onchip.
     LIB_NISTCURVES_RESIDENT_BYTES = 7800
   .elseif .defined(LIB_P384_VERIFY_ONLY)
+    ; Measured resident: 8297 DMA / 8439 onchip.
     LIB_NISTCURVES_RESIDENT_BYTES = 8450
   .elseif .defined(LIB_P384_CURVE_ONLY)
     ; Measured code+rodata, resident + cold: 8784 DMA / 8648 onchip. Less the
-    ; COLD arm below: 8354 / 8398. 8500 covers both. (17800 while sha384.o was
+    ; COLD arm below: 8346 / 8488. 8500 covers both. (17800 while sha384.o was
     ; bundled.)
     LIB_NISTCURVES_RESIDENT_BYTES = 8500
   .elseif .defined(LIB_P256_COMB_ONLY)
