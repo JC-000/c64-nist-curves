@@ -1193,6 +1193,11 @@ def compare_legs(check, generations):
         line = _call_line(out, _V256)
         check("single: the printed wall excludes the hijack round trip",
               "[wall 28.0s]" in line, f"line={line!r}")
+        rc, out, mc = go(client_factory(), [{"wall": 30.0, "slow_resume": 2.0}],
+                         args=[], extra=defaults)
+        line = _call_line(out, _V256)
+        check("single: the printed wall excludes the resume after the hijack",
+              "[wall 28.0s]" in line, f"line={line!r}")
         for opt in ("--prg", "--labels"):
             client = client_factory()
             rc, out, mc = go(client, [{"wall": 30.0}], args=[opt, ""],
