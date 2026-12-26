@@ -209,9 +209,16 @@ def build_sweep_trampoline(
     return bytes(code)
 
 
-def poll_done_sentinel(transport, timeout, poll_interval=0.2):
+def poll_done_sentinel(transport, timeout, poll_interval=0.2, since=None):
+    """Poll until the done sentinel appears; False on timeout.
+
+    On success transport.last_poll_gap is the time from the last look that
+    found nothing (or, if the first look succeeded, from `since`, the
+    earliest instant the routine can have started) to the return of the
+    look that found the sentinel.
+    """
     deadline = time.monotonic() + timeout
-    prev = time.monotonic()
+    prev = time.monotonic() if since is None else since
     while time.monotonic() < deadline:
         started = time.monotonic()
         data = transport.read_memory(DONE_SENTINEL_ADDR, 1)
@@ -425,7 +432,14 @@ def _run_one_routine_once(transport, labels, main_loop_addr,
     # produces an obvious 0-jiffy (SKIP) rather than stale nonsense.
     transport.write_memory(bench_ticks, bytes([0x00, 0x00, 0x00]))
     transport.routine_in_flight = True
+    # Where the run starts.  The C64 starts when the hijack write lands: no
+    # earlier than the write is issued and no later than its reply.
+    # "run_wall" is measured from the issue, and the reply time (start_gap)
+    # is added to the wall resolution.  "wall" (what the single-PRG lines
+    # print) still starts after the resume.
+    start_before = time.monotonic()
     hijack_main_loop(transport, main_loop_addr, TRAMPOLINE_ADDR)
+    start_gap = time.monotonic() - start_before
     try:
         transport.resume()
     except Exception:
@@ -433,8 +447,11 @@ def _run_one_routine_once(transport, labels, main_loop_addr,
 
     wall_start = time.monotonic()
     poll_iv = poll_interval or (0.2 if timeout < 30 else 0.5)
-    ok = poll_done_sentinel(transport, timeout, poll_interval=poll_iv)
-    wall = time.monotonic() - wall_start
+    ok = poll_done_sentinel(transport, timeout, poll_interval=poll_iv,
+                            since=start_before)
+    done = time.monotonic()
+    wall = done - wall_start
+    run_wall = done - start_before
     if ok:
         transport.routine_in_flight = False
 
@@ -465,8 +482,8 @@ def _run_one_routine_once(transport, labels, main_loop_addr,
     ms_per_call = (cycles_per_call / (cpj * 60)) * 1000.0
     return {"ok": True, "jiffies": jiffies, "cycles": cycles_per_call,
             "ms": ms_per_call, "wall": wall, "reason": "OK",
-            "cycles_per_jiffy": cpj,
-            "wall_resolution": getattr(transport, "last_poll_gap", None)}
+            "cycles_per_jiffy": cpj, "run_wall": run_wall,
+            "wall_resolution": transport.last_poll_gap + start_gap}
 
 
 def _failed(reason, wall=0.0):

@@ -738,7 +738,13 @@ class _CompareMachine(FakeMachine):
     """A FakeMachine whose timings depend on which boot is running.
 
     `boots_plan` is one dict per expected run_prg, in order:
-    {"jiffies": j, "wall": seconds, "script": {label: [outcomes]}}.
+    {"jiffies": j, "wall": seconds, "script": {label: [outcomes]}}, plus
+    optional transport faults, all in (fake) seconds:
+      "request_late"  the hijack write reaches the C64 this long after it
+                      is issued
+      "reply_late"    the hijack write's reply comes back this long after
+                      the C64 started
+      "slow_resume"   the resume() right after the hijack takes this long
     The two PRGs carry DIFFERENT label addresses, so a run driven with the
     other build's labels cannot be executed.
     """
@@ -748,9 +754,24 @@ class _CompareMachine(FakeMachine):
         self.plan = list(boots_plan)
         self.labels_by_prg = labels_by_prg
         self.uploads = []
+        self.cfg = {}
+        self.resume_delay = 0.0
+
+    def write_memory(self, addr, data):
+        hijack = addr == MAIN_LOOP + 1 and bytes(data) == b"\x00"
+        if hijack:
+            time.sleep(self.cfg.get("request_late", 0.0))
+        super().write_memory(addr, data)
+        if hijack:
+            time.sleep(self.cfg.get("reply_late", 0.0))
+            self.resume_delay = self.cfg.get("slow_resume", 0.0)
+
+    def resume(self):
+        delay, self.resume_delay = self.resume_delay, 0.0
+        time.sleep(delay)
 
     def run_prg(self, data):
-        cfg = self.plan[len(self.uploads)]
+        cfg = self.cfg = self.plan[len(self.uploads)]
         self.uploads.append(bytes(data))
         self.labels = self.labels_by_prg[bytes(data)]
         self.pal = cfg.get("pal", 0)
@@ -782,6 +803,52 @@ def _compare_row(out, name):
     """The compare table's row for `name` (per-call lines say 'loops=')."""
     rows = _table_rows(out, name)
     return rows[0].split() if len(rows) == 1 else []
+
+
+def _compare_start_legs(check, go, timing, client_factory):
+    """Where a run's wall-clock starts, and what the verdict needs."""
+    flat = ((1800, 30.0),) * 3
+
+    def one(boots):
+        rc, out, _mc = go(client_factory(), boots)
+        return _compare_row(out, _V256), out
+
+    # The C64 starts when the hijack write lands, not when its reply and
+    # the resume come back.
+    for what, late in (("C only", ("r1",)), ("B1 and B2", ("r0", "r2"))):
+        row, _out = one(timing(*flat, **{k: {"reply_late": 0.6}
+                                        for k in late}))
+        check(f"compare: hijack reply 0.6 s late on {what}: walls equal, "
+              f"WITHIN-NOISE",
+              row[2:3] == ["30.00/30.00/30.00"]
+              and row[-1:] == ["WITHIN-NOISE"], f"row={row}")
+    # The other side of the same uncertainty: the write itself is late, so
+    # the run really does start 0.6 s after the timestamp.
+    for what, late, jiffies in (
+            ("C only", ("r1",), (1800, 1803, 1800)),
+            ("B1 and B2", ("r0", "r2"), (1803, 1800, 1803))):
+        row, _out = one(timing(*((j, 30.0) for j in jiffies),
+                               **{k: {"request_late": 0.6} for k in late}))
+        check(f"compare: hijack write 0.6 s late on {what} is inside the "
+              f"start uncertainty: WITHIN-NOISE",
+              row[-1:] == ["WITHIN-NOISE"], f"row={row}")
+    row, _out = one(timing((1800, 30.0), (1500, 25.0), (1800, 30.0),
+                           r1={"reply_late": 0.6}))
+    check("compare: a delta beyond the start uncertainty is still FASTER",
+          row[-1:] == ["FASTER"], f"row={row}")
+    # A resume slower than the routine: the first poll finds it done, and
+    # all that is known is that it ended some time after the hijack.
+    row, _out = one(timing((1800, 30.0), (1803, 30.0), (1800, 30.0),
+                           r1={"slow_resume": 40.0}))
+    check("compare: done at the first poll is bounded from the hijack: "
+          "WITHIN-NOISE", row[-1:] == ["WITHIN-NOISE"], f"row={row}")
+
+    for what, c in (("wall slower, jiffies faster", (1788, 31.0)),
+                    ("wall faster, jiffies slower", (1812, 29.0)),
+                    ("wall faster, jiffies unchanged", (1800, 29.0))):
+        row, out = one(timing((1800, 30.0), c, (1800, 30.0)))
+        check(f"compare: {what} is INCONSISTENT",
+              row[-1:] == ["INCONSISTENT"], f"row={row}")
 
 
 def compare_legs(check, generations):
@@ -956,6 +1023,8 @@ def compare_legs(check, generations):
                   f"rc={rc!r} writes={writes(client)}")
 
         client_factory = next(iter(generations.values()))
+        _compare_start_legs(check, go, timing, client_factory)
+
         four = ["--baseline-prg", base[0], "--baseline-labels", base[0],
                 "--candidate-prg", cand[0], "--candidate-labels", cand[0]]
         for what, args in (

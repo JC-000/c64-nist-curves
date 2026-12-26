@@ -46,10 +46,13 @@ Compare mode (baseline versus candidate, one invocation, one DeviceLock hold):
   per speed (6 with the default --speeds 16,48; without compare mode it is 1
   per speed).  Per row, in percent of the mean of B1 and B2: the B1-B2 spread
   (the noise floor), the candidate delta on host wall-clock, and on jiffies.
-  The verdict uses wall-clock only: FASTER / SLOWER when |delta| exceeds both
-  the spread and the wall resolution (the widest gap between done-sentinel
-  polls of the three runs; compare mode polls every 0.2 s), else
-  WITHIN-NOISE.  A row whose oracle gate failed in any of the three runs
+  Wall-clock starts when the hijack write is issued.  The verdict is
+  WITHIN-NOISE unless the wall |delta| exceeds both the spread and the wall
+  resolution: the largest, over the three runs, of the FINAL done-sentinel
+  poll gap plus the start gap (the hijack write's round trip); compare mode
+  polls every 0.2 s.  Beyond that floor it is FASTER / SLOWER, or
+  INCONSISTENT when the three boots agree on PAL/NTSC and the jiffy delta is
+  zero or of the other sign.  A row whose oracle gate failed in any of the three runs
   (even if a retry then passed), or that any run did not measure, is
   UNVERIFIED with no delta, and the exit status is 1.  Byte-identical PRGs
   are refused unless --allow-identical-prgs asks for a noise calibration.
@@ -593,19 +596,22 @@ def compare_row(b1, c, b2):
     of them has no gated measurement."""
     if not (_gate_ok(b1) and _gate_ok(c) and _gate_ok(b2)):
         return None
-    base = (b1["wall"] + b2["wall"]) / 2.0
-    delta = c["wall"] - base
-    spread = abs(b1["wall"] - b2["wall"])
-    resolution = max(r.get("wall_resolution") or 0.0 for r in (b1, c, b2))
-    if abs(delta) > max(spread, resolution) + 1e-6:
-        verdict = "FASTER" if delta < 0 else "SLOWER"
-    else:
-        verdict = "WITHIN-NOISE"
+    base = (b1["run_wall"] + b2["run_wall"]) / 2.0
+    delta = c["run_wall"] - base
+    spread = abs(b1["run_wall"] - b2["run_wall"])
+    resolution = max(r["wall_resolution"] for r in (b1, c, b2))
     # Jiffy counts from boots with different CIA latches are different units.
     jiffy_delta = None
     if len({r.get("cycles_per_jiffy") for r in (b1, c, b2)}) == 1:
         jbase = (b1["jiffies"] + b2["jiffies"]) / 2.0
         jiffy_delta = 100.0 * (c["jiffies"] - jbase) / jbase
+    if abs(delta) <= max(spread, resolution) + 1e-6:
+        verdict = "WITHIN-NOISE"
+    elif jiffy_delta is not None and jiffy_delta * delta <= 0:
+        # The C64's own clock says the other direction, or no change.
+        verdict = "INCONSISTENT"
+    else:
+        verdict = "FASTER" if delta < 0 else "SLOWER"
     return {"spread": 100.0 * spread / base, "wall": 100.0 * delta / base,
             "jiffy": jiffy_delta, "resolution": 100.0 * resolution / base,
             "verdict": verdict}
@@ -620,6 +626,7 @@ def print_compare(all_results, speeds, names):
         print("=" * 118)
         print(f"  Compare @ {mhz} MHz: B1 (baseline) / C (candidate) / "
               f"B2 (baseline); wall = host seconds; % of mean(B1,B2)")
+        print("  wall starts when the hijack write is issued")
         print("=" * 118)
         print(f"  {'Primitive':<26}{'jiffies B1/C/B2':<20}"
               f"{'wall s B1/C/B2':<22}{'spread':>8}{'wall d':>9}"
@@ -631,7 +638,7 @@ def print_compare(all_results, speeds, names):
                 f"{r['jiffies']}{row_mark(r)}" if r and r.get("ok")
                 else short_reason(r) for r in three)
             wall = "/".join(
-                f"{r['wall']:.2f}" if r and r.get("ok") else "-"
+                f"{r['run_wall']:.2f}" if r and r.get("ok") else "-"
                 for r in three)
             row = compare_row(*three)
             if row is None:
@@ -651,8 +658,10 @@ def print_compare(all_results, speeds, names):
             print(f"  {name:<26}{jif:<20}{wall:<22}{spread:>8}{dwall:>9}"
                   f"{djiffy:>9}  {verdict}")
         if notes:
-            print(f"  wall resolution (poll gap) up to {max(notes):.2f}%; a "
-                  f"smaller delta is WITHIN-NOISE")
+            print(f"  wall resolution (final poll gap + start gap) up to "
+                  f"{max(notes):.2f}%; a smaller delta is WITHIN-NOISE")
+            print("  INCONSISTENT: the wall delta is beyond the noise floor "
+                  "but the jiffy delta is zero or of the other sign")
     if bad:
         print(f"  FAILED: {len(bad)} row(s) without a verdict: "
               + ", ".join(bad))
