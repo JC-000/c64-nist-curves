@@ -972,8 +972,12 @@ def measured_cold(mods):
     def cold_at(addr):
         return next((m for a, b, m in cold if a <= addr < b), None)
 
+    # Every name at an address. A cheap local (`@...`) cannot be referenced
+    # from another translation unit, so a byte pattern in one member that
+    # spells a transfer to another member's cheap local is operand bytes, not
+    # a call. Any other name at the same address keeps the hit.
     names = {}
-    for n, a in sorted(labels.items()):
+    for n, a in sorted(labels.items(), key=lambda kv: (kv[0].startswith("@"), kv)):
         names.setdefault(a, n)
     intrusions, scanned = [], 0
     for m in mods:
@@ -989,6 +993,9 @@ def measured_cold(mods):
                 # a real transfer lands on a label; an operand byte that
                 # merely reads as $20/$4C mostly does not
                 if cold_at(target) and target in names:
+                    # non-@ names sort first, so "@" here means only locals
+                    if names[target].startswith("@") and cold_at(target) != m:
+                        continue
                     intrusions.append(
                         f"{m}.o ${addr:04X} {'jsr' if op == 0x20 else 'jmp'} "
                         f"{names[target]} (cold, in "
