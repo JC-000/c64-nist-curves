@@ -631,7 +631,11 @@ def sqr_edge_section(S, D, curve, rng):
     and run this group with C64_PRG_NAME=sqrcarry/nist-curves-onchip.prg,
     C64_LABELS_NAME=sqrcarry/labels_onchip.txt, C64_SKIP_BUILD=1,
     C64_INIT_TIMEOUT=1800, --only=16-sqr-edges. All rows pass; with the carry
-    dropped from the source, p256 rows (p-1, the sparse ones) fail."""
+    dropped from the source, p256 rows (p-1, the sparse ones) fail.
+
+    The same patch in fp_sqr_384 (mul_src2_buf_384) is exercised the same way
+    with `start = $781C` (buffer at $7FE8, the row address crosses at i=23):
+    dropping its `adc #0` fails p384 rows (the sparse ones, pair (46, 47))."""
     c = D.c
     p, nb = c["p"], c["nb"]
     sec = f"field-{curve}/16-sqr-edges"
