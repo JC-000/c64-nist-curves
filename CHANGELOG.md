@@ -12,9 +12,69 @@ contract).
 
 ## [Unreleased]
 
-No P-256 or P-384 arithmetic changed, and the default test PRG is
-byte-identical to the one built before these changes.
+P-256 and P-384 squaring, the P-256 reduction and the no-comb ECDSA verify
+changed, so the test PRGs are no longer byte-identical to v0.17.0's.
 `LIB_NISTCURVES_ABI_VERSION` stays 6: no export was added or removed.
+
+The speed figures below are VICE measurements from the commits that made each
+change. Hardware timings are in README.md.
+
+### Performance
+
+- **`fp_sqr` (P-256) and `fp_sqr_384` load each multiply row once.** The
+  separate diagonal pass is gone: each row folds half of `a_i²` into the
+  product while it is loaded for its cross terms. No new RAM. Reaches every
+  archive with that curve, in both profiles; under `FP_ONCHIP_MUL` the row
+  generator is also restricted to the bytes the row reads. The two diagonal
+  REU row-fetch sites are removed, leaving four inline-confirm sites in
+  `fp_mul` / `fp_sqr` and 11 DMA execute sites in all.
+- **Smaller P-256 Solinas reduction** (`fp_mod_reduce256` keeps its running
+  sum in registers). `LIB_NISTCURVES_P256_CODE` in `mod256.o` goes 4043 →
+  2958 B (−1085). Reaches every archive with P-256. VICE jiffies
+  (`tools/bench_p256.py`), default PRG, before → after:
+  `fp_mod_reduce256` ×20 8 → 5, `fp_mod_mul` ×10 49 → 48, `fp_mod_sqr` ×10
+  46 → 45, `ec_point_double` 33 → 32, `ec_scalar_mul` 2817 → 2757.
+- **The `ECDSA_NO_COMB` verifiers of both curves run one joint (Shamir)
+  double-and-add** over {G, Q, G+Q}, in place of two variable-base ladders and
+  a J+J add. Reaches the six `*-verify*` and `*-curve*` archives; the comb
+  variants are unchanged. No new RAM. `ec_affine_x` / `_y`
+  (`ec384_affine_x` / `_y`) are preserved, and these variants no longer write
+  `ec_scalar_ptr`. Code: `ecdsa256_nocomb.o` `P256_CODE` 819 → 859 B,
+  `ecdsa384_nocomb.o` `P384_CODE` 828 → 859 B. VICE jiffies for no-comb
+  `ecdsa_verify_384`, mean of the same three signatures, against the
+  two-ladder build it replaced: default 98138.3 → 59452.0, onchip 267358.3 →
+  159828.0.
+
+### Sizes per archive
+
+Code + rodata measured by `make check-archives`, split as SPEC §5 does, with
+the declared `LIB_NISTCURVES_RESIDENT_BYTES`. Declared `COLD_BYTES` did not
+change for these items (see "Changed" below for this release's raises).
+
+| Archive | resident | cold | declared resident, v0.17.0 → now |
+|---|---:|---:|---:|
+| `nistcurves.a` | 16855 | 1844 | 18250 → 17050 |
+| `nistcurves-onchip.a` | 17037 | 1566 | 18250 → 17050 |
+| `nistcurves-app-owned.a` | 16855 | 1406 | 18250 → 17050 |
+| `nistcurves-p256-comb.a` | 8048 | 1054 | 9300 → 8300 |
+| `nistcurves-p256-comb-onchip.a` | 8232 | 776 | 9300 → 8300 |
+| `nistcurves-p256-verify.a` | 7571 | 438 | 8800 → 7800 |
+| `nistcurves-p256-verify-onchip.a` | 7755 | 160 | 8800 → 7800 |
+| `nistcurves-p384-verify.a` | 8307 | 438 | 8450 → 8500 |
+| `nistcurves-p384-verify-onchip.a` | 8491 | 160 | 8450 → 8500 |
+| `nistcurves-p384-curve.a` | 8356 | 438 | 8500 → 8550 |
+| `nistcurves-p384-curve-onchip.a` | 8540 | 160 | 8500 → 8550 |
+
+**The P-384 minimal archives' declared figures went up** by 50 B; a consumer
+that sized a region to the old figure should re-check it.
+
+**REU bank 2 claims are unchanged:** the P-256 comb table is at
+`$0000..$3FFF` and the P-384 table at `$4000..$9F9F` by default. The full
+archives claim both, the P-256 comb archives only the first, and the
+`*-verify*` and `*-curve*` archives neither.
+
+The test PRGs are 36480 B (default, onchip, no-comb) and 36736 B (onchip
+no-comb); v0.17.0's were 37504 B.
 
 ### Changed
 
@@ -45,8 +105,8 @@ byte-identical to the one built before these changes.
 - **`COLD_BYTES` raised in five archives**; the old figures were under the
   measured cold set. `nistcurves.a` 1840 → 1850; `nistcurves-p256-verify.a`,
   `nistcurves-p384-verify.a` and `nistcurves-p384-curve.a` 430 → 440;
-  `nistcurves-p256-comb.a` 1050 → 1060. Onchip figures and `RESIDENT_BYTES`
-  are unchanged.
+  `nistcurves-p256-comb.a` 1050 → 1060. Onchip `COLD_BYTES` figures are
+  unchanged. (`RESIDENT_BYTES` moves are in the table above.)
 - **`nistcurves.inc` declares `ec_mulp_384`, `ec_sqrp_384` and
   `fp_chk_one_384`.** The archives already exported them.
 
@@ -76,6 +136,21 @@ byte-identical to the one built before these changes.
 
 ### Tests and tools
 
+- **Adversarial rows for the new code.** `test_prims_adversarial.py`:
+  squaring edges with guard rows around the wide product and operand, and
+  P-256 reduction rows aimed at chosen uncorrected Solinas sums.
+  `test_ecdsa_adversarial.py`: joint-ladder degeneracies (both curves,
+  including `Q = G`, `Q = -G` and a set top scalar bit) and preservation of the
+  caller's affine buffers on the no-comb verify's exits. VICE cannot test the
+  REU settle.
+- **`bench_ecdsa_u64.py` has a compare mode**
+  (`--baseline-prg` / `--baseline-labels` / `--candidate-prg` /
+  `--candidate-labels`): baseline, candidate, baseline under one device lock,
+  with a FASTER / SLOWER / WITHIN-NOISE / INCONSISTENT / UNVERIFIED verdict.
+  One run is one noise sample: exit status 0 is not a signal to keep a change.
+- **`check-archives`' cold-set reach scan** ignores a byte pattern that spells
+  a transfer to another member's cheap local, and `make check-negative` has a
+  fixture for the scan.
 - **The field, point and inversion suites and the VICE benches honour
   `C64_PRG_NAME` / `C64_LABELS_NAME`** and print the PRG under test.
 - **A skipped group or a run with no tests now exits non-zero**, an unknown
