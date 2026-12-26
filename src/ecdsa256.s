@@ -525,8 +525,8 @@ ecdsa_verify_256:
         ;
         ; ec_affine_x/y is the caller's (ec_jacobian_to_affine's result) and
         ; is not in this routine's clobber set, so it is parked in
-        ; ec_base_x/y, which is, and nothing below reads or writes. Steps 7
-        ; onward run as a subroutine: every verdict, valid or not, is an rts
+        ; ec_base_x/y, which is, and nothing in @jt_body reads or writes it.
+        ; Steps 7 onward run as a subroutine: every verdict, valid or not, is an rts
         ; (C = verdict) back to the single restore.
         ; Each pair is one 64-byte block (data_p256.s).
         .assert ec_affine_y = ec_affine_x + 32, lderror
