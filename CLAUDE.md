@@ -255,7 +255,8 @@ leg that does not).
 - **Negative tests are destructive.** Copy the file aside before mutating and
   restore from the copy — `git checkout <file>` has destroyed uncommitted
   work here twice. Any test that perturbs image size trips the
-  `__MAIN_LAST__ <= LIB_SHARED_SQTAB_BASE` link guard first (1409 bytes of slack); pass
+  `__MAIN_LAST__ <= LIB_SHARED_SQTAB_BASE` link guard first (slack is in
+  "Build" above); pass
   `-D LIB_SHARED_SQTAB_BASE=0xA000` for headroom or you are re-testing that
   guard. After a `git stash` round-trip, always `make clean` — same-second
   mtimes leave stale objects and produce misleading "unresolved" lists.
@@ -343,7 +344,7 @@ the variant PRGs, labels and `.d` files but keeps the knob stamp on purpose.
 hash of an archive cannot see a code-byte change; compare raw member bytes
 with the Options/Files sections zeroed (they hold the assembly datetime).
 
-Current PRG size: ~35.6 KB (36480 bytes, measured, with the smaller P-256 reduction; 37504 at v0.17.0, since SHA-384 moved to c64-sha2; 37743 at v0.15.0 and v0.16.0; 37739 at issue #148's comb post-condition guard; 37483 through v0.12.0 — the guard adds ~64 B of code but the page-aligned LIB_NISTCURVES_TABLES segment rounds that up to +256 B of image. Earlier: 37480 at v0.10.0's issue #98 P384_BSS fix, 37683 through v0.9.1, then −384 B RFC-vector deletion (#91) and +53 B image-shortfall restoration (#102)), loaded at $0801. **Any negative test that perturbs image size trips this guard first** — it has intercepted three such tests aimed at other asserts. Pass `-D LIB_SHARED_SQTAB_BASE=0xA000` for headroom, or you are re-testing the guard you already have. **Slack under the §4 `__MAIN_LAST__ <= LIB_SHARED_SQTAB_BASE` link guard is now 1409 bytes** (`$967F` vs `$9C00`), up from 385 at v0.17.0 and 146 before; anything that grows MAIN much further needs the buffers moved first, not a bigger guard.
+Current PRG size: 36480 bytes (default, onchip and no-comb test PRGs; 36736 for onchip no-comb), measured. 37504 at v0.17.0, since SHA-384 moved to c64-sha2; 37743 at v0.15.0 and v0.16.0; 37739 at issue #148's comb post-condition guard; 37483 through v0.12.0 — the guard adds ~64 B of code but the page-aligned LIB_NISTCURVES_TABLES segment rounds that up to +256 B of image. Earlier: 37480 at v0.10.0's issue #98 P384_BSS fix, 37683 through v0.9.1, then −384 B RFC-vector deletion (#91) and +53 B image-shortfall restoration (#102)), loaded at $0801. **Any negative test that perturbs image size trips this guard first** — it has intercepted three such tests aimed at other asserts. Pass `-D LIB_SHARED_SQTAB_BASE=0xA000` for headroom, or you are re-testing the guard you already have. **Slack under the §4 `__MAIN_LAST__ <= LIB_SHARED_SQTAB_BASE` link guard is now 1409 bytes** (`__MAIN_LAST__` = `$967F` vs `$9C00`) for the default, onchip and no-comb PRGs and **1153 bytes** for onchip no-comb (`$977F`), up from 385 at v0.17.0 and 146 before; anything that grows MAIN much further needs the buffers moved first, not a bigger guard.
 
 **c64-sha2 (`libs/sha2`, pinned to v0.1.1) is linked into the four test PRGs
 and nothing else.** The `$(SHA2_LIB)` rule builds its fast SHA-512 archive
@@ -578,7 +579,7 @@ release at all; the Ultimate line is fixed from 3.15. So:
   it is in the run log rather than assumed.
 - **`--speeds` defaults to every speed the connected device reports** on
   `bench_p256_u64.py` / `bench_p384_u64.py`, i.e. one reboot + `run_prg`
-  cycle of a ~37.7 KB PRG per reported speed per bare invocation — 16 on
+  cycle of a ~36.5 KB PRG per reported speed per bare invocation — 16 on
   the C64U fw 1.1.0 (no 5, observed 2026-10-21), and 16 on the U64E
   fw 3.14 per the harness docstring (no 64, not measured here). Pass an
   explicit `--speeds` when pointing at unfixed firmware.
@@ -711,10 +712,14 @@ gets stale otherwise).
   Issue #33-class defence; ported from c64-x25519 commit 817f525.
 - Self-modifying code for multiply accumulation addresses
 - 4x unrolled inner multiply loop with inlined REU DMA
-- Dedicated squaring with deferred doubling of cross terms (Wave 4e)
+- Dedicated squaring with deferred doubling of cross terms (Wave 4e) and no
+  separate diagonal pass: each row folds `floor(a_i^2 / 2)` into the product
+  while it is loaded for its cross terms, so each multiply row is loaded once
 - Carry-propagation INC fusion in fp_mul / fp_sqr accumulator spill (Wave 4b)
 - Solinas fast reduction with self-modifying dispatch and register-resident accumulator
 - h=8 Lim-Lee fixed-base comb for P-256 and P-384 scalar_mul with 256-entry REU-resident anchor table (Wave 7a; h=4 landed in Wave 5a/5b)
+- Joint (Shamir) double-and-add over {G, Q, G+Q} in the `ECDSA_NO_COMB`
+  verifiers of both curves
 - **FP_ONCHIP_MUL turbo profile** (issue #69, v0.5.0): `-D FP_ONCHIP_MUL`
   swaps the four REU row-fetch sites in fp_mul/fp_sqr (both curves) for
   sparse on-chip row generation (`gen_mul_row[_384]` stubs in
@@ -863,10 +868,9 @@ different operand contracts and different consumers:
   48 B in src/data_p256.s / src/data_p384.s); the rest of the formula
   maps onto the existing `ec_t1..t6` slots.
 
-The ECDSA verify pipeline (the comb `ecdsa_verify_256` / `ecdsa_verify_384`
-and the no-comb `ecdsa_verify_384`; the no-comb P-256 verify is one joint
-ladder with mixed adds and has no join) uses `ec_point_add_jj` at the
-`u1*G + u2*Q` join: u1*G is held in a
+The comb `ecdsa_verify_256` / `ecdsa_verify_384` use `ec_point_add_jj` at the
+`u1*G + u2*Q` join (the no-comb verifiers of both curves are one joint ladder
+with mixed adds and have no join): u1*G is held in a
 persistent Jacobian buffer (`ecdsa_u1g_jac` 96 B / `ecdsa384_u1g_jac`
 144 B in src/data_p256.s / src/data_p384.s) across the u2*Q scalar_mul, copied into ec_p2
 just before the J+J call. This eliminates the affine conversion that
@@ -904,11 +908,12 @@ consumption by TLS callers (planned `c64-https` integration path).
 - **Building blocks:** verify composes `ec_scalar_mul` (fixed-base
   `u1 * G`), `ec_scalar_mul_var` (variable-base `u2 * Q`), `ec_point_add_jj`,
   `fp_mod_inv` (mod n for `w = s^-1`), and `fp_mod_mul_n` (mod-n multiply
-  for `u1 = h*w`, `u2 = r*w`). The `ECDSA_NO_COMB` P-256 verify replaces the
-  two scalar multiplies and the J+J join with one joint ladder over
-  {G, Q, G+Q} (`ec_point_double` / mixed `ec_point_add`; G+Q is converted to
-  affine once, and the caller's `ec_affine_x/y` is preserved via
-  `ec_base_x/y`). All of those remain callable directly for
+  for `u1 = h*w`, `u2 = r*w`). The `ECDSA_NO_COMB` verifiers of both curves
+  replace the two scalar multiplies and the J+J join with one joint ladder
+  over {G, Q, G+Q} (`ec_point_double[_384]` / mixed `ec_point_add[_384]`; G+Q
+  is converted to affine once and skipped if it is infinity, and the caller's
+  `ec_affine_x/y` (`ec384_affine_x/y`) is preserved via `ec_base_x/y`
+  (`ec_base384_x/y`)). All of those primitives remain callable directly for
   consumers who want to drive the LE primitives without the BE wrapper.
 - **Buffers:** ~448 B P-256 scratch (`ecdsa_r/s/h/qx/qy`, `ecdsa_w/u1/u2`,
   `ecdsa_u1_be/u2_be`, `ecdsa_u1g_jac` 96 B, `fp_rev_buf`) declared in
@@ -1019,8 +1024,8 @@ keep all library calls on a single thread of control.
   encoding with C=0, which is correct (so C=0 does **not** imply an
   affine-convertible point — callers still need `ec_jacobian_to_affine`'s
   issue #132 carry). The `ECDSA_NO_COMB` variants never reach this path:
-  P-384 routes `u1·G` through the variable-base ladder, and P-256 computes
-  `u1·G + u2·Q` in one joint ladder. Giving these entry points a
+  both curves compute `u1·G + u2·Q` in one joint ladder, with no REU table.
+  Giving these entry points a
   defined carry where none was documented is a SPEC v1.1.0 §7 ABI-counter
   event — `LIB_NISTCURVES_ABI_VERSION` went to 3 at this change (4 at issue #153,
   5 at v0.16.0's sqtab export removal), bumped in the commit that caused it.
@@ -1263,11 +1268,10 @@ keep all library calls on a single thread of control.
   `ecdsa_verify_with_message_384` unlinkable from ANY archive). Fixed
   in two steps: #63 moved the trampoline to `main.s`; #61 added
   `-D ECDSA_NO_COMB` variants (`ecdsa256_nocomb.o` /
-  `ecdsa384_nocomb.o`) that need no comb (P-384 routes `u1·G` through the
-  variable-base ladder seeded at G; P-256 computes `u1·G + u2·Q` in one
-  joint ladder over {G, Q, G+Q}) — the verify/curve archives ship those, so
-  every archive is now link-complete. The default build and full archive keep
-  the comb-fast variants (default PRG byte-identical). Trade-off and
+  `ecdsa384_nocomb.o`) that need no comb (both curves compute
+  `u1·G + u2·Q` in one joint ladder over {G, Q, G+Q}) — the verify/curve
+  archives ship those, so every archive is now link-complete. The default
+  build and full archive keep the comb-fast variants. Trade-off and
   variant table: **API.md §8.4.1**. Contract pinned by
   `make check-archives`; the no-comb functional path is exercised
   end-to-end by the oracle suite against `make nocomb-prg` (see Test
