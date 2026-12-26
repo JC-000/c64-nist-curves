@@ -535,8 +535,6 @@ ecdsa_verify_384:
         ; G+Q is built once, as (infinity + G) + Q, which is a doubling for
         ; Q = G, and converted to affine (one inversion) into
         ; ec384_affine_x/y, which the ladder's point routines do not touch.
-        ; That conversion also leaves the modulus at p, which the cofactor
-        ; compare below relies on when no ladder step reaches a field op.
         ;
         ; ec384_affine_x/y is the caller's (ec_jacobian_to_affine_384's
         ; result) and is not in this routine's clobber set, so it is parked
