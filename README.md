@@ -13,6 +13,10 @@ Optimized NIST P-256 and P-384 elliptic curve arithmetic for the Commodore 64.
   SHA-384 from the sibling library [c64-sha2](https://github.com/JC-000/c64-sha2)
 - Full [c64-lib-contract](https://github.com/JC-000/c64-lib-contract) SPEC §1–§6 and §8.0–§8.3 adoption: stable `LIB_NISTCURVES_*` segment names, `.ifndef`-guarded REU bank/ZP equates, four-equate version manifest, shared-primitive ownership mask + precalc-table manifest, and ten `make lib-*` targets beside `make lib` (five `-onchip`) so consumers fetch exactly the symbols they need (see API.md §8.2–§8.4)
 - RFC 6979 test vector validation
+- Joint (Shamir) double-and-add for `u1·G + u2·Q` in the `ECDSA_NO_COMB`
+  verifiers (the `*-verify*` and `*-curve*` archives)
+- Scalar multiplies are not constant-time and take public scalars only
+  (API.md §7)
 - Optimizations ported from [c64-x25519](https://github.com/JC-000/c64-x25519):
   REU DMA multiply tables, self-modifying code, loop unrolling, dedicated squaring
 - h=8 Lim-Lee fixed-base comb scalar multiplication with 256-entry REU-resident anchor table (Wave 7a)
@@ -37,16 +41,16 @@ Optimized NIST P-256 and P-384 elliptic curve arithmetic for the Commodore 64.
 
 ### Running without an REU
 
-The REU requirement applies to the default (DMA-table) profile only. The
-five `FP_ONCHIP_MUL` turbo-profile archives (`make lib-onchip` /
+The five `FP_ONCHIP_MUL` turbo-profile archives (`make lib-onchip` /
 `lib-p256-verify-onchip` / `lib-p384-verify-onchip` /
 `lib-p384-curve-onchip` / `lib-p256-comb-onchip`) compute multiply rows
-on-chip; the
-`*-verify-onchip` archives issue **zero REU traffic** and need only
-`sqtab_init` at boot, so they run on an REU-less C64. Trade-off: ~2.5×
+on-chip. The `*-verify-onchip` archives and `lib-p384-curve-onchip` issue
+**zero REU traffic** and need only `sqtab_init` at boot, so they run on an
+REU-less C64. `lib-onchip` and `lib-p256-comb-onchip` still need an REU, for
+the comb table in bank 2. Trade-off: ~2.5×
 slower than the default profile at stock 1 MHz, but faster above the
 ~22 MHz (P-256) / ~33 MHz (P-384) crossovers on accelerated hosts
-(measured on C64 Ultimate fw 1.1.0; crossovers shift per
+(measured before v0.18.0, on C64 Ultimate fw 1.1.0; crossovers shift per
 device/firmware generation — see the measurement-scope note in the
 turbo section below). See
 the "Turbo scaling and the FP_ONCHIP_MUL profile" section below and
@@ -159,7 +163,8 @@ reboot and an upload for each. On Ultimate firmware below
 leaves an uncollected `/Temp` attachment; see CLAUDE.md § "Device traffic:
 the harness is the only route" before pointing these at such a device.
 
-At 48 MHz, P-256 `ec_scalar_mul` completes in ~4.5 s wall-clock (vs ~47 s
+In these pre-v0.18.0 measurements (not re-measured; current times are lower),
+at 48 MHz, P-256 `ec_scalar_mul` completes in ~4.5 s wall-clock (vs ~47 s
 at stock 1 MHz). P-384 `ec_scalar_mul_384` completes in ~10.9 s (vs ~131 s).
 
 ### C64 Ultimate full turbo sweep (fw 1.1.0)
@@ -209,8 +214,9 @@ the connected device supports.
 Provenance: C64 Ultimate fw 1.1.0. P-384 ran the PRG built at master
 `d24cee0`. P-256 ran the PRG built at `dce82f0`, which differs from
 `d24cee0` only in `src/main.s`'s BASIC stub (issue #187); no library code
-differs. 1 MHz on the device reads ~7% (P-256) / ~6% (P-384) slower than the
-VICE table above. That table is from an older source state, so the gap is
+differs. v0.18.0 has since made squaring and the P-256 reduction faster; this
+sweep was not re-measured. 1 MHz on the device reads ~7% (P-256) / ~6% (P-384)
+slower than the VICE table above. That table is from an older source state, so the gap is
 not a device-vs-emulator measurement.
 
 ### Turbo scaling and the FP_ONCHIP_MUL profile (issue #69)
@@ -237,8 +243,8 @@ profile is ~2.5× faster. A 2026-10-22 re-measurement of the default profile
 at master `d24cee0` read 39.6 s (16 MHz) / 27.4 s (48 MHz), within 5% of the
 row above. The onchip row and the 64 MHz verify were not re-measured.
 
-**Measurement scope:** all floor and crossover figures in this section
-were measured on a C64 Ultimate fw 1.1.0, before the squaring change (which
+**Measurement scope:** all floor, crossover and speed-ratio figures in this
+section were measured on a C64 Ultimate fw 1.1.0, before the squaring change (which
 removes some row fetches), the P-256 reduction change and the joint ladder.
 Cross-device data from the
 c64-x25519 onchip hardware gate shows the per-row DMA stall is
@@ -252,7 +258,7 @@ crossover. See issue #83 and c64-x25519
 
 The turbo profile also runs correctly with
 **no REU at all** when combined with the no-comb verifiers
-(35/35 oracle suite in an REU-less VICE; the `*-verify-onchip`
+(48/48 oracle suite, fast mode, in an REU-less VICE on v0.18.0; the `*-verify-onchip`
 archives' configuration). Build via `make lib-onchip` /
 `make lib-p256-verify-onchip` / `make lib-p384-verify-onchip` /
 `make lib-p384-curve-onchip` / `make lib-p256-comb-onchip` (comb-fast
@@ -267,7 +273,9 @@ cycles (46.73 s), a further **-48.0%** on top of Wave 5. P-384
 **-50.3%**. Cumulatively versus the wNAF-5 baseline both curves are now
 ~4.3-5.0x faster in scalar multiply. Building the 16 KB / 24 KB precompute
 tables in REU bank 2 costs ~51 minutes of 1 MHz time at boot (default
-profile; see the boot-cost note below).
+profile; see the boot-cost note below). These figures were measured before
+v0.18.0, which made squaring and the P-256 reduction faster, so current times
+are lower; not re-measured.
 
 ### ECDSA verify / variable-base scalar_mul bench (U64E)
 
@@ -342,10 +350,13 @@ archive); it reads 2 jiffies above `ecdsa_verify_384` at 16 and 64 MHz and
 
 The `ecdsa_verify_with_msg_384` row exercises the one-shot
 `ecdsa_verify_with_message_384` wrapper (SHA-384 of the message + ECDSA
-verify). Message = RFC 6979 A.3.1 "sample" (6 bytes). The within-run
-Δ vs `ecdsa_verify_384` is **+1 jiffy at 16 MHz / 0 jiffies at 48 MHz**
+verify). Message = RFC 6979 A.3.1 "sample" (6 bytes). In the 2026-05-19 run
+that added this row (both routines measured in it; see `CHANGELOG.md`), the
+Δ vs `ecdsa_verify_384` was **+1 jiffy at 16 MHz / 0 jiffies at 48 MHz**
 — the SHA-384 cost on a 6-byte message is below jiffy quantization
-(<17,045 cyc 1-MHz-equivalent) at U64E turbo. The rows in the first two
+(<17,045 cyc 1-MHz-equivalent) at U64E turbo. The first table's
+`ecdsa_verify_384` row is from the 2026-05-18 run, so do not subtract it from
+the `with_msg` row. The rows in the first two
 tables were measured with the SHA-384 this library carried before it moved
 to c64-sha2; that library's README has the per-block cost of the current
 code.
@@ -399,12 +410,13 @@ instead.) Treat the
 "wall" column as authoritative for scheduling and the "cyc" column as a
 first-order cost comparison against other primitives measured the same way.
 
-Cycle counts captured on U64E fw 3.14d (NTSC, 1 jiffy = 17045 cy). Issue #17 cites an ~85 s in-tree hand-port baseline for
+The first table's cycle counts were captured on U64E fw 3.14d (NTSC); the later
+tables name their own device. 1 jiffy = 17045 cy. Issue #17 cites an ~85 s in-tree hand-port baseline for
 `ecdsa_verify_256` at 1 MHz; in the comb builds (default and onchip),
 `ecdsa_verify_256 ≈ ec_scalar_mul + ec_scalar_mul_var + ec_point_add_jj +
 1 inv`. Run `make bench-u64`
 with `U64_HOST=<ip>` set (and optionally `BENCH_DEBUG_STREAM=1` to enable
-the debug-stream cross-check) to re-populate the table.
+the debug-stream cross-check) to measure again.
 
 **Timeout formula note (Task #12).** The original per-primitive timeout
 `max(60.0, base_timeout / mhz)` gave 75 s at 48 MHz for `base_timeout=3600`,
@@ -418,11 +430,14 @@ extrapolation would predict. `tools/bench_ecdsa_u64.py` now uses
 No code bug in `ecdsa_verify_384` and no cumulative REU-state issue; an
 isolated run (`tools/diag_verify384_turbo.py`) completes in the same time
 (77.6 M cyc, ~78 s wall) at 48 MHz whether it runs standalone or after the other three primitives.
+The times in this note were measured before v0.18.0, which made
+`ecdsa_verify_384` faster; they were not re-measured (the last table above has
+the v0.18.0 reading on U64E fw 3.15a).
 
 ## Wave 4 optimization round
 
 Wave 4 landed three primitive-level wins and recorded two clean negative
-findings. The full series history lives on the `optimization-wave-4a` branch.
+findings.
 
 Landed:
 
@@ -444,9 +459,9 @@ Negative findings (investigated, reverted, documented for the record):
 
 - **Wave 4c — one-level subtractive Karatsuba (N=32).** Three N=16 leaves plus
   the combine step cost more than the single N=32 multiply on this codebase.
-  The dominant cost is REU DMA setup inside each leaf's inner loop: tripling
-  the number of leaves triples the DMA setup overhead, which is not amortized
-  by the 25% reduction in 8x8 multiplies at this size. Karatsuba would need
+  The sub-multiplies add REU row fetches (each costs mainly its 512-byte
+  transfer; register setup is only 20 cycles) and combine work, which the 25%
+  reduction in 8x8 multiplies at this size does not repay. Karatsuba would need
   either a much larger N or a radically different DMA strategy to break even.
 - **Wave 4d / 5c — CMO98 / Fay relative Jacobian doubling.** CMO98's
   advertised "4M + 4S" J^m doubling is measured against plain Jacobian
@@ -459,8 +474,7 @@ Negative findings (investigated, reverted, documented for the record):
   fused DoubleAdd restructure (not a drop-in doubling replacement) and
   is only applicable to window schemes; the Wave 5 Lim-Lee comb runs
   back-to-back doubling chains of length h=4 where Meloni reuse is
-  unavailable for most doublings. See `.research/wave5c_p384.txt` for
-  the full analysis.
+  unavailable for most doublings.
 
 ## Wave 5 optimization round
 
@@ -475,7 +489,7 @@ Wave 5 replaced the width-5 wNAF scalar multiplier on both curves with a
   the wNAF-5 baseline to 270,572,330 cycles. Same algorithmic shape as
   5a, adapted to the 384-bit scalar split into four 96-bit sub-scalars.
 - **Wave 5c — CMO98 / Fay negative finding (P-384).** See Wave 4d/5c
-  bullet above; documented in `.research/wave5c_p384.txt`.
+  bullet above.
 
 ## Wave 7a optimization round
 
@@ -488,16 +502,23 @@ The precompute table grows from 16 entries to 256 entries in REU bank 2:
   The precompute table occupies REU bank 2 `$0000`..`$3FFF` (16 KB).
 - **P-384:** `ec_scalar_mul_384` drops from 270,572,330 cycles to
   134,416,870 cycles (-50.3%). 48 iterations instead of 96. The
-  precompute table occupies REU bank 2 `$4000`..`$9F9F` (24 KB).
+  precompute table occupies REU bank 2 `$4000`..`$9FFF` (24 KB).
 - **Boot cost:** building the two 256-entry tables costs **~51 minutes
   of 1 MHz time combined** (issue #121: `ec_precompute_256` ~1038 Mcyc
   ≈ 17 min, `ec_precompute_384` ~2108 Mcyc ≈ 34 min, measured via the
-  KERNAL jiffy clock under VICE, default profile). The "~89 seconds"
+  KERNAL jiffy clock under VICE, default profile; measured before v0.18.0,
+  which made squaring and the P-256 reduction faster, and not re-measured).
+  The "~89 seconds"
   this bullet carried from Wave 7a was the bench tool's *warp-mode wall
   clock* (17.6 s h=4 → 106.3 s h=8 on that host), not C64 time.
   Deliberate trade for a one-shot per-process cost in exchange for ~2×
   per-call scalar_mul speedup — but at stock clock the fill only
-  amortises over multiple verifies (see API.md §8.5 sizing note).
+  amortises over multiple verifies (see API.md §8.5 sizing note). That was
+  judged before v0.18.0, whose joint ladder for the no-comb verify narrowed
+  the comb's lead; at 48 MHz on an Ultimate 64 Elite (firmware 3.15a, default
+  profile) comb vs no-comb is now 23.76 s vs 25.40 s (P-256) and 58.88 s vs
+  59.47 s (P-384, a difference within the wall-clock resolution of the
+  measurement), against a pre-v0.18.0 31.52 vs 55.88 and 76.33 vs 129.86.
 
 ## Status
 
@@ -511,7 +532,9 @@ The precompute table grows from 16 entries to 256 entries in REU bank 2:
 - [x] SHA-384 (PR #23), since moved to [c64-sha2](https://github.com/JC-000/c64-sha2)
 - [x] Comprehensive test suite: 1000+ oracle-verified vectors across five suites (fp256, points256 `--full`, fp384, points384 `--full`, ECDSA verify incl. the v0.7.0 negative-Q cases); the 1074 figure often quoted is the v0.1.0-era field/point count
 - [x] Fermat inversion (addition chain): implemented for P-256 in
-      `src/inv256.s` but 41x slower than binary GCD, retained for reference only
+      `src/inv256.s` but 41x slower than binary GCD (ratio measured before v0.18.0,
+      which made its squarings and multiplies faster; not re-measured),
+      retained for reference only
 
 ## Releases
 
@@ -574,7 +597,8 @@ does not provide a constant-time verify because it is unnecessary for TLS.
   scalar multiplication runs. Callers do NOT need to pre-validate `Q`.
 - Full clobber: all field/point scratch is trampled as on any top-level op.
   Serialize against other library calls per the re-entrancy contract
-  (API.md §4).
+  (API.md §4). The `ECDSA_NO_COMB` variants preserve `ec_affine_x` / `_y`
+  (`ec384_affine_x` / `_y`) and do not write `ec_scalar_ptr`.
 
 ### Struct layout
 
@@ -674,7 +698,7 @@ Downstream C64 programs import `c64-nist-curves` as a git submodule pinned to a 
 - The consumer Makefile fragment that fetches an archive and links it (§8.2), and the archive-variant inventory (§8.4)
 - Which c64-sha2 archive to link if you call `ecdsa_verify_with_message_384` (§8.4.1)
 - Memory-layout constraints the consumer must honour (C64 buffer addresses, zero-page slots, REU bank assignments) (§8.3)
-- Required initialization sequence (§3 / §8.5): `sqtab_init` + `reu_mul_init` (+ `ec_precompute_256` / `ec_precompute_384` for fixed-base scalar_mul) in the default profile; `-onchip` consumers need only `sqtab_init` (§8.4.2)
-- Assembly-time version compatibility checks via the `LIB_VERSION_*` equates exported from `src/lib_version.s` (§8.6)
+- Required initialization sequence (§3 / §8.5): `sqtab_init` + `reu_mul_init` (+ `ec_precompute_256` / `ec_precompute_384` for fixed-base scalar_mul) in the default profile; `-onchip` consumers skip `reu_mul_init`, and the `*-verify-onchip` and `lib-p384-curve-onchip` archives need only `sqtab_init`, while `lib-onchip` and `lib-p256-comb-onchip` also need `ec_precompute_*` for their comb (§8.4.2)
+- Assembly-time version compatibility checks via the `LIB_NISTCURVES_VERSION_*` equates exported from `src/lib_version.s` (§8.6)
 
-Planned consumer projects: `c64-https` and `c64-wireguard` will adopt this library once both are migrated from ACME to the ca65 toolchain.
+`c64-https` consumes this library; `c64-wireguard` does not link it.

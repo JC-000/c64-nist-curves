@@ -1,8 +1,9 @@
 ; =============================================================================
 ; reu_banks.inc — the SPEC §3 REU bank equates, single shared include.
 ;
-; Included by BOTH src/reu_config.s (which exports them) and
-; src/lib_manifest.s (which derives LIB_NISTCURVES_REU_BANKS_USED from them).
+; Included by src/reu_config.s (which exports them), src/lib_manifest.s
+; (which derives LIB_NISTCURVES_REU_BANKS_USED from them),
+; src/reu_mul_init.s, src/points256_comb.s and src/points384_comb.s.
 ;
 ; Why they had to move out of reu_config.s
 ; ----------------------------------------

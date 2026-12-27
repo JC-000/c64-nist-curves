@@ -13,10 +13,11 @@
 ;   The standalone library build defaults to $9c00 (page-aligned,
 ;   below BASIC ROM at $A000 which the library banks out anyway).
 ;   The .assert guards below catch misconfigurations at assemble
-;   time -- the 2026-05-17 incident where code growth silently
-;   overlapped the previous $7800 base and corrupted sqtab at boot
-;   is now caught by the page-alignment assert + the consumer's
-;   §5 cfg fit checks against `__DATA_SIZE__`.
+;   time. They cannot see code growth: the 2026-05-17 incident, where
+;   code growth silently overlapped the previous $7800 base and
+;   corrupted sqtab at boot, is now caught, for this library's own PRG,
+;   by the link-time `__MAIN_LAST__ <= LIB_SHARED_SQTAB_BASE` assert in
+;   src/main.s.
 ;
 ; The mul_8x8 body still uses SMC patching on the `lda sqtab_lo,x` /
 ;   `lda sqtab_hi,x` opcode hi bytes (the page-delta `$0200` is folded
@@ -117,15 +118,16 @@ LIB_NISTCURVES_SHARED_SQTAB_BASE = LIB_SHARED_SQTAB_BASE
 ; SPEC §8.1: `mul_tables_init` is the CANONICAL init entry point, and §8.0's
 ; owner row requires an owner to export the primitive's init "per its §8.x
 ; clause". This build owns §8.1 -- lib_manifest.s sets bit $0001 in
-; LIB_NISTCURVES_SHARED_PRIMITIVES in every non-SHA archive -- but exported
+; LIB_NISTCURVES_SHARED_PRIMITIVES in every archive built without
+; SHARED_SQTAB_INIT (all but nistcurves-app-owned.a) -- but exported
 ; only the historical `sqtab_init` spelling through v0.12.0, so a co-linked
 ; sibling deferring its sqtab to us (`-D SHARED_SQTAB_INIT`, then
 ; `.import mul_tables_init`) got an unresolved external from a library whose
 ; own manifest said it was the provider. Invisible here: nothing in this tree
 ; imports the canonical name.
 ;
-; Same shape and same remedy as src/reu_mul_init.s:88's `reu_mul_tables_init`
-; alias for §8.2; that one was added, this one was missed. Additive, so no ABI
+; Same shape and same remedy as the `reu_mul_tables_init` alias in src/reu_mul_init.s
+; for §8.2; that one was added, this one was missed. Additive, so no ABI
 ; event -- `sqtab_init` keeps working for every existing caller.
 .export mul_tables_init
 mul_tables_init = sqtab_init
@@ -223,9 +225,10 @@ sq_i:   .res 2, 0              ; 16-bit index counter (0..511)
 ;   back-compat alias of the canonical `ct_mul_8x8` entry.
 ;
 ; Entry: Y = b, and `a` SMC-baked into smc_sum_a_imm+1 / smc_diff_a_imm+1
-;        by the caller. In c64-nist-curves the sole caller `reu_mul_init`
-;        (src/main.s) bakes `a` once per outer-a iteration and varies b in
-;        Y across the inner b-loop -- exactly chacha's amortized shape.
+;        by the caller. In c64-nist-curves `reu_mul_init` (src/reu_mul_init.s)
+;        bakes `a` once per outer-a iteration and varies b in Y across the
+;        inner b-loop -- exactly chacha's amortized shape. The other caller is
+;        og_common (FP_ONCHIP_MUL), which bakes `a` once per generated row.
 ; Output: poly_prod_lo / poly_prod_hi = a * b (16-bit result).
 ;
 ; Uses identity: a*b = sqtab[a+b] - sqtab[|a-b|]
@@ -236,12 +239,14 @@ sq_i:   .res 2, 0              ; 16-bit index counter (0..511)
 ;   the two `lda abs,x` hi bytes (page-aligned base => fixed 4-cy `abs,x`
 ;   timing independent of the patched page). Total body is straight-line.
 ;
-; In c64-nist-curves `mul_8x8` is called only by `reu_mul_init` at boot
-;   (65 536 calls, once) to build the REU multiply table. No secret inputs
-;   ever reach it, so it has zero CT exposure here; the canonical CT-clean
-;   body is adopted regardless to satisfy §8.3 byte-identity. No runtime
-;   (post-boot) path calls it, so all fp_mul / fp_sqr / point-op /
-;   scalar-mul cycle counts are unaffected. Migrating to the SMC-baked
+; In c64-nist-curves `mul_8x8` is called by `reu_mul_init` at boot
+;   (65 536 calls, once) to build the REU multiply table, and, in the
+;   FP_ONCHIP_MUL profile only, at run time by og_common (the diagonal product
+;   a*a, once per row). Under the library's public-inputs-only rule no secret
+;   reaches it on either path, so it has zero CT exposure here; the
+;   canonical CT-clean body is adopted regardless to satisfy §8.3
+;   byte-identity. In the default (DMA) profile no post-boot path calls it.
+;   Migrating to the SMC-baked
 ;   convention removes the prior register-entry per-call entry-stash
 ;   (~8 cy/call vs the canonical body), a small net boot-time win amortized
 ;   over the outer-a bake -- lost in the warp-mode init noise either way.
@@ -282,7 +287,7 @@ poly_prod_hi:   .byte 0
 
 .export mul_8x8, ct_mul_8x8
 ; SMC immediate-bake sites: the caller writes `a` to smc_sum_a_imm+1 and
-; smc_diff_a_imm+1 before the inner b-loop (see reu_mul_init in main.s).
+; smc_diff_a_imm+1 before the inner b-loop (see reu_mul_init in reu_mul_init.s).
 .export smc_sum_a_imm, smc_diff_a_imm
 mul_8x8:
         ; --- Compute sum = a + b and SMC-patch the two abs,x hi bytes ---
@@ -448,7 +453,7 @@ reu_fetch_mul_row:
 ; nistcurves_reu_dma_wait moved to src/data_reu_wait.s by issue #155.
 ; It used to live here, and because fp256.o / fp384.o import it, EVERY link
 ; that called a field operation pulled this member in -- and this member also
-; exports the displaceable `sqtab_lo` / `sqtab_hi`, so a sibling library
+; exported (until v0.16.0) the displaceable `sqtab_lo` / `sqtab_hi`, so a sibling library
 ; exporting the same bare §8.1 names collided with no consumer definition
 ; involved anywhere (SPEC 1.2.2 §6.1, the library-versus-library direction).
 ; Demonstrated: a consumer calling only `fp_mul`, linked beside a sibling that
