@@ -265,14 +265,10 @@ sq_i:   .res 2, 0              ; 16-bit index counter (0..511)
 ; x25519's deferring arm already imports it; a SPEC PR enumerating the §8.3
 ; provider surface explicitly is in flight upstream.
 ;
-; fp256.s/fp384.s also use the pair as plain diagonal-squaring scratch
-; (write-then-read within one fp_sqr call, independent of ct_mul_8x8).
-; Under deferral those references resolve to the provider's cells, which is
-; harmless on this single-threaded, non-re-entrant library (the earlier
-; comment's fear -- "a deferred buffer points our field arithmetic at
-; another library's memory" -- is the v0.9.1 mul_src2_buf rule, which
-; protects private STAGING buffers; the product cells are the body's
-; OUTPUT interface, where sharing is the whole point).
+; fp256.s/fp384.s do not reference the pair (their squaring scratch moved to
+; data_p256.s / data_p384.s, issue #155). Sharing the provider's cells is
+; harmless on this single-threaded, non-re-entrant library: they are the
+; body's OUTPUT interface, not a private staging buffer.
 ;
 ; Consequence for the §6.3 APP_OWNED archives: poly_prod_lo/hi become
 ; documented unresolved externals there (the app's provider exports them,
@@ -468,31 +464,36 @@ reu_fetch_mul_row:
 ; og_common - FP_ONCHIP_MUL shared row-generation loop (issue #69: REU DMA
 ;   stall is wall-clock-anchored and caps turbo scaling)
 ;
-; Instead of DMA-fetching the full 512 B a-row, compute on-chip -- via
-; ct_mul_8x8 -- exactly the nistcurves_mul_dma_lo/hi entries the fp_mul / fp_sqr
-; inner loops will read for the current row:
-;   - one product a*v per byte value v in the staged src buffer [0..X]
-;     (zero bytes skipped: the inner loops' beq fast-path never reads
-;     index 0)
-;   - the diagonal entry at index nistcurves_mul_cached_a (a*a; the fp_sqr diagonal
-;     pass reads it, and in fp_sqr nistcurves_mul_cached_a is itself a src byte)
+; Instead of DMA-fetching the full 512 B a-row, compute on-chip the
+; nistcurves_mul_dma_lo/hi entries that the fp_mul / fp_sqr code will read
+; for the current row:
+;   - one product a*v per non-zero byte value v in the window
+;     og_src_ld[0..X], by the inline quarter-square below (zero bytes
+;     skipped: the inner loops' beq fast-path never reads index 0)
+;   - the a*a entry at index nistcurves_mul_cached_a, by ct_mul_8x8
+;     (fp_sqr folds it in as a_i^2, nistcurves_mul_cached_a being a src
+;     byte there; fp_mul computes it too)
 ; Entries at all other indices are left stale from previous rows; the
-; consumers above never read them for the current row.
+; callers never read them for the current row.
 ;
-; Entry points live with their curve objects so no cross-curve import
+; The entry stubs live with their curve objects so no cross-curve import
 ; leaks into this object (archive linkability, SPEC §6 / check-archives):
-; fp256.s `gen_mul_row` and fp384.s `gen_mul_row_384` are 6-instruction
-; stubs that SMC-patch the og_src_ld operand to their own staged-src
-; buffer (nistcurves_mul_src2_buf / mul_src2_buf_384) and jmp og_common. The
-; placeholder operand $FFFF below is ALWAYS overwritten before the loop
-; runs.
+; fp256.s `gen_mul_row` and fp384.s `gen_mul_row_384`, used by fp_mul /
+; fp_mul_384, SMC-patch the og_src_ld operand to their own staged-src
+; buffer (nistcurves_mul_src2_buf / mul_src2_buf_384) and jmp og_common.
+; fp_sqr / fp_sqr_384 patch the operand themselves, to the buffer + i + 1,
+; and jsr og_common directly. The placeholder operand $FFFF below is ALWAYS
+; overwritten before the loop runs.
 ;
-; Input:  X = last source-buffer index (31 for P-256, 47 for P-384)
-;         og_src_ld+1/+2 = staged-src buffer address (patched by stub)
+; Input:  X = last index into the staged-src window (fp_mul: 31 / 47 over the
+;         whole buffer; fp_sqr: 30-i / 46-i, clamped to 0, over bytes i+1..top)
+;         og_src_ld+1/+2 = window base address (patched by a stub, fp_sqr
+;         or fp_sqr_384)
 ;         nistcurves_mul_cached_a = row multiplicand a
 ; Clobbers: A, X, Y, poly_prod_lo/hi, ct_mul_8x8 scratch + SMC sites.
-;   All six call sites reload X and Y after the (former) fetch block, so
-;   the wider clobber set vs the DMA path (A only) is safe.
+;   All four call sites (fp256.s two, fp384.s two) reload X and Y after
+;   the (former) fetch block, so the wider clobber set vs the DMA path
+;   (A only) is safe.
 ; =============================================================================
 .import nistcurves_mul_dma_lo, nistcurves_mul_dma_hi
 .export og_common, og_src_ld

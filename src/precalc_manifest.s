@@ -92,8 +92,8 @@
 ; the P-256 comb archive advertising the 24 KB P-384 table it does not
 ; carry, the exact issue #90 bug class the flags exist to prevent.
 ; The three minimal verify/curve variants take the
-; ECDSA_NO_COMB verifiers, which route u1*G through the variable-base
-; ladder, and never link either comb object (issue #90). Both row sets
+; ECDSA_NO_COMB verifiers, which compute u1*G + u2*Q in one joint ladder,
+; and never link either comb object (issue #90). Both row sets
 ; are variant-only: the onchip full/comb archives still populate and
 ; read REU bank $02.
 .if .defined(LIB_P256_VERIFY_ONLY) .or .defined(LIB_P384_VERIFY_ONLY) .or .defined(LIB_P384_CURVE_ONLY)

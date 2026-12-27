@@ -34,6 +34,9 @@ Groups, both curves unless noted:
       T[2] = -2G): C=1 and a zeroed output, table restored afterwards.
   15. REU register residue (issue #33-class): fp_mul / fp_sqr entered with
       $DF04 or $DF0A non-zero must still give the product.
+  16. fp_sqr / fp_mod_sqr edge operands (0, 1, p-1, all-FF, a_0 odd and
+      even, one non-zero byte in every position, sparse operands), with the
+      multiply landing pages poisoned first.
   14. SHA-384: chained updates split at 0/1/64/100/111/112/127/128/255
       (+ repeated zero-length updates), update(len=0) alone, 1024+1,
       lengths 65/119/120/191/192/239/240/241/2047/2048 and the FIPS
@@ -74,6 +77,9 @@ Usage:
 Exit status is non-zero on any FAIL (the former F-1 red-known rows are
 real assertions since issue #132 closed); INFO rows never fail the run.
 --seed reproduces every input; FAIL rows print them untruncated.
+A row selected by --only also runs the rows it depends on (the value row
+behind a guard row, the point row behind a "Z==0 encoding" or "fixture"
+row). The dependent flag INFO rows of group 9 do not: they never fail.
 """
 
 import hashlib
@@ -370,6 +376,71 @@ def comb_edge_set(nb, n):
 # Sections
 # ---------------------------------------------------------------------------
 
+# FIPS 186 D.2.3 terms of the P-256 fast reduction: multiplier, then the
+# eight 32-bit words of the term, most significant first (None = zero word).
+_ = None
+P256_SOLINAS_TERMS = (
+    (1, (7, 6, 5, 4, 3, 2, 1, 0)),
+    (2, (15, 14, 13, 12, 11, _, _, _)),
+    (2, (_, 15, 14, 13, 12, _, _, _)),
+    (1, (15, 14, _, _, _, 10, 9, 8)),
+    (1, (8, 13, 15, 14, 13, 11, 10, 9)),
+    (-1, (10, 8, _, _, _, 13, 12, 11)),
+    (-1, (11, 9, _, _, 15, 14, 13, 12)),
+    (-1, (12, _, 10, 9, 8, 15, 14, 13)),
+    (-1, (13, _, 11, 10, 9, _, 15, 14)),
+)
+del _
+
+
+def p256_solinas_edges(rng, p):
+    """512-bit inputs placed by their signed, uncorrected Solinas sum S.
+
+    S = sum(value[i] * word_i(w)) is linear in the sixteen words of w, and
+    S >> 256 is the signed correction count the reduce loop has to work off.
+    The expected result of every row is still w % p (Python ints); S only
+    chooses the input, and each value[i] is checked to be congruent to
+    2^(32i) first so a transcription slip cannot aim a row elsewhere."""
+    value = [0] * 16
+    for mult, words in P256_SOLINAS_TERMS:
+        for pos, i in enumerate(reversed(words)):
+            if i is not None:
+                value[i] += mult << (32 * pos)
+    for i, v in enumerate(value):
+        assert (v - (1 << (32 * i))) % p == 0, f"Solinas term table: word {i}"
+
+    R, m32 = 1 << 256, (1 << 32) - 1
+
+    def total(w):
+        return sum(value[i] * ((w >> (32 * i)) & m32) for i in range(16))
+
+    def words(idx):
+        return sum(m32 << (32 * i) for i in idx)
+
+    rows = []
+    for lab, w in (("max", words(i for i in range(16) if value[i] > 0)),
+                   ("min", words(i for i in range(16) if value[i] < 0))):
+        rows.append((f"Solinas sum {lab} (correction count "
+                     f"{total(w) >> 256:+d})", w))
+
+    # Exact sums: pick a random high half, then solve for the low half
+    # (which contributes to S with weight 1).
+    for lab, t in (("p-1", p - 1), ("p", p), ("p+1", p + 1), ("0", 0),
+                   ("-1", -1), ("2^256-1", R - 1), ("2^256", R),
+                   ("-2^256", -R), ("2p", 2 * p), ("-p", -p)):
+        for _attempt in range(10000):
+            high = rng.getrandbits(256) << 256
+            low = t - total(high)
+            if 0 <= low < R:
+                assert total(high + low) == t
+                rows.append((f"Solinas sum == {lab}, high half non-zero",
+                             high + low))
+                break
+        else:
+            raise AssertionError(f"no input with Solinas sum {lab}")
+    return rows
+
+
 def field_section(S, D, curve, rng, full):
     c = D.c
     p, n, nb = c["p"], c["n"], c["nb"]
@@ -450,6 +521,8 @@ def field_section(S, D, curve, rng, full):
                     ((1 << (16 * nb)) - 1) ^ ((1 << (32 * i)) - 1)))
     for i in range(4 if full else 2):
         lim.append((f"rand wide #{i}", rng.getrandbits(16 * nb)))
+    if curve == "p256":
+        lim += p256_solinas_edges(rng, p)
     for lab, w in lim:
         S.timed(sec + "/mod-reduce", f"mod_reduce {lab}",
                 lambda w=w: D.reduce(w), w % p, transport=t,
@@ -518,6 +591,206 @@ def field_section(S, D, curve, rng, full):
     D.modp()
 
 
+def sqr_edge_operands(nb, p, rng):
+    """Operands that exercise a squaring which folds floor(a_i^2/2) into the
+    cross accumulator: the carry-in is a_0 & 1, every odd a_i (i >= 1) owes
+    a bit at byte 2i-1, and the top row has no cross terms."""
+    W = (1 << (8 * nb)) - 1
+    sparse = sum(rng.randrange(1, 256) << (8 * i)
+                 for i in range(0, nb, 3))
+    alt = sum(0xFF << (8 * i) for i in range(1, nb, 2))
+    out = [("0", 0), ("1", 1), ("2", 2), ("3", 3), ("p-1", p - 1),
+           ("all-FF", W), ("all-FF even a_0", W - 1),
+           ("sparse every 3rd byte", sparse), ("sparse | 1", sparse | 1),
+           ("sparse & ~1", sparse & ~1), ("odd bytes only", alt),
+           ("odd bytes | a_0=1", alt | 1),
+           ("all 01", int.from_bytes(b"\x01" * nb, "little"))]
+    for i in range(nb):
+        out.append((f"single byte[{i}]=FF", 0xFF << (8 * i)))
+        out.append((f"byte[{i}]=B5 + a_0=1", (0xB5 << (8 * i)) | 1))
+    # Row i's last cross product is (i, top). The two values differ, so the
+    # row entry for the top byte is not the one the a*a head writes anyway:
+    # an on-chip row generator one byte short reads a stale entry.
+    # nb//2 - 1 is 15 for P-256 and 23 for P-384; 15 is kept for both.
+    for i in sorted({0, 1, 15, nb // 2 - 1, nb - 2}):
+        out.append((f"pair byte[{i}]=B5, byte[{nb - 1}]=C7",
+                    (0xB5 << (8 * i)) | (0xC7 << (8 * (nb - 1)))))
+    out.append(("all-FF, top byte FE", W ^ (1 << (8 * (nb - 1)))))
+    return out
+
+
+# Guard bytes around the wide product (group 16). Per curve: the labels the
+# four bytes below the buffer and the first byte above it are expected to be,
+# as {offset from the wide buffer: (label, offset into it)}. A PRG that lays
+# them out differently fails the layout row instead of being poked blind.
+#
+# Below, what each byte gets:
+#   "zero"  wide-4..-2 (P-384), wide-4 (P-256): zero pad of the routine's own
+#           copy of the operand. Written at entry, so it must read 0 on exit.
+#   "snap"  P-256 wide-3..-2 (REU wait counter) and wide-1 (the sticky
+#           nistcurves_reu_dma_timeout): live state, not planted. Read before,
+#           compared for equality after, then written back.
+#   "carry" P-384 wide-1 (fp384_sqr_pairs): $FF is planted. The routine writes
+#           it before it reads it and rewrites it after row 0, so its exit value
+#           shows nothing; a stray add into it in row 0 carries out of the
+#           planted $FF into byte 0 of the product.
+# Above, four bytes are planted and compared, then restored: fp384_tmp1 on
+# P-384 (both variants; nothing in either routine uses it) and fp_r0 on P-256
+# (fp_sqr only: fp_mod_sqr writes its result there, so it is not checked).
+SQR_GUARD_LAYOUT = {
+    "p256": ({-4: ("nistcurves_mul_src2_buf", 34, "zero"),
+              -3: ("nistcurves_reu_wait_cnt", 0, "snap"),
+              -2: ("nistcurves_reu_wait_cnt", 1, "snap"),
+              -1: ("nistcurves_reu_dma_timeout", 0, "snap")}, "fp_r0"),
+    "p384": ({-4: ("mul_src2_buf_384", 48, "zero"),
+              -3: ("mul_src2_buf_384", 49, "zero"),
+              -2: ("mul_src2_buf_384", 50, "zero"),
+              -1: ("fp384_sqr_pairs", 0, "carry")}, "fp384_tmp1"),
+}
+SQR_ABOVE = bytes([0xA5, 0x5A, 0xA5, 0x5A])
+# Planted after the operand, so a row past the top one has a non-zero a_i.
+SQR_TAIL = bytes([0xC3, 0xB7, 0xD9, 0xEB])
+
+
+def sqr_guarded_call(D, curve, routine, a, result, check_above, carry=0xFF):
+    """jsr routine on operand a with guard bytes around the wide product.
+    Returns (value of the result buffer, list of guard violations).
+
+    The operand sits in tmp2, not tmp1: on P-384 tmp1 starts at the byte above
+    fp384_wide and has to be free for planting."""
+    c, t, nb = D.c, D.t, D.nb
+    below, above_lab = SQR_GUARD_LAYOUT[curve]
+    wide = D.L[c["wide"]]
+    op = D.L[c["tmp2"]]
+    above = wide + 2 * nb
+
+    write_bytes(t, D.L["nistcurves_mul_dma_lo"], b"\xA5" * 256)
+    write_bytes(t, D.L["nistcurves_mul_dma_hi"], b"\xA5" * 256)
+    D.wfe(c["tmp2"], a)
+    write_bytes(t, op + nb, SQR_TAIL)
+    D.wfe(c["r0"], 0xDEADBEEF)
+    D.ptrs(src1=c["tmp2"], dst=c["tmp1"])
+
+    saved_below = bytes(read_bytes(t, wide - 4, 4))
+    saved_above = bytes(read_bytes(t, above, 4))
+    for off, (_, _, kind) in below.items():
+        if kind == "carry":
+            write_bytes(t, wide + off, bytes([carry]))
+        elif kind == "zero":
+            write_bytes(t, wide + off, b"\xA5")
+    if check_above:
+        write_bytes(t, above, SQR_ABOVE)
+
+    jsr(t, D.L[routine], timeout=T_FIELD)
+    value = D.rfe(result[0], result[1])
+
+    bad = []
+    now = bytes(read_bytes(t, wide - 4, 4))
+    for off, (lab, i, kind) in below.items():
+        if kind == "carry":
+            continue
+        want = 0 if kind == "zero" else saved_below[4 + off]
+        if now[4 + off] != want:
+            bad.append(f"wide{off} ({lab}+{i}): {now[4 + off]:#04x}, "
+                       f"want {want:#04x}")
+    write_bytes(t, wide - 4, saved_below)
+    if check_above:
+        got = bytes(read_bytes(t, above, 4))
+        if got != SQR_ABOVE:
+            bad.append(f"wide+{2 * nb}.. ({above_lab}): {got.hex()}, "
+                       f"want {SQR_ABOVE.hex()}")
+        write_bytes(t, above, saved_above)
+    got = bytes(read_bytes(t, op, nb + 4))
+    if got != le(a, nb) + SQR_TAIL:
+        bad.append(f"operand {c['tmp2']} or the bytes after it changed: "
+                   f"{got.hex()}")
+    return value, bad
+
+
+def sqr_edge_section(S, D, curve, rng):
+    """fp_sqr (raw product in fp_wide) and fp_mod_sqr on the operands above.
+    The multiply landing pages are poisoned first, so a row entry the
+    squaring reads but did not fetch/generate shows up. Every call also gets
+    a "guard" row: writes just outside the wide product and into the operand
+    (SQR_GUARD_LAYOUT).
+
+    The test PRGs put nistcurves_mul_src2_buf at the start of a page, so the
+    page carry in P-256 fp_sqr's onchip row-address patch (`adc #0` after
+    `lda #>(nistcurves_mul_src2_buf+1)`) is not exercised by a normal run. To
+    exercise it, copy src/c64.cfg, add `start = $78EF` to the
+    LIB_NISTCURVES_BSS line (any address ending $EF above the preceding
+    segment), then
+        make CFG=<copy> BUILD_DIR=build/sqrcarry onchip-prg
+    and run this group with C64_PRG_NAME=sqrcarry/nist-curves-onchip.prg,
+    C64_LABELS_NAME=sqrcarry/labels_onchip.txt, C64_SKIP_BUILD=1,
+    C64_INIT_TIMEOUT=1800, --only=16-sqr-edges. All rows pass; with the carry
+    dropped from the source, p256 rows (p-1, the sparse ones) fail.
+
+    The same patch in fp_sqr_384 (mul_src2_buf_384) is exercised the same way
+    with `start = $781C` (buffer at $7FE8, the row address crosses at i=23):
+    dropping its `adc #0` fails p384 rows (the sparse ones, pair (46, 47))."""
+    c = D.c
+    p, nb = c["p"], c["nb"]
+    sec = f"field-{curve}/16-sqr-edges"
+    t = D.t
+    suffix = "" if curve == "p256" else "_384"
+    D.modp()
+    below, above_lab = SQR_GUARD_LAYOUT[curve]
+    wide = D.L[c["wide"]]
+    moved = [f"{lab}+{i} is not wide{off}" for off, (lab, i, _) in below.items()
+             if D.L[lab] + i != wide + off]
+    if D.L[above_lab] != wide + 2 * nb:
+        moved.append(f"{above_lab} is not wide+{2 * nb}")
+    layout = "guard layout: neighbours of the wide product"
+    if moved:
+        S.require(sec, layout)      # it stops every row below
+    S.case(sec, layout, [], moved)
+    if moved:
+        return
+
+    for lab, a in sqr_edge_operands(nb, p, rng):
+        for name, routine, result, expected, check_above in (
+                (f"fp_sqr{suffix}", "fp_sqr" + suffix,
+                 (c["wide"], 2 * nb), a * a, True),
+                (f"mod_sqr{suffix}", c["mod_sqr"],
+                 (c["r0"], nb), (a * a) % p, curve == "p384")):
+            seen = []
+            # The guard row is made from the value row's call.
+            if S.wanted(sec, f"guard {name} {lab}"):
+                S.require(sec, f"{name} {lab}")
+
+            def run(carry=0xFF, routine=routine, result=result, a=a,
+                    check_above=check_above):
+                return sqr_guarded_call(D, curve, routine, a, result,
+                                        check_above, carry)
+
+            def first(run=run, seen=seen):
+                value, bad = run()
+                seen.append((value, bad))
+                return value
+
+            S.timed(sec, f"{name} {lab}", first, expected, transport=t,
+                    detail={"a": hex(a)})
+            if not seen:
+                continue
+            value, bad = seen[0]
+            # Attribute a wrong value to the planted carry byte: the same call
+            # with $00 there must then be right.
+            if (value != expected and below[-1][2] == "carry"
+                    and run(carry=0)[0] == expected):
+                bad.append(f"wide-1 ({below[-1][0]}): stray add in; right "
+                           f"with $00 planted, wrong with $FF "
+                           f"(off by {value - expected:+#x})")
+            S.case(sec, f"guard {name} {lab}", [], bad, detail={"a": hex(a)})
+
+
+def need_parent(S, section, parent, row):
+    """`row` is checked on the result of the `parent` row's call, so a
+    selected `row` runs `parent` too."""
+    if S.wanted(section, row):
+        S.require(section, parent)
+
+
 def point_section(S, D, curve, rng, full):
     c = D.c
     p, n, nb = c["p"], c["n"], c["nb"]
@@ -544,6 +817,9 @@ def point_section(S, D, curve, rng, full):
             ("lift(P,z) + G", lift(P, z, p), G, affine_add(P, G, curve)),
             ("G + G (double via add)", (G[0], G[1], 1), G,
              affine_add(G, G, curve))]:
+        if exp == INFINITY:
+            need_parent(S, sec + "/11-point-add", f"point_add {lab}",
+                        f"point_add {lab}: Z==0 encoding")
         jac = S.timed(sec + "/11-point-add", f"point_add {lab}",
                       lambda p1=p1, p2=p2: D.add(p1, p2), exp, transport=t,
                       post=aff)
@@ -555,6 +831,9 @@ def point_section(S, D, curve, rng, full):
                          ("lift(P,z)", lift(P, z, p), twoP),
                          ("Z=0 garbage -> infinity", (99, 77, 0), INFINITY),
                          ("Z=0 all zero -> infinity", (0, 0, 0), INFINITY)]:
+        if exp == INFINITY:
+            need_parent(S, sec + "/11-point-double", f"point_double {lab}",
+                        f"point_double {lab}: Z==0 encoding")
         jac = S.timed(sec + "/11-point-double", f"point_double {lab}",
                       lambda pt=pt: D.dbl(*pt), exp, transport=t, post=aff)
         if exp == INFINITY and jac is not None:
@@ -570,6 +849,9 @@ def point_section(S, D, curve, rng, full):
              affine_add(P, G, curve)),
             ("P + inf(Z=0 garbage) -> P", (P[0], P[1], 1), (5, 6, 0), P),
             ("inf(Z=0 garbage) + lift(P,z) -> P", (5, 6, 0), lift(P, z, p), P)]:
+        if exp == INFINITY:
+            need_parent(S, sec + "/11-point-add-jj", f"point_add_jj {lab}",
+                        f"point_add_jj {lab}: Z==0 encoding")
         jac = S.timed(sec + "/11-point-add-jj", f"point_add_jj {lab}",
                       lambda p1=p1, p2=p2: D.addjj(p1, p2), exp, transport=t,
                       post=aff)
@@ -611,6 +893,8 @@ def comb_section(S, D, curve, rng, full):
         # C=1 is reserved for "no usable result": a non-zero multiple of n.
         cexp = 1 if (k and k % n == 0) else 0
         exp = kG(curve, k)
+        if exp == INFINITY:
+            need_parent(S, section, label, f"{label}: Z==0 encoding")
         raw = S.timed(section, label, lambda: D.smul(k), (cexp, exp),
                       transport=t, post=lambda r: (r[0], aff(r[1])),
                       detail={"k": hex(k)})
@@ -630,6 +914,7 @@ def comb_section(S, D, curve, rng, full):
     # if a change of formulas moves Z, so the case cannot go quietly inert.
     zk = {"p256": 133, "p384": 368}[curve]
     label = f"scalar_mul(comb) k={zk} (final Z low byte is $00)"
+    need_parent(S, sec + "/13-comb", label, f"{label}: fixture, Z & $FF")
     raw = smul_row(sec + "/13-comb", label, zk)
     if raw is not None:
         S.case(sec + "/13-comb", f"{label}: fixture, Z & $FF", 0,
@@ -901,6 +1186,7 @@ def main():
     for cv in curves:
         suffix = "" if cv == "p256" else "_384"
         required += COMB_LABELS[cv] + ["fp_mul" + suffix, "fp_sqr" + suffix]
+        required += ["nistcurves_mul_dma_lo", "nistcurves_mul_dma_hi"]
         required += [v for k, v in C[cv].items()
                      if isinstance(v, str) and k not in ("G",)]
     labels = load_labels(required)
@@ -921,6 +1207,8 @@ def main():
                 D = Drv(transport, labels, cv)
                 suite.note(f"\n--- field {cv} (9 + reduce/mul/mul_n/inv) ---")
                 field_section(suite, D, cv, rng, opts["full"])
+                sqr_edge_section(suite, D, cv,
+                                 random.Random(f"{opts['seed']}:sqr:{cv}"))
                 suite.note(f"\n--- points {cv} (11, 12, 13) ---")
                 point_section(suite, D, cv, rng, opts["full"])
                 suite.note(f"\n--- REU register residue {cv} (15) ---")

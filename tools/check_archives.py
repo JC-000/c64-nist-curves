@@ -137,8 +137,8 @@ KNOWN_EXTERNAL = {
     # the message wrapper. Every other historical gap is closed: issue #63 fixed the
     # test-trampoline leak (trampoline moved to the never-archived main.s);
     # issue #61 closed the comb gaps: the verify archives ship the
-    # -D ECDSA_NO_COMB ecdsa*_nocomb.o variants whose u1*G routes through
-    # the variable-base ladder seeded at G, so the packaged verifiers link
+    # -D ECDSA_NO_COMB ecdsa*_nocomb.o variants, which compute u1*G + u2*Q in
+    # one joint ladder, so the packaged verifiers link
     # standalone without points256_comb.o / points384_comb.o.
     "nistcurves.a": set(SHA2_EXTERNALS),
     "nistcurves-p256-verify.a": set(),
@@ -374,13 +374,13 @@ ZP_DEFAULT_SYMS = ZP_VERIFY_SYMS | ZP_COMB_SYMS
 # Values are the per-variant measurement: ZP by variant only (the profile does
 # not change which ZP scratch the field layer uses), REU banks and COLD by
 # variant AND profile (the onchip archives ship no reu_mul table and no
-# reu_mul_init body), RESIDENT by variant only (the four default/onchip pairs
-# measure within 0.3-1.3%, inside SPEC §5's ±5% band).
+# reu_mul_init body), RESIDENT by variant only (one figure covering the larger
+# of each default/onchip pair).
 MANIFEST_VALUES = {
     "nistcurves.a": {
         "LIB_NISTCURVES_ZP_USAGE_BYTES": 19,
         "LIB_NISTCURVES_REU_BANKS_USED": 0x07,
-        "LIB_NISTCURVES_RESIDENT_BYTES": 18250,
+        "LIB_NISTCURVES_RESIDENT_BYTES": 17050,
         "LIB_NISTCURVES_COLD_BYTES": 1850,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0007,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0007,
@@ -388,7 +388,7 @@ MANIFEST_VALUES = {
     "nistcurves-onchip.a": {
         "LIB_NISTCURVES_ZP_USAGE_BYTES": 19,
         "LIB_NISTCURVES_REU_BANKS_USED": 0x04,
-        "LIB_NISTCURVES_RESIDENT_BYTES": 18250,
+        "LIB_NISTCURVES_RESIDENT_BYTES": 17050,
         "LIB_NISTCURVES_COLD_BYTES": 1650,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0005,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0005,
@@ -396,7 +396,7 @@ MANIFEST_VALUES = {
     "nistcurves-p256-verify.a": {
         "LIB_NISTCURVES_ZP_USAGE_BYTES": 15,
         "LIB_NISTCURVES_REU_BANKS_USED": 0x03,
-        "LIB_NISTCURVES_RESIDENT_BYTES": 8800,
+        "LIB_NISTCURVES_RESIDENT_BYTES": 7800,
         "LIB_NISTCURVES_COLD_BYTES": 440,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0007,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0007,
@@ -404,7 +404,7 @@ MANIFEST_VALUES = {
     "nistcurves-p256-verify-onchip.a": {
         "LIB_NISTCURVES_ZP_USAGE_BYTES": 15,
         "LIB_NISTCURVES_REU_BANKS_USED": 0x00,
-        "LIB_NISTCURVES_RESIDENT_BYTES": 8800,
+        "LIB_NISTCURVES_RESIDENT_BYTES": 7800,
         "LIB_NISTCURVES_COLD_BYTES": 250,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0005,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0005,
@@ -412,7 +412,7 @@ MANIFEST_VALUES = {
     "nistcurves-p384-verify.a": {
         "LIB_NISTCURVES_ZP_USAGE_BYTES": 15,
         "LIB_NISTCURVES_REU_BANKS_USED": 0x03,
-        "LIB_NISTCURVES_RESIDENT_BYTES": 8450,
+        "LIB_NISTCURVES_RESIDENT_BYTES": 8500,
         "LIB_NISTCURVES_COLD_BYTES": 440,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0007,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0007,
@@ -420,7 +420,7 @@ MANIFEST_VALUES = {
     "nistcurves-p384-verify-onchip.a": {
         "LIB_NISTCURVES_ZP_USAGE_BYTES": 15,
         "LIB_NISTCURVES_REU_BANKS_USED": 0x00,
-        "LIB_NISTCURVES_RESIDENT_BYTES": 8450,
+        "LIB_NISTCURVES_RESIDENT_BYTES": 8500,
         "LIB_NISTCURVES_COLD_BYTES": 250,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0005,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0005,
@@ -428,7 +428,7 @@ MANIFEST_VALUES = {
     "nistcurves-p384-curve.a": {
         "LIB_NISTCURVES_ZP_USAGE_BYTES": 15,
         "LIB_NISTCURVES_REU_BANKS_USED": 0x03,
-        "LIB_NISTCURVES_RESIDENT_BYTES": 8500,
+        "LIB_NISTCURVES_RESIDENT_BYTES": 8550,
         "LIB_NISTCURVES_COLD_BYTES": 440,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0007,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0007,
@@ -436,7 +436,7 @@ MANIFEST_VALUES = {
     "nistcurves-p384-curve-onchip.a": {
         "LIB_NISTCURVES_ZP_USAGE_BYTES": 15,
         "LIB_NISTCURVES_REU_BANKS_USED": 0x00,
-        "LIB_NISTCURVES_RESIDENT_BYTES": 8500,
+        "LIB_NISTCURVES_RESIDENT_BYTES": 8550,
         "LIB_NISTCURVES_COLD_BYTES": 250,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0005,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0005,
@@ -447,7 +447,7 @@ MANIFEST_VALUES = {
         # placed: banks/RESIDENT are the full arm's; COLD is its (safe-
         # direction) upper bound, the archive's own cold set measuring 1406.
         "LIB_NISTCURVES_REU_BANKS_USED": 0x07,
-        "LIB_NISTCURVES_RESIDENT_BYTES": 18250,
+        "LIB_NISTCURVES_RESIDENT_BYTES": 17050,
         "LIB_NISTCURVES_COLD_BYTES": 1850,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0000,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0007,
@@ -455,12 +455,12 @@ MANIFEST_VALUES = {
     # P-256 comb archives (issue #117). REU banks: the comb bank $02 is
     # claimed in BOTH profiles (ec_precompute_256 populates it, the comb
     # evaluate loop DMA-fetches from it); onchip drops only the mul-table
-    # banks. RESIDENT is variant-shared (measured 8991 DMA / 9094 onchip,
-    # 1.1% apart); COLD splits per profile (the 186 B reu_mul_init delta).
+    # banks. RESIDENT is variant-shared (measured 8048 DMA / 8232 onchip);
+    # COLD splits per profile (the 186 B reu_mul_init delta).
     "nistcurves-p256-comb.a": {
         "LIB_NISTCURVES_ZP_USAGE_BYTES": 17,
         "LIB_NISTCURVES_REU_BANKS_USED": 0x07,
-        "LIB_NISTCURVES_RESIDENT_BYTES": 9300,
+        "LIB_NISTCURVES_RESIDENT_BYTES": 8300,
         "LIB_NISTCURVES_COLD_BYTES": 1060,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0007,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0007,
@@ -468,7 +468,7 @@ MANIFEST_VALUES = {
     "nistcurves-p256-comb-onchip.a": {
         "LIB_NISTCURVES_ZP_USAGE_BYTES": 17,
         "LIB_NISTCURVES_REU_BANKS_USED": 0x04,
-        "LIB_NISTCURVES_RESIDENT_BYTES": 9300,
+        "LIB_NISTCURVES_RESIDENT_BYTES": 8300,
         "LIB_NISTCURVES_COLD_BYTES": 870,
         "LIB_NISTCURVES_SHARED_PRIMITIVES": 0x0005,
         "LIB_NISTCURVES_SHARED_CONSUMES": 0x0005,
@@ -972,8 +972,16 @@ def measured_cold(mods):
     def cold_at(addr):
         return next((m for a, b, m in cold if a <= addr < b), None)
 
+    # Every name at an address. A cheap local (`@...`) cannot be named from
+    # another translation unit, so a byte pattern in one member that spells a
+    # transfer to another member's cheap local is taken for operand bytes and
+    # not reported. Any other name at the same address keeps the hit.
+    # Known limits: a transfer written as a resident symbol plus/minus an
+    # offset, or as a hard-coded address, that lands on another member's cheap
+    # local is not reported, and no import catches it; and `labels` is keyed
+    # by name, so repeated cheap-local names overwrite each other.
     names = {}
-    for n, a in sorted(labels.items()):
+    for n, a in sorted(labels.items(), key=lambda kv: (kv[0].startswith("@"), kv)):
         names.setdefault(a, n)
     intrusions, scanned = [], 0
     for m in mods:
@@ -989,6 +997,9 @@ def measured_cold(mods):
                 # a real transfer lands on a label; an operand byte that
                 # merely reads as $20/$4C mostly does not
                 if cold_at(target) and target in names:
+                    # non-@ names sort first, so "@" here means only locals
+                    if names[target].startswith("@") and cold_at(target) != m:
+                        continue
                     intrusions.append(
                         f"{m}.o ${addr:04X} {'jsr' if op == 0x20 else 'jmp'} "
                         f"{names[target]} (cold, in "

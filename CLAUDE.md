@@ -255,7 +255,8 @@ leg that does not).
 - **Negative tests are destructive.** Copy the file aside before mutating and
   restore from the copy — `git checkout <file>` has destroyed uncommitted
   work here twice. Any test that perturbs image size trips the
-  `__MAIN_LAST__ <= LIB_SHARED_SQTAB_BASE` link guard first (385 bytes of slack); pass
+  `__MAIN_LAST__ <= LIB_SHARED_SQTAB_BASE` link guard first (slack is in
+  "Build" above); pass
   `-D LIB_SHARED_SQTAB_BASE=0xA000` for headroom or you are re-testing that
   guard. After a `git stash` round-trip, always `make clean` — same-second
   mtimes leave stale objects and produce misleading "unresolved" lists.
@@ -343,7 +344,7 @@ the variant PRGs, labels and `.d` files but keeps the knob stamp on purpose.
 hash of an archive cannot see a code-byte change; compare raw member bytes
 with the Options/Files sections zeroed (they hold the assembly datetime).
 
-Current PRG size: ~36.6 KB (37504 bytes as of v0.17.0, measured, since SHA-384 moved to c64-sha2; 37743 at v0.15.0 and v0.16.0; 37739 at issue #148's comb post-condition guard; 37483 through v0.12.0 — the guard adds ~64 B of code but the page-aligned LIB_NISTCURVES_TABLES segment rounds that up to +256 B of image. Earlier: 37480 at v0.10.0's issue #98 P384_BSS fix, 37683 through v0.9.1, then −384 B RFC-vector deletion (#91) and +53 B image-shortfall restoration (#102)), loaded at $0801. **Any negative test that perturbs image size trips this guard first** — it has intercepted three such tests aimed at other asserts. Pass `-D LIB_SHARED_SQTAB_BASE=0xA000` for headroom, or you are re-testing the guard you already have. **Slack under the §4 `__MAIN_LAST__ <= LIB_SHARED_SQTAB_BASE` link guard is now 385 bytes** (`$9A7F` vs `$9C00`), up from 146; anything that grows MAIN much further needs the buffers moved first, not a bigger guard.
+Current PRG size: 36480 bytes (default, onchip and no-comb test PRGs; 36736 for onchip no-comb), measured. 37504 at v0.17.0, since SHA-384 moved to c64-sha2; 37743 at v0.15.0 and v0.16.0; 37739 at issue #148's comb post-condition guard; 37483 through v0.12.0 — the guard adds ~64 B of code but the page-aligned LIB_NISTCURVES_TABLES segment rounds that up to +256 B of image. Earlier: 37480 at v0.10.0's issue #98 P384_BSS fix, 37683 through v0.9.1, then −384 B RFC-vector deletion (#91) and +53 B image-shortfall restoration (#102)), loaded at $0801. **Any negative test that perturbs image size trips this guard first** — it has intercepted three such tests aimed at other asserts. Pass `-D LIB_SHARED_SQTAB_BASE=0xA000` for headroom, or you are re-testing the guard you already have. **Slack under the §4 `__MAIN_LAST__ <= LIB_SHARED_SQTAB_BASE` link guard is now 1409 bytes** (`__MAIN_LAST__` = `$967F` vs `$9C00`) for the default, onchip and no-comb PRGs and **1153 bytes** for onchip no-comb (`$977F`), up from 385 at v0.17.0 and 146 before; anything that grows MAIN much further needs the buffers moved first, not a bigger guard.
 
 **c64-sha2 (`libs/sha2`, pinned to v0.1.1) is linked into the four test PRGs
 and nothing else.** The `$(SHA2_LIB)` rule builds its fast SHA-512 archive
@@ -578,7 +579,7 @@ release at all; the Ultimate line is fixed from 3.15. So:
   it is in the run log rather than assumed.
 - **`--speeds` defaults to every speed the connected device reports** on
   `bench_p256_u64.py` / `bench_p384_u64.py`, i.e. one reboot + `run_prg`
-  cycle of a ~37.7 KB PRG per reported speed per bare invocation — 16 on
+  cycle of a ~36.5 KB PRG per reported speed per bare invocation — 16 on
   the C64U fw 1.1.0 (no 5, observed 2026-10-21), and 16 on the U64E
   fw 3.14 per the harness docstring (no 64, not measured here). Pass an
   explicit `--speeds` when pointing at unfixed firmware.
@@ -638,14 +639,14 @@ archive contract.
 | lib_version.s | Semver + ABI version equates per SPEC §1: canonical prefixed `LIB_NISTCURVES_VERSION_MAJOR` / `_MINOR` / `_PATCH` / `LIB_NISTCURVES_ABI_VERSION`, plus the deprecated bare `LIB_VERSION_*` / `LIB_ABI_VERSION` aliases (emitted by default, suppressed by `-D LIB_NO_BARE_EXPORTS=1`; contract 1.0.0 deferred their once-scheduled v1.0 removal to a future contract MAJOR, SPEC §1). **TU isolation is load-bearing** — this file must export the version equates and nothing else, or the bare names ride into a consumer's link uninvited via ld65's whole-member pull and collide with a sibling library (issue #86). |
 | lib_manifest.s | Aggregate manifest equates per SPEC §5 (`LIB_NISTCURVES_REU_BANKS_USED` / `_ZP_USAGE_BYTES` / `_RESIDENT_BYTES` / `_COLD_BYTES`) plus the §8.0 mask pair `LIB_NISTCURVES_SHARED_PRIMITIVES` (owned) and `LIB_NISTCURVES_SHARED_CONSUMES` (consumed). The two masks differ by design: profile gates (`FP_ONCHIP_MUL`) drop a bit from **both**, `SHARED_*` deferral switches drop it from **ownership only** — that gap is what distinguishes "deferring consumer, needs a provider in the link" from "non-consumer, needs none". Subset invariant `.assert`ed in-file. Built ten ways: default, `-D FP_ONCHIP_MUL`, `-D LIB_P256_VERIFY_ONLY` [`± FP_ONCHIP_MUL`], `-D LIB_P384_VERIFY_ONLY` [`± FP_ONCHIP_MUL`], `-D LIB_P384_CURVE_ONLY` [`± FP_ONCHIP_MUL`], and `-D LIB_P256_COMB_ONLY` [`± FP_ONCHIP_MUL`] (issue #117) — one object per archive (`nistcurves-app-owned.a` shares the default one), `lib_manifest_<variant>[_onchip].o`, each reporting figures true to that archive's actual contents. `RESIDENT_BYTES` keys off variant alone (shared across a variant's onchip/DMA pair); `REU_BANKS_USED`/`COLD_BYTES`/precalc-row enumeration key off variant **and** profile. Full per-archive table: API.md §8.4. Before issue #90 every archive but one inherited whole-library figures from one shared manifest object regardless of what it actually contained — six of nine archives had a wrong `REU_BANKS_USED`, and the default ZP claim of 32 was itself off by one (`ec_scalar_ptr` mis-documented as a 1-byte index when it is a 2-byte pointer) on top of six dead-slot bytes now removed. |
 | precalc_manifest.s | Precalc-table enumeration per SPEC §8.4: one `LIB_PRECALC_TABLE` invocation per qualifying table (sqtab, reu_mul, lim_lee_comb_p256/p384), gated by row-presence flags computed from the same variant switches as `lib_manifest.s` (issue #90; the two `lim_lee_comb_*` rows gate separately per curve since issue #117, so the P-256 comb archive enumerates its own 16 KB table without advertising the 24 KB P-384 one) so each archive enumerates only the tables it actually contains — a P-256-only verify archive no longer advertises the 24 KB P-384 comb table, for instance. Each row passes `"NISTCURVES"` as the §1 library prefix so the emitted equates are collision-free. Exports both `LIB_NISTCURVES_PRECALC_<name>_{SIZE,REGION,SHARED}` and the deprecated bare `LIB_PRECALC_<name>_*` triple. Doc twin (with rationale + Profiles column): `docs/precalc-tables.md` — the two must stay in lock-step. Linked into every archive; ten build variants, `precalc_manifest_<variant>[_onchip].o`, enumerating 1 to 4 rows depending on which of sqtab/reu_mul/lim_lee_comb_p256/lim_lee_comb_p384 that archive's linked objects actually build or read. |
-| reu_dma_done.inc | `REU_DMA_CONFIRM` macro (SPEC v0.13.0 §8.2, issue #130): inline `bit reu_status / bvs` end-of-block confirm for the six hot `fp_mul`/`fp_sqr` row-fetch sites, falling into `nistcurves_reu_dma_wait` only if bit 6 is clear. The header comment is the per-site rationale (which sites settle structurally, which `jsr` the full wait). Included by fp256.s / fp384.s. |
+| reu_dma_done.inc | `REU_DMA_CONFIRM` macro (SPEC v0.13.0 §8.2, issue #130): inline `bit reu_status / bvs` end-of-block confirm for the four hot `fp_mul`/`fp_sqr` row-fetch sites, falling into `nistcurves_reu_dma_wait` only if bit 6 is clear. The header comment is the per-site rationale (which sites settle structurally, which `jsr` the full wait). Included by fp256.s / fp384.s. |
 | precalc_table.inc | Canonical `LIB_PRECALC_TABLE` macro + region/shared constants, copied byte-for-byte from `c64-lib-contract/precalc_table.inc` (currently at upstream `9da3aca`, SPEC v0.7.4). Do not edit locally; updates land via coordinated cross-repo PR. |
 | mul_8x8.s | Quarter-square 8x8->16 multiply table init + constant-time `mul_8x8` primitive (issue #14, ported from c64-ChaCha20-Poly1305 v0.3.0 `ct_mul_8x8`). Also hosts `reu_fetch_mul_row`, an exported public helper for the REU multiply-table row-fetch DMA sequence (moved here from main.s by issue #18 fix so standalone-link consumers resolve it) — offered to consumers that want to drive the row-fetch themselves, but **not called anywhere in the library's own code**: `fp_mul`/`fp_sqr`/`fp_mul_384`/`fp_sqr_384` each inline their own three-register-write fetch directly. Classified `COLD` in the §5 footprint accounting for exactly that reason. Hosted `nistcurves_reu_dma_wait` from issue #130 until issue #155 moved it to `data_reu_wait.s`; it is **not** here any more. It derives `sqtab_lo`/`sqtab_hi` locally from `nistcurves_sqtab_base.inc` (the body indexes them and the SMC page-delta math is computed from them) and exports **neither** — SPEC §8.1 forbids it. It does export the prefixed output `LIB_NISTCURVES_SHARED_SQTAB_BASE` (v0.16.0), gated to the arms where this TU reads the table; `nistcurves.inc` repeats that gate on its import and, in those arms only, pins a consumer's `LIB_SHARED_SQTAB_BASE` against it — an assemble-time-constant comparison that is active only if the base is defined before the header is read, and that never sees the consumer's actual `sqtab_lo` (API.md §8.1 documents the consumer-side `.assert sqtab_lo = LIB_NISTCURVES_SHARED_SQTAB_BASE, lderror` that does). `sqtab_pin_deferral_check` keeps the two gate copies in agreement across the deferral × onchip arms. Issue #155 moved the then-gated exports out to `sqtab_aliases.s` so the mandatory `sqtab_init` boot call stopped dragging displaceable names into a consumer's link, and v0.16.0 deleted that file outright (ABI 4 → 5). Do not re-add an export of either name, here or in a new TU: `forbidden_export_source_scan` in `make check-archives` fails the source line whatever gates it, and `forbidden_export_check` fails it in every built configuration it samples. |
 | fp256.s | 32-byte field arithmetic (add/sub/mul/sqr) with X25519 optimizations |
 | mod256.s | P-256 Solinas reduction, modular ops, binary GCD inverse, P-256 prime |
 | curve256.s | P-256 curve parameters (little-endian). A duplicate copy of the RFC 6979 self-test vectors used to live here; issue #91 deleted it — nothing referenced it, and ld65's whole-member pull shipped 288 B of dead data into every P-256 archive. The vectors the test suite uses are unaffected: they live in `tools/test_ecdsa_verify.py`, transcribed from the RFC (an on-chip copy could not serve as an oracle anyway — see the testing-model note below). |
 | points256_core.s | P-256 `ec_point_double` / `ec_point_add` / `ec_point_add_jj` / `ec_scalar_mul_var` / `ec_jacobian_to_affine`. Verify-path code — present in every P-256 archive. |
-| points256_comb.s | P-256 fixed-base Lim-Lee h=8 comb: `ec_precompute_256` + `ec_scalar_mul` + `sm256_reu_*` helpers. Excluded from `lib-p256-verify` (verify uses variable-base only). |
+| points256_comb.s | P-256 fixed-base Lim-Lee h=8 comb: `ec_precompute_256` + `ec_scalar_mul` + `sm256_reu_*` helpers. Excluded from `lib-p256-verify` (its verify uses the no-comb joint ladder). |
 | inv256.s | P-256 Fermat inversion via addition chain (reference only; 41x slower than binary GCD) |
 | fp384.s | 48-byte field arithmetic (add/sub/mul/sqr) for P-384 |
 | mod384.s | P-384 Solinas reduction, modular ops, binary GCD inverse, P-384 prime |
@@ -711,12 +712,16 @@ gets stale otherwise).
   Issue #33-class defence; ported from c64-x25519 commit 817f525.
 - Self-modifying code for multiply accumulation addresses
 - 4x unrolled inner multiply loop with inlined REU DMA
-- Dedicated squaring with deferred doubling of cross terms (Wave 4e)
+- Dedicated squaring with deferred doubling of cross terms (Wave 4e) and no
+  separate diagonal pass: each row folds `floor(a_i^2 / 2)` into the product
+  while it is loaded for its cross terms, so each multiply row is loaded once
 - Carry-propagation INC fusion in fp_mul / fp_sqr accumulator spill (Wave 4b)
 - Solinas fast reduction with self-modifying dispatch and register-resident accumulator
 - h=8 Lim-Lee fixed-base comb for P-256 and P-384 scalar_mul with 256-entry REU-resident anchor table (Wave 7a; h=4 landed in Wave 5a/5b)
+- Joint (Shamir) double-and-add over {G, Q, G+Q} in the `ECDSA_NO_COMB`
+  verifiers of both curves
 - **FP_ONCHIP_MUL turbo profile** (issue #69, v0.5.0): `-D FP_ONCHIP_MUL`
-  swaps the six REU row-fetch sites in fp_mul/fp_sqr (both curves) for
+  swaps the four REU row-fetch sites in fp_mul/fp_sqr (both curves) for
   sparse on-chip row generation (`gen_mul_row[_384]` stubs in
   fp256/fp384.s + shared `og_common` loop in mul_8x8.s, products via the
   canonical ct_mul_8x8 — §8.3 body untouched). Rationale: REU DMA is
@@ -863,8 +868,9 @@ different operand contracts and different consumers:
   48 B in src/data_p256.s / src/data_p384.s); the rest of the formula
   maps onto the existing `ec_t1..t6` slots.
 
-The ECDSA verify pipeline (`ecdsa_verify_256` / `ecdsa_verify_384`)
-uses `ec_point_add_jj` at the `u1*G + u2*Q` join: u1*G is held in a
+The comb `ecdsa_verify_256` / `ecdsa_verify_384` use `ec_point_add_jj` at the
+`u1*G + u2*Q` join (the no-comb verifiers of both curves are one joint ladder
+with mixed adds and have no join): u1*G is held in a
 persistent Jacobian buffer (`ecdsa_u1g_jac` 96 B / `ecdsa384_u1g_jac`
 144 B in src/data_p256.s / src/data_p384.s) across the u2*Q scalar_mul, copied into ec_p2
 just before the J+J call. This eliminates the affine conversion that
@@ -902,7 +908,12 @@ consumption by TLS callers (planned `c64-https` integration path).
 - **Building blocks:** verify composes `ec_scalar_mul` (fixed-base
   `u1 * G`), `ec_scalar_mul_var` (variable-base `u2 * Q`), `ec_point_add_jj`,
   `fp_mod_inv` (mod n for `w = s^-1`), and `fp_mod_mul_n` (mod-n multiply
-  for `u1 = h*w`, `u2 = r*w`). All of those remain callable directly for
+  for `u1 = h*w`, `u2 = r*w`). The `ECDSA_NO_COMB` verifiers of both curves
+  replace the two scalar multiplies and the J+J join with one joint ladder
+  over {G, Q, G+Q} (`ec_point_double[_384]` / mixed `ec_point_add[_384]`; G+Q
+  is converted to affine once and skipped if it is infinity, and the caller's
+  `ec_affine_x/y` (`ec384_affine_x/y`) is preserved via `ec_base_x/y`
+  (`ec_base384_x/y`)). All of those primitives remain callable directly for
   consumers who want to drive the LE primitives without the BE wrapper.
 - **Buffers:** ~448 B P-256 scratch (`ecdsa_r/s/h/qx/qy`, `ecdsa_w/u1/u2`,
   `ecdsa_u1_be/u2_be`, `ecdsa_u1g_jac` 96 B, `fp_rev_buf`) declared in
@@ -949,7 +960,7 @@ returns to BASIC after hashing must restore them.
 
 ### Calling contract / re-entrancy
 Library routines are NOT re-entrant. The multiply DMA buffers
-(`mul_dma_lo`/`mul_dma_hi` at $7a00/$7b00 in the current build; see
+(`mul_dma_lo`/`mul_dma_hi` at $7600/$7700 in the current build; see
 `build/labels.txt`), the `mul_cached_a`/
 `mul_src2_buf` scratch, and the `fp_src1`/`fp_src2`/`fp_dst`/`fp_misc`
 zero-page slots are all clobbered by every field operation and are
@@ -1012,8 +1023,9 @@ keep all library calls on a single thread of control.
   `ecdsa_verify_256/384` reject on C=1; `u1 = 0` still returns the infinity
   encoding with C=0, which is correct (so C=0 does **not** imply an
   affine-convertible point — callers still need `ec_jacobian_to_affine`'s
-  issue #132 carry). The `ECDSA_NO_COMB` variants route `u1·G` through the
-  variable-base ladder and never reach this path. Giving these entry points a
+  issue #132 carry). The `ECDSA_NO_COMB` variants never reach this path:
+  both curves compute `u1·G + u2·Q` in one joint ladder, with no REU table.
+  Giving these entry points a
   defined carry where none was documented is a SPEC v1.1.0 §7 ABI-counter
   event — `LIB_NISTCURVES_ABI_VERSION` went to 3 at this change (4 at issue #153,
   5 at v0.16.0's sqtab export removal), bumped in the commit that caused it.
@@ -1126,8 +1138,8 @@ keep all library calls on a single thread of control.
   handshake failed its AEAD; same build passed at 1 MHz and on 3.14d). A
   ~49-cycle delay-only variant also passes there, so the mechanism is a
   settle, and the status read is insurance (a device that does not hold
-  the CPU has not been observed). Now all 13 execute sites honour both
-  obligations: six hot `fp_mul`/`fp_sqr` sites via the inline 7-cycle
+  the CPU has not been observed). Now all 11 execute sites honour both
+  obligations: four hot `fp_mul`/`fp_sqr` sites via the inline 7-cycle
   `REU_DMA_CONFIRM` (settle structural — next REU write ≥ ~80 cycles
   away), seven tight sites (init stashes, comb stash/fetch, exported
   `reu_fetch_mul_row`) via `nistcurves_reu_dma_wait` (bounded 16-bit
@@ -1256,10 +1268,10 @@ keep all library calls on a single thread of control.
   `ecdsa_verify_with_message_384` unlinkable from ANY archive). Fixed
   in two steps: #63 moved the trampoline to `main.s`; #61 added
   `-D ECDSA_NO_COMB` variants (`ecdsa256_nocomb.o` /
-  `ecdsa384_nocomb.o`) that route `u1·G` through the variable-base
-  ladder seeded at G — the verify/curve archives ship those, so every
-  archive is now link-complete. The default build and full archive keep
-  the comb-fast variants (default PRG byte-identical). Trade-off and
+  `ecdsa384_nocomb.o`) that need no comb (both curves compute
+  `u1·G + u2·Q` in one joint ladder over {G, Q, G+Q}) — the verify/curve
+  archives ship those, so every archive is now link-complete. The default
+  build and full archive keep the comb-fast variants. Trade-off and
   variant table: **API.md §8.4.1**. Contract pinned by
   `make check-archives`; the no-comb functional path is exercised
   end-to-end by the oracle suite against `make nocomb-prg` (see Test

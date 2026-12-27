@@ -425,6 +425,16 @@ fp_mul:
 
 ; =============================================================================
 ; fp_sqr - 256-bit squaring with symmetry optimization, little-endian
+;
+; a^2 = 2*C + D, C = sum of the cross terms a_i*a_j (i<j), D = sum of a_i^2.
+; D is even apart from a_0^2's low bit, so
+;       a^2 = 2*(C + floor(D/2)) + (a_0 & 1).
+; Each row i adds floor(a_i^2 * 2^(16i) / 2) into fp_wide while the row is
+; loaded for its cross terms, so no row is fetched/generated twice. For
+; i >= 1 the bit shifted out of a_i^2 is worth $80 at byte 2i-1; for i = 0 it
+; is the carry-in of the final doubling. floor(a^2/2) < 2^511, so nothing
+; carries out of fp_wide. Row 31 has no cross terms and is loaded for its
+; square only.
 ; =============================================================================
 fp_sqr:
         ; --- Defensive REU register init (issue #33-class defence;
@@ -462,8 +472,26 @@ fp_sqr:
         sta nistcurves_mul_cached_a
 
 .ifdef FP_ONCHIP_MUL
-        ldx #31                 ; issue #69: on-chip row gen, no REU DMA
-        jsr gen_mul_row
+        ; On-chip row gen (issue #69), restricted to what this row reads:
+        ; og_common walks X down to 0 over og_src_ld's base, so base =
+        ; src2_buf+i+1 and X = 30-i generate the entries for bytes i+1..31
+        ; (plus the a*a head). Row 31: X = 0 reads the zero pad at
+        ; src2_buf+32, so only the head runs.
+        lda #<(nistcurves_mul_src2_buf+1)
+        clc
+        adc fp_mul_i
+        sta og_src_ld+1
+        lda #>(nistcurves_mul_src2_buf+1)
+        adc #0
+        sta og_src_ld+2
+        lda #30
+        sec
+        sbc fp_mul_i
+        bcs @sqr_gen_count
+        lda #0
+@sqr_gen_count:
+        tax
+        jsr og_common
 .else
         asl
         sta reu_reu_hi
@@ -473,8 +501,12 @@ fp_sqr:
         lda #%10110001
         sta reu_command
         REU_DMA_CONFIRM         ; SPEC v0.13.0 §8.2 (a)
-@sqr_reu_site:          ; (b) structural: straight-line SMC patch block to @sqr_inner
-        REU_SETTLE_ASSERT_BYTES @sqr_inner - @sqr_reu_site
+@sqr_reu_site:          ; (b) structural: EVERY row, 31 included, runs the
+                        ; straight-line SMC patch block below before it reads
+                        ; the landing pages, and rows 0..30 before the next
+                        ; sta reu_reu_hi. Row 31's next REU write is in a
+                        ; later call, past the 64-iteration doubling loop.
+        REU_SETTLE_ASSERT_BYTES @sqr_fold - @sqr_reu_site
 .endif
 
         lda #<fp_wide
@@ -521,6 +553,47 @@ fp_sqr:
         sta @sqr_accum_ld2_d+2
         sta @sqr_accum_st2_d+2
 
+@sqr_fold:
+        ; fp_wide += floor(a_i^2 * 2^(16i) / 2), from row entry a_i.
+        lda fp_mul_i
+        asl
+        tax                     ; X = 2i
+        ldy nistcurves_mul_cached_a
+        lda nistcurves_mul_dma_hi,y
+        lsr
+        sta fp_diag_hi
+        lda nistcurves_mul_dma_lo,y
+        ror
+        sta fp_diag_lo
+        lda #0
+        ror                     ; A = (a_i & 1) << 7, the shifted-out bit
+        cpx #0
+        clc
+        beq @sqr_fold_lo        ; row 0: that bit is the doubling carry-in
+        adc fp_wide-1,x
+        sta fp_wide-1,x
+@sqr_fold_lo:
+        lda fp_wide,x
+        adc fp_diag_lo
+        sta fp_wide,x
+        lda fp_wide+1,x
+        adc fp_diag_hi
+        sta fp_wide+1,x
+        bcc @sqr_fold_done
+        inx
+@sqr_fold_prop:
+        inx
+        cpx #64
+        bcs @sqr_fold_done
+        inc fp_wide,x
+        beq @sqr_fold_prop
+@sqr_fold_done:
+
+        lda fp_mul_i
+        cmp #31
+        bcc @sqr_cross
+        jmp @sqr_cross_done     ; row 31: no cross terms
+@sqr_cross:
         ldx fp_mul_i
         inx
 
@@ -682,12 +755,14 @@ fp_sqr:
 @sqr_skip_i:
         inc fp_mul_i
         lda fp_mul_i
-        cmp #31
+        cmp #32
         bcs @sqr_cross_done
         jmp @sqr_outer
 @sqr_cross_done:
 
-        clc
+        ; fp_wide = 2 * fp_wide + (a_0 & 1)
+        lda nistcurves_mul_src2_buf
+        lsr                     ; C = a_0 & 1
         ldy #0
         ldx #64
 @sqr_double:
@@ -697,76 +772,6 @@ fp_sqr:
         iny
         dex
         bne @sqr_double
-
-        lda #0
-        sta fp_mul_i
-@diag_outer:
-        ldy fp_mul_i
-        lda (fp_src1),y
-        beq @diag_skip
-
-        sta nistcurves_mul_cached_a
-.ifdef FP_ONCHIP_MUL
-        ldx #31                 ; issue #69: on-chip row gen, no REU DMA
-        jsr gen_mul_row
-.else
-        asl
-@diag_reu_hi:
-        sta reu_reu_hi
-        lda #<LIB_NISTCURVES_REU_BANK_MUL
-        adc #0
-        sta reu_reu_bank
-        lda #%10110001
-        sta reu_command
-        REU_DMA_CONFIRM         ; SPEC v0.13.0 §8.2 (a)
-@diag_reu_site:         ; (b) structural, the TIGHTEST hot site: shortest path to the
-                        ; next sta reu_reu_hi is site -> bcc @diag_skip (taken) ->
-                        ; @diag_skip .. jmp @diag_outer -> @diag_outer .. @diag_reu_hi.
-                        ; Three straight-line segments; byte sum vs the 48 MHz floor.
-                        ; Hand-counted MINIMUM cycles on that path (no page-cross
-                        ; penalties, all branches on their cheapest arm):
-                        ;   site -> bcc taken : 55   @diag_skip -> jmp : 15
-                        ;   @diag_outer -> sta reu_reu_hi : 16   => 86 cycles.
-                        ; The byte assert (60-70 B) is the conservative proxy; if the
-                        ; floor is time-anchored, 64 MHz needs ~65 cy and 86 clears it.
-        REU_SETTLE_ASSERT_BYTES (@diag_prop - @diag_reu_site) + (@sqr_done - @diag_skip) + (@diag_reu_hi - @diag_outer)
-.endif
-
-        ldy nistcurves_mul_cached_a
-        lda nistcurves_mul_dma_lo,y
-        sta fp_diag_lo
-        lda nistcurves_mul_dma_hi,y
-        sta fp_diag_hi
-
-        lda fp_mul_i
-        asl
-        tax
-
-        clc
-        lda fp_wide,x
-        adc fp_diag_lo
-        sta fp_wide,x
-        inx
-        lda fp_wide,x
-        adc fp_diag_hi
-        sta fp_wide,x
-        bcc @diag_skip
-
-@diag_prop:
-        inx
-        cpx #64
-        bcs @diag_skip
-        inc fp_wide,x
-        beq @diag_prop
-
-@diag_skip:
-        inc fp_mul_i
-        lda fp_mul_i
-        cmp #32
-        bcs @sqr_done
-        jmp @diag_outer
-
-@sqr_done:
         rts
 
 fp_sqr_pairs:   .byte 0

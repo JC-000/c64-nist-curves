@@ -474,12 +474,15 @@ fp_mul_384:
 ;
 ; (fp_src1)^2 -> fp384_wide (96 bytes)
 ;
-; Strategy (deferred doubling):
-;   1. Accumulate undoubled cross-term sum S = sum_{i<j} a[i]*a[j] into
-;      fp384_wide at positions i+j (mirrors fp_mul_384's inner loop exactly).
-;      Only 47*48/2 = 1128 byte-muls (vs 2304 in fp_mul_384).
-;   2. Double fp384_wide via a single 96-byte ASL sweep -> 2*S.
-;   3. Add diagonal terms a[i]^2 at position 2*i.
+; a^2 = 2*C + D, C = sum of the cross terms a_i*a_j (i<j), D = sum of a_i^2.
+; D is even apart from a_0^2's low bit, so
+;       a^2 = 2*(C + floor(D/2)) + (a_0 & 1).
+; Each row i adds floor(a_i^2 * 2^(16i) / 2) into fp384_wide while the row is
+; loaded for its cross terms, so no row is fetched/generated twice. For
+; i >= 1 the bit shifted out of a_i^2 is worth $80 at byte 2i-1; for i = 0 it
+; is the carry-in of the final doubling. floor(a^2/2) < 2^767, so nothing
+; carries out of fp384_wide. Row 47 has no cross terms and is loaded for its
+; square only. Cross terms: 47*48/2 = 1128 byte-muls (2304 in fp_mul_384).
 ; Clobbers: A, X, Y
 ; =============================================================================
 fp_sqr_384:
@@ -509,7 +512,8 @@ fp_sqr_384:
         sta mul_src2_buf_384+49
         sta mul_src2_buf_384+50
 
-        ; 3. Cross terms (UNDOUBLED): sum_{i<j} a[i]*a[j] at position i+j
+        ; 3. Per row i: floor(a[i]^2 / 2) at byte 2i, then the UNDOUBLED cross
+        ;    terms a[i]*a[j], j > i, at position i+j
         lda #0
         sta fp_mul_i
 @sqr_outer:
@@ -521,8 +525,26 @@ fp_sqr_384:
         sta nistcurves_mul_cached_a
 
 .ifdef FP_ONCHIP_MUL
-        ldx #47                 ; issue #69: on-chip row gen, no REU DMA
-        jsr gen_mul_row_384
+        ; On-chip row gen (issue #69), restricted to what this row reads:
+        ; og_common walks X down to 0 over og_src_ld's base, so base =
+        ; src2_buf+i+1 and X = 46-i generate the entries for bytes i+1..47
+        ; (plus the a*a head). Row 47: X = 0 reads the zero pad at
+        ; src2_buf+48, so only the head runs.
+        lda #<(mul_src2_buf_384+1)
+        clc
+        adc fp_mul_i
+        sta og_src_ld+1
+        lda #>(mul_src2_buf_384+1)
+        adc #0
+        sta og_src_ld+2
+        lda #46
+        sec
+        sbc fp_mul_i
+        bcs @sqr_gen_count
+        lda #0
+@sqr_gen_count:
+        tax
+        jsr og_common
 .else
         ; DMA mul row for a[i] (inlined)
         asl
@@ -533,8 +555,12 @@ fp_sqr_384:
         lda #%10110001
         sta reu_command
         REU_DMA_CONFIRM         ; SPEC v0.13.0 §8.2 (a)
-@sqr_reu_site:          ; (b) structural: straight-line SMC patch block to @sqr_inner
-        REU_SETTLE_ASSERT_BYTES @sqr_inner - @sqr_reu_site
+@sqr_reu_site:          ; (b) structural: EVERY row, 47 included, runs the
+                        ; straight-line SMC patch block below before it reads
+                        ; the landing pages, and rows 0..46 before the next
+                        ; sta reu_reu_hi. Row 47's next REU write is in a
+                        ; later call, past the 96-iteration doubling loop.
+        REU_SETTLE_ASSERT_BYTES @sqr_fold - @sqr_reu_site
 .endif
 
         ; Self-mod: patch accumulation addresses to base = fp384_wide + i
@@ -582,6 +608,47 @@ fp_sqr_384:
         sta @sqr_accum_ld2_d+2
         sta @sqr_accum_st2_d+2
 
+@sqr_fold:
+        ; fp384_wide += floor(a_i^2 * 2^(16i) / 2), from row entry a_i.
+        lda fp_mul_i
+        asl
+        tax                     ; X = 2i
+        ldy nistcurves_mul_cached_a
+        lda nistcurves_mul_dma_hi,y
+        lsr
+        sta fp384_diag_hi
+        lda nistcurves_mul_dma_lo,y
+        ror
+        sta fp384_diag_lo
+        lda #0
+        ror                     ; A = (a_i & 1) << 7, the shifted-out bit
+        cpx #0
+        clc
+        beq @sqr_fold_lo        ; row 0: that bit is the doubling carry-in
+        adc fp384_wide-1,x
+        sta fp384_wide-1,x
+@sqr_fold_lo:
+        lda fp384_wide,x
+        adc fp384_diag_lo
+        sta fp384_wide,x
+        lda fp384_wide+1,x
+        adc fp384_diag_hi
+        sta fp384_wide+1,x
+        bcc @sqr_fold_done
+        inx
+@sqr_fold_prop:
+        inx
+        cpx #96
+        bcs @sqr_fold_done
+        inc fp384_wide,x
+        beq @sqr_fold_prop
+@sqr_fold_done:
+
+        lda fp_mul_i
+        cmp #47
+        bcc @sqr_cross
+        jmp @sqr_cross_done     ; row 47: no cross terms
+@sqr_cross:
         ; j starts at i+1, pinned in X
         ldx fp_mul_i
         inx                    ; X = j = i+1
@@ -752,13 +819,14 @@ fp_sqr_384:
 @sqr_skip_i:
         inc fp_mul_i
         lda fp_mul_i
-        cmp #47                 ; i goes 0..46 (j needs room for i+1)
+        cmp #48
         bcs @sqr_cross_done
         jmp @sqr_outer
 @sqr_cross_done:
 
-        ; 4. Double the cross-term sum: fp384_wide <<= 1 (96 bytes).
-        clc
+        ; 4. fp384_wide = 2 * fp384_wide + (a_0 & 1)
+        lda mul_src2_buf_384
+        lsr                     ; C = a_0 & 1
         ldy #0
         ldx #96
 @sqr_double:
@@ -768,80 +836,6 @@ fp_sqr_384:
         iny
         dex
         bne @sqr_double
-
-        ; 5. Add diagonal terms: a[i]^2 at position 2*i
-        lda #0
-        sta fp_mul_i
-@diag_outer:
-        ldy fp_mul_i
-        lda (fp_src1),y
-        beq @diag_skip
-
-        sta nistcurves_mul_cached_a
-.ifdef FP_ONCHIP_MUL
-        ldx #47                 ; issue #69: on-chip row gen, no REU DMA
-        jsr gen_mul_row_384
-.else
-        ; Inlined REU row fetch (mirrors fp_sqr in fp256.s; saves the
-        ; ~12-cy jsr/rts round trip × 48 diag iterations per call).
-        asl
-@diag_reu_hi:
-        sta reu_reu_hi
-        lda #<LIB_NISTCURVES_REU_BANK_MUL
-        adc #0
-        sta reu_reu_bank
-        lda #%10110001
-        sta reu_command
-        REU_DMA_CONFIRM         ; SPEC v0.13.0 §8.2 (a)
-@diag_reu_site:         ; (b) structural, the TIGHTEST hot site: shortest path to the
-                        ; next sta reu_reu_hi is site -> bcc @diag_skip (taken) ->
-                        ; @diag_skip .. jmp @diag_outer -> @diag_outer .. @diag_reu_hi.
-                        ; Three straight-line segments; byte sum vs the 48 MHz floor.
-                        ; Hand-counted MINIMUM cycles on that path (no page-cross
-                        ; penalties, all branches on their cheapest arm):
-                        ;   site -> bcc taken : 55   @diag_skip -> jmp : 15
-                        ;   @diag_outer -> sta reu_reu_hi : 16   => 86 cycles.
-                        ; The byte assert (60-70 B) is the conservative proxy; if the
-                        ; floor is time-anchored, 64 MHz needs ~65 cy and 86 clears it.
-        REU_SETTLE_ASSERT_BYTES (@diag_prop - @diag_reu_site) + (@sqr_done - @diag_skip) + (@diag_reu_hi - @diag_outer)
-.endif
-
-        ldy nistcurves_mul_cached_a
-        lda nistcurves_mul_dma_lo,y
-        sta fp384_diag_lo
-        lda nistcurves_mul_dma_hi,y
-        sta fp384_diag_hi
-
-        ; Add to fp384_wide[2*i]
-        lda fp_mul_i
-        asl
-        tax
-
-        clc
-        lda fp384_wide,x
-        adc fp384_diag_lo
-        sta fp384_wide,x
-        inx
-        lda fp384_wide,x
-        adc fp384_diag_hi
-        sta fp384_wide,x
-        bcc @diag_skip
-
-@diag_prop:
-        inx
-        cpx #96
-        bcs @diag_skip
-        inc fp384_wide,x
-        beq @diag_prop
-
-@diag_skip:
-        inc fp_mul_i
-        lda fp_mul_i
-        cmp #48
-        bcs @sqr_done
-        jmp @diag_outer
-
-@sqr_done:
         rts
 
 .segment "LIB_NISTCURVES_P384_BSS"
@@ -854,12 +848,12 @@ fp384_sqr_extra:  .res 1
 ; read indices 48..50 when the residual length isn't a multiple of 4
 ; Deliberately NOT renamed under the §6.5 window (lib-contract #83 review,
 ; PR #107): the §2 registry governs the EXPORTED name surface, and this label
-; is internal -- defined here, referenced only within this TU (the onchip
-; gen_mul_row_384 stub hands og_common its ADDRESS, so no symbol crosses the
-; link), exported by no object (verified across all ten archives in the
-; check-archives run). x25519's registered `mul_` prefix is
-; therefore not infringed. If this label is ever .export'ed it takes the
-; nistcurves_ prefix at that moment.
+; is internal -- defined here, referenced only within this TU (onchip, both
+; the gen_mul_row_384 stub and fp_sqr_384 patch its ADDRESS into og_common's
+; og_src_ld, so no symbol crosses the link), exported by no object (verified
+; across all ten archives in the check-archives run). x25519's registered
+; `mul_` prefix is therefore not infringed. If this label is ever .export'ed
+; it takes the nistcurves_ prefix at that moment.
 mul_src2_buf_384:
         .res 51
 
