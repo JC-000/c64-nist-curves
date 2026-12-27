@@ -17,7 +17,7 @@ changed, so the test PRGs are no longer byte-identical to v0.17.0's.
 `LIB_NISTCURVES_ABI_VERSION` stays 6: no export was added or removed.
 
 The speed figures below are VICE measurements from the commits that made each
-change. Hardware timings are in README.md.
+change.
 
 ### Performance
 

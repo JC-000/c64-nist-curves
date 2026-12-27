@@ -949,7 +949,11 @@ switch:
   sides were the table: **six of the (then) twelve archives were understating
   their footprint** by 5 to 72 bytes when the measurement leg was first
   run, in the direction that lets a consumer's fit check pass while the
-  library overruns their region. The eleven now carry 0.5-3.5% headroom.
+  library overruns their region. On all eleven, declared
+  `RESIDENT + COLD` now exceeds the measured code + rodata sum by
+  0.5-3.5%; `RESIDENT` on its own can be much closer to the measured
+  resident bytes: 9 B over on `nistcurves-p384-verify-onchip.a`, 10 B on
+  `nistcurves-p384-curve-onchip.a` and 13 B on `nistcurves-onchip.a`.
   A segment the classification does not recognise fails the check rather
   than being silently omitted, so a new segment cannot escape the
   accounting.
@@ -1088,9 +1092,8 @@ where both scalars have the bit set. It preserves the caller's
   REU bank-2 anchor residency (P-256 16 KB at `$0000..$3FFF`; P-384
   24 KB at `$4000..$9F9F`). **Trade-off:** without the comb a verify is
   slower per call: each curve costs one joint ladder plus the `G+Q`
-  setup, instead of one variable-base ladder plus the comb. See the measured
-  tables in README.md / CHANGELOG.md. Right choice for RAM/boot-constrained
-  or occasional-verify consumers.
+  setup, instead of one variable-base ladder plus the comb. Right choice for
+  RAM/boot-constrained or occasional-verify consumers.
 - **Comb archives.** Comb-accelerated `u1·G`; pay the boot pass
   + REU residency. Right choice for verify-throughput consumers.
   Note: adding the comb objects to a verify archive's link line does
