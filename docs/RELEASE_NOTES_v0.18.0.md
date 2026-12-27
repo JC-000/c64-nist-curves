@@ -143,7 +143,7 @@ multiply tables), `$04` is bank 2 (the comb tables).
 | `nistcurves-p384-curve-onchip.a` | `$00` | none |
 
 By default the P-256 comb table (16 KB) is at bank 2 `$0000..$3FFF` and the
-P-384 table (24 KB) at `$4000..$9F9F`.
+P-384 table (24 KB) at `$4000..$9FFF`.
 
 ## Verification
 

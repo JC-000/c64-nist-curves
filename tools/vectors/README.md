@@ -3,8 +3,10 @@
 ## Purpose
 
 This directory holds the **external oracle** used by the field-,
-point-, and benchmark-test harnesses in `tools/test_fp*.py`,
-`tools/test_points*.py`, and `tools/bench_p*.py`. Its purpose is
+point-, ECDSA- and benchmark-test harnesses in `tools/test_fp*.py`,
+`tools/test_points*.py`, `tools/test_ecdsa_*.py`,
+`tools/test_prims_adversarial.py`, `tools/bench_p*.py` and
+`tools/bench_ecdsa_u64.py`. Its purpose is
 to make those tests **un-gameable**: an adversary who edits both
 the Python test file and the C64 assembly in a single commit must
 still produce output that matches an external, independently-
@@ -139,11 +141,11 @@ per curve.
 
 ### `[KG k=N]` anchors in the field-KAT bundles
 
-These are `k*G` for small `k` (1..16, 255, 256, 1023) computed
+These are `k*G` for small `k` (1-5, 7-9, 15, 16, 255, 256, 1023) computed
 **at vector-save time** via a pure-Python scalar-multiplication
 routine that only uses Python `int`/`pow`/`%`. This is strictly
-weaker than NIST-published vectors because the computation lives
-in the generation script. It is still useful because:
+weaker than NIST-published vectors because they come from a script
+of this project's own (not in the tree). It is still useful because:
 
 - `Gx`/`Gy` come from FIPS 186-5 directly.
 - The pure-Python scalar-mul has been cross-validated against
@@ -208,9 +210,10 @@ curl -sSL -o /tmp/ecdh_p256.json \
     https://raw.githubusercontent.com/C2SP/wycheproof/main/testvectors_v1/ecdh_secp256r1_ecpoint_test.json
 curl -sSL -o /tmp/ecdh_p384.json \
     https://raw.githubusercontent.com/C2SP/wycheproof/main/testvectors_v1/ecdh_secp384r1_ecpoint_test.json
-# Then re-run the vector generator (pure-Python, uses only
-# int/pow/% so that regenerating does not introduce a new trust
-# dependency).
+# No vector generator script is in the tree. Each bundle holds the FIPS
+# 186-5 parameters, [KG k=N] points computed with a pure-Python
+# (int/pow/%) scalar multiply, and Wycheproof "valid" points checked
+# against the curve equation.
 ```
 
 The file header in each `.rsp` documents the source URL and the

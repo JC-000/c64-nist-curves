@@ -12,6 +12,24 @@ contract).
 
 ## [Unreleased]
 
+### Documentation
+
+Corrections after v0.18.0. No code changed.
+
+- **The P-384 comb table ends at bank 2 `$9FFF`, not `$9F9F`** (256 × 96 B
+  from `$4000`): `README.md`, and the `[0.18.0]` entry and release notes.
+- **`README.md`:** which `-onchip` archives need no REU; older timings marked
+  as measured before v0.18.0; consumers, version equate names, the Karatsuba
+  cost, the SHA-384 jiffy comparison's source run, and references to a file and
+  a branch that do not exist; added the no-comb joint ladder, the
+  public-scalars-only rule and the no-comb verify's preserved buffers.
+- **`docs/precalc-tables.md`:** the audit command greps `_PRECALC_`, matching
+  both export forms.
+- **`tools/vectors/README.md`:** the `[KG k=N]` values, the missing vector
+  generator, and the other users of the vectors.
+- **This file:** added the `ecdsa_verify_with_msg_384` row to the `[0.18.0]`
+  hardware table.
+
 ## [0.18.0] — 2026-12-27
 
 P-256 and P-384 squaring, the P-256 reduction and the no-comb ECDSA verify
@@ -67,6 +85,7 @@ repeat; baseline is the mean of its two baseline runs, rounded half up.
 | `ecdsa_verify_384` | 76.33 → 58.88 (−22.85%) | 51.38 → 35.68 (−30.54%) | 129.86 → 59.47 (−54.20%) | 87.12 → 36.46 (−58.15%) |
 | `ec_scalar_mul_var` | 27.69 → 20.74 (−25.10%) | 13.63 → 9.52 (−30.11%) | 27.41 → 20.76 (−24.24%) | 13.60 → 9.55 (−29.75%) |
 | `ec_scalar_mul_var_384` | 65.79 → 50.70 (−22.93%) | 44.09 → 30.65 (−30.49%) | 65.75 → 50.60 (−23.04%) | 44.18 → 30.68 (−30.55%) |
+| `ecdsa_verify_with_msg_384` | 76.41 → 59.00 (−22.78%) | 51.26 → 35.62 (−30.51%) | 129.74 → 59.65 (−54.02%) | 87.16 → 36.40 (−58.24%) |
 
 ### Sizes per archive
 
@@ -92,7 +111,7 @@ change for these items (see "Changed" below for this release's raises).
 that sized a region to the old figure should re-check it.
 
 **REU bank 2 claims are unchanged:** the P-256 comb table is at
-`$0000..$3FFF` and the P-384 table at `$4000..$9F9F` by default. The full
+`$0000..$3FFF` and the P-384 table at `$4000..$9FFF` by default. The full
 archives claim both, the P-256 comb archives only the first, and the
 `*-verify*` and `*-curve*` archives neither.
 
