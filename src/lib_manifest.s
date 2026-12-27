@@ -243,7 +243,8 @@
 ; main.s, now at $0984.)
 ; -----------------------------------------------------------------------------
 ; FP_ONCHIP_MUL: the og_common row generator + gen_mul_row[_384] entry
-; stubs (~250 B code) become verify-hot (the generator runs inside every
+; stubs (149 B: og_common 123 B, its 3 scratch bytes included, plus the two
+; 13 B stubs) become verify-hot (the generator runs inside every
 ; fp_mul/fp_sqr) while the four REU row-fetch sites drop out. Both
 ; profiles share one figure, taken from the larger of the pair. NOTE:
 ; the generated 1 KB sqtab RAM table is verify-hot under
