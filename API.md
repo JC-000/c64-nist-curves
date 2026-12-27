@@ -95,8 +95,9 @@ The host program must perform the following calls, in order, before any field
 or point routine is used. All of them are defined in `mul_8x8.s` /
 `reu_mul_init.s` / `points256_comb.s` / `points384_comb.s` and are public
 labels. (`reu_mul_init` moved from the never-archived `main.s` into its own
-object by issue #81, so every default-profile archive now ships it —
-archive consumers link this whole sequence with no extra objects.)
+object by issue #81, so every default-profile archive except
+`nistcurves-app-owned.a` now ships it, and consumers of those link this
+whole sequence with no extra objects.)
 
 1. **Bank out BASIC ROM** (optional but recommended) so `$A000`-`$BFFF` is RAM.
    `proc_port` ($01, the 6510 CPU I/O port) is hardware-fixed but is not a
@@ -268,7 +269,7 @@ for the canonical statement.
 ### Persistent REU DMA descriptor state
 
 As a micro-optimization, `reu_mul_init` (and the point-level DMA
-restore hooks `.sm_reu_restore` / `.sm384w_restore_reu`) leave the
+restore hooks `.sm256_reu_restore` / `.sm384w_restore_reu`) leave the
 REU descriptor registers in a specific state that `fp_mul` / `fp_sqr`
 rely on across all subsequent calls:
 
@@ -1026,7 +1027,8 @@ joint ladder.
 See §8.4.1 for the contract and the performance trade-off.
 
 **Note (issue #81):** every default-profile REU-consuming archive
-(`nistcurves.a`, the two verify archives, `lib-p384-curve`) ships the
+(`nistcurves.a`, the two verify archives, `lib-p384-curve`, `lib-p256-comb`;
+not `nistcurves-app-owned.a`, whose application provides it) ships the
 SPEC §8.2 provider object `reu_mul_init.o` (`reu_mul_init` /
 `reu_mul_tables_init`, moved out of the never-archived `main.s`), so
 the mandatory §3 boot call `jsr reu_mul_init` links from the archive
@@ -1118,8 +1120,9 @@ where both scalars have the bit set. It preserves the caller's
   RAM/boot-constrained or occasional-verify consumers. The joint ladder of
   v0.18.0 narrowed the gap: on an Ultimate 64 Elite (firmware 3.15a, 48 MHz,
   default profile, v0.18.0 hardware table) comb vs no-comb verify is 23.76 s
-  vs 25.40 s (P-256) and 58.88 s vs 59.47 s (P-384), where the same run's
-  pre-v0.18.0 baseline measured 31.52 vs 55.88 and 76.33 vs 129.86.
+  vs 25.40 s (P-256) and 58.88 s vs 59.47 s (P-384, a difference within the
+  wall-clock resolution of the measurement), where the pre-v0.18.0 baselines
+  in the release's hardware runs measured 31.52 vs 55.88 and 76.33 vs 129.86.
 - **Comb archives.** Comb-accelerated `u1·G`; pay the boot pass
   + REU residency. Right choice for verify-throughput consumers.
   Note: adding the comb objects to a verify archive's link line does
@@ -1215,8 +1218,8 @@ issue #83 and c64-x25519 `docs/design/issue_72_onchip_mul.md`.
   same `$04` from one shared manifest object, over-claiming REU for the
   three that in fact issue **no REU DMA at all** — the same REU-less
   claim this doc's own opening summary makes (§1) and `make
-  onchip-nocomb-prg` + `C64_NO_REU=1` runtime-validates (48/48 on v0.18.0, CLAUDE.md
-  "Key optimizations"), but which the manifest equate itself previously
+  onchip-nocomb-prg` + `C64_NO_REU=1` runtime-validates (48/48 in fast mode
+  on v0.18.0, CLAUDE.md "Key optimizations"), but which the manifest equate itself previously
   contradicted. The manifest now states it natively rather than
   requiring a consumer override. (Issue-#33 defensive REU register
   writes remain at entry points regardless; they are harmless
@@ -1224,8 +1227,9 @@ issue #83 and c64-x25519 `docs/design/issue_72_onchip_mul.md`.
 - **Boot obligation:** onchip consumers need only `sqtab_init` — no
   §8.2 `reu_mul` provider, and (verify archives) no `ec_precompute_*`.
   Accordingly the onchip archives do not ship `reu_mul_init.o` (the
-  §8.2 provider object every default-profile archive carries,
-  issue #81) — `reu_mul_init` is deliberately unlinkable from them.
+  §8.2 provider object every default-profile archive except
+  `nistcurves-app-owned.a` carries, issue #81) — `reu_mul_init` is
+  deliberately unlinkable from them.
   So is the §8.2 row fetch `reu_fetch_mul_row`: `src/mul_8x8.s` does not
   export it under `FP_ONCHIP_MUL`, and `nistcurves.inc` does not declare
   it for these archives (issue #170).
@@ -1237,8 +1241,8 @@ issue #83 and c64-x25519 `docs/design/issue_72_onchip_mul.md`.
   the per-variant figures). `COLD_BYTES` does **not** share across
   profiles (issues #78/#81): the declared figures of a default/onchip pair
   differ by 190 B on the minimal archives and 200 B on the full one (1850
-  vs. 1650), a larger relative delta (18-43%) on the minimal archives, and
-  understating either way (issue #90). The measured cold sets differ by
+  vs. 1650), a larger relative delta (18-43%) on the minimal archives. The
+  measured cold sets differ by
   278 B in every pair: the boot-only `reu_mul_init` body (192 B, not
   shipped onchip), `reu_fetch_mul_row` (23 B, not built onchip) and
   `ct_mul_8x8` with its product cells (63 B, resident onchip). Note the
@@ -1295,8 +1299,9 @@ the amortisation-flipping margin until this correction. That judgement
 rests on figures from before v0.18.0, whose joint ladder narrowed the gap:
 on an Ultimate 64 Elite (firmware 3.15a, 48 MHz, default profile, v0.18.0
 hardware table) comb vs no-comb verify is 23.76 s vs 25.40 s (P-256) and
-58.88 s vs 59.47 s (P-384), where the same run's pre-v0.18.0 baseline
-measured 31.52 vs 55.88 and 76.33 vs 129.86.
+58.88 s vs 59.47 s (P-384, a difference within the wall-clock resolution of
+the measurement), where the pre-v0.18.0 baselines in the release's hardware
+runs measured 31.52 vs 55.88 and 76.33 vs 129.86.
 
 The `reu_mul_init` row applies to the default (DMA-table) profile only:
 `FP_ONCHIP_MUL` turbo-profile consumers (§8.4.2) skip it — their boot

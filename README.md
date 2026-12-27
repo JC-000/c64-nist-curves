@@ -258,7 +258,7 @@ crossover. See issue #83 and c64-x25519
 
 The turbo profile also runs correctly with
 **no REU at all** when combined with the no-comb verifiers
-(48/48 oracle suite in an REU-less VICE on v0.18.0; the `*-verify-onchip`
+(48/48 oracle suite, fast mode, in an REU-less VICE on v0.18.0; the `*-verify-onchip`
 archives' configuration). Build via `make lib-onchip` /
 `make lib-p256-verify-onchip` / `make lib-p384-verify-onchip` /
 `make lib-p384-curve-onchip` / `make lib-p256-comb-onchip` (comb-fast
@@ -517,7 +517,8 @@ The precompute table grows from 16 entries to 256 entries in REU bank 2:
   judged before v0.18.0, whose joint ladder for the no-comb verify narrowed
   the comb's lead; at 48 MHz on an Ultimate 64 Elite (firmware 3.15a, default
   profile) comb vs no-comb is now 23.76 s vs 25.40 s (P-256) and 58.88 s vs
-  59.47 s (P-384), against a pre-v0.18.0 31.52 vs 55.88 and 76.33 vs 129.86.
+  59.47 s (P-384, a difference within the wall-clock resolution of the
+  measurement), against a pre-v0.18.0 31.52 vs 55.88 and 76.33 vs 129.86.
 
 ## Status
 
@@ -697,7 +698,7 @@ Downstream C64 programs import `c64-nist-curves` as a git submodule pinned to a 
 - The consumer Makefile fragment that fetches an archive and links it (§8.2), and the archive-variant inventory (§8.4)
 - Which c64-sha2 archive to link if you call `ecdsa_verify_with_message_384` (§8.4.1)
 - Memory-layout constraints the consumer must honour (C64 buffer addresses, zero-page slots, REU bank assignments) (§8.3)
-- Required initialization sequence (§3 / §8.5): `sqtab_init` + `reu_mul_init` (+ `ec_precompute_256` / `ec_precompute_384` for fixed-base scalar_mul) in the default profile; `-onchip` consumers need only `sqtab_init` (§8.4.2)
+- Required initialization sequence (§3 / §8.5): `sqtab_init` + `reu_mul_init` (+ `ec_precompute_256` / `ec_precompute_384` for fixed-base scalar_mul) in the default profile; `-onchip` consumers skip `reu_mul_init`, and the `*-verify-onchip` and `lib-p384-curve-onchip` archives need only `sqtab_init`, while `lib-onchip` and `lib-p256-comb-onchip` also need `ec_precompute_*` for their comb (§8.4.2)
 - Assembly-time version compatibility checks via the `LIB_NISTCURVES_VERSION_*` equates exported from `src/lib_version.s` (§8.6)
 
 `c64-https` consumes this library; `c64-wireguard` does not link it.

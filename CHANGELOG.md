@@ -22,15 +22,18 @@ Corrections after v0.18.0. No code changed.
 - **`API.md`:** documented three rejections (zero-page overrides, a comb bank
   overlapping the multiply banks, the staging-page knobs); added the
   `nistcurves-app-owned.a` rows; marked older timings; updated the
-  comb-vs-no-comb note; fixed section references and size figures.
+  comb-vs-no-comb note; fixed size figures.
 - **`CLAUDE.md`, source and linker-config comments:** corrected against the
-  v0.18.0 code.
+  v0.18.0 code, including section references to the `sqtab_lo` assert
+  (`API.md` §8.6.1).
 - **`src/exports.inc` removed**, from the tree and the release tarball:
   nothing included it and its import/export map was wrong in many places.
 - **REU-less run repeated on v0.18.0:** the onchip no-comb verify suite passes
-  48/48 in VICE with no REU; the docs quoted the older 35/35.
+  48/48 (fast mode) in VICE with no REU; the docs quoted the older 35/35.
 - **The P-384 comb table ends at bank 2 `$9FFF`, not `$9F9F`** (256 × 96 B
-  from `$4000`): `README.md`, and the `[0.18.0]` entry and release notes.
+  from `$4000`): `README.md`, `API.md`, and the `[0.18.0]` entry and release
+  notes. `API.md` had listed bank 2 `$9FA0-$FFFF` as safe for consumer use;
+  `$9FA0..$9FFF` is the last comb slot, and the free space starts at `$A000`.
 - **`README.md`:** which `-onchip` archives need no REU; older timings marked
   as measured before v0.18.0; consumers, version equate names, the Karatsuba
   cost, the SHA-384 jiffy comparison's source run, and references to a file and
