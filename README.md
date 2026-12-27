@@ -121,7 +121,7 @@ were measured 2026-05-19 at master `406ae66` (PR #38). Not re-measured
 since; the numbers predate v0.7.0's +512 B verify gate, which adds cost
 only to the `ecdsa_verify_*` entry paths (≪ 1 jiffy), not to these
 primitives. The table also predates the squaring and P-256 reduction changes
-listed under [Unreleased] in [`CHANGELOG.md`](CHANGELOG.md). Re-run the bench
+listed under [0.18.0] in [`CHANGELOG.md`](CHANGELOG.md). Re-run the bench
 tools to refresh.
 
 S/M ratio in this table: P-256 fp_mod_sqr / fp_mod_mul = 0.94; P-384 = 0.86.
@@ -151,7 +151,7 @@ Wave 7a-era sweep (2026-04-12, `c377277`); the `ec_point_add_jj` and
 `fp_mod_mul_n` rows were measured 2026-05-19 at master `406ae66`
 (PR #38). Not re-measured since; the numbers predate v0.7.0's +512 B
 verify gate, which affects only the `ecdsa_verify_*` entry paths, and the
-squaring and P-256 reduction changes under [Unreleased] in `CHANGELOG.md`.
+squaring and P-256 reduction changes under [0.18.0] in `CHANGELOG.md`.
 Re-run the bench tools (`U64_HOST=<ip>`) to refresh — **pass an explicit
 `--speeds`**, since both default to every speed the device reports, with a
 reboot and an upload for each. On Ultimate firmware below
@@ -351,7 +351,7 @@ to c64-sha2; that library's README has the per-block cost of the current
 code.
 
 **Ultimate 64 Elite, firmware 3.15a, 48 MHz, with the optimization changes
-under [Unreleased] in `CHANGELOG.md`** (P-256 and P-384 squaring, the P-256
+under [0.18.0] in `CHANGELOG.md`** (P-256 and P-384 squaring, the P-256
 reduction, the joint-ladder no-comb verify). This is the only table here that
 measures that code; the other tables in this section are older measurements of
 earlier code, on the devices and dates they name, and their 16 MHz and 64 MHz
@@ -515,6 +515,7 @@ The precompute table grows from 16 entries to 256 entries in REU bank 2:
 
 ## Releases
 
+- **v0.18.0** (2026-12-27) — MINOR, ABI stays 6, PRG 36480 B (36736 B onchip no-comb). Faster P-256 and P-384: `fp_sqr` / `fp_sqr_384` load each multiply row once, the P-256 reduction is smaller, and the `ECDSA_NO_COMB` verifiers run one joint (Shamir) ladder. Placement knobs are now honoured or rejected. See [`docs/RELEASE_NOTES_v0.18.0.md`](docs/RELEASE_NOTES_v0.18.0.md).
 - **v0.17.0** (2026-12-08) — MINOR, **breaking, ABI 5 → 6**, PRG 37504 B. SHA-384 moved to the sibling library [c64-sha2](https://github.com/JC-000/c64-sha2): the `sha384_*` exports and `nistcurves-p384-sha384.a` are gone, and `ecdsa_verify_with_message_384` now needs a c64-sha2 archive in the link and reads `sha2_src`/`sha2_len`. **A consumer asserting `LIB_NISTCURVES_ABI_VERSION = 5` must update it to 6**; one that does no SHA-384 through this library needs nothing else. Also fixes the Ultimate bench tools' speed sweep and per-call times, and the test PRG's BASIC stub. See [`docs/RELEASE_NOTES_v0.17.0.md`](docs/RELEASE_NOTES_v0.17.0.md).
 - **v0.16.0** (2026-10-17) — MINOR, **ABI 4 → 5**, PRG 37743 B (byte-identical to v0.15.0). Removes the bare `sqtab_lo`/`sqtab_hi` exports (SPEC §8.1 forbids them), closing the **last disclosed contract exception**; `src/sqtab_aliases.s` is deleted. No in-fleet consumer imports them, but **a consumer asserting `LIB_NISTCURVES_ABI_VERSION = 4` must update it to 5**. Adds the prefixed `LIB_NISTCURVES_SHARED_SQTAB_BASE` output with a header pin, and ships `nistcurves_sqtab_base.inc` from `make lib*`. The example cfg no longer defines `__SQTAB_START__`/`__SQTAB_LAST__`. New forbidden-export, ABI-surface and sqtab-pin gates. Header edits now rebuild (#178), `-n`/`-q`/`-t` no longer corrupt `build/` (#180), and `make check-inc-deps` is portable to GNU Make 4.x (#184, contributed by windstalker-arch). See [`docs/RELEASE_NOTES_v0.16.0.md`](docs/RELEASE_NOTES_v0.16.0.md).
 - **v0.15.0** (2026-09-11) — MINOR, ABI stays 4. Closes the §6.1 defect that broke the **documented boot sequence** for any consumer linking beside a sibling §8.1 adopter (#155): `jsr sqtab_init` pulled `mul_8x8.o` and with it the displaceable bare `sqtab_lo`/`sqtab_hi`, giving `Duplicate external identifier` with no consumer definition involved. They now live alone in `src/sqtab_aliases.s` — a **relocation, not a removal**, verified from the built archives. **APP_OWNED consumers owe two fewer definitions** (`poly_prod_lo/hi` are no longer unresolved externals). §5 margins widen 255 B on the six sha384-bearing archives as the measurand stops charging consumer-side pre-segment alignment, and **`API.md` §6.6's consumer-assert claim is corrected with it** (#161) — re-read it if you gate a build on those figures. Four ratchet defects fixed, each driven red before being trusted (#158/#159/#161/#163): the `LIB_NO_BARE_EXPORTS` gate checked only what it removed and never what it kept, and the gated legs read only the default arm, leaving **11 of 12 shipped archives unexamined**. Legacy ACME build path removed (preserved on `archive/acme-legacy-build`). See [`docs/RELEASE_NOTES_v0.15.0.md`](docs/RELEASE_NOTES_v0.15.0.md).

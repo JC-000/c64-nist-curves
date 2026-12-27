@@ -684,8 +684,8 @@ release tag.
 ```sh
 git submodule add https://github.com/JC-000/c64-nist-curves \
     lib/c64-nist-curves
-git -C lib/c64-nist-curves checkout v0.17.0
-git commit -m "Import c64-nist-curves v0.17.0 as submodule"
+git -C lib/c64-nist-curves checkout v0.18.0
+git commit -m "Import c64-nist-curves v0.18.0 as submodule"
 ```
 
 Bumping to a later release:
