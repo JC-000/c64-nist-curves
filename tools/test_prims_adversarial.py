@@ -77,6 +77,9 @@ Usage:
 Exit status is non-zero on any FAIL (the former F-1 red-known rows are
 real assertions since issue #132 closed); INFO rows never fail the run.
 --seed reproduces every input; FAIL rows print them untruncated.
+A row selected by --only also runs the rows it depends on (the value row
+behind a guard row, the point row behind a "Z==0 encoding" or "fixture"
+row). The dependent flag INFO rows of group 9 do not: they never fail.
 """
 
 import hashlib
@@ -781,6 +784,13 @@ def sqr_edge_section(S, D, curve, rng):
             S.case(sec, f"guard {name} {lab}", [], bad, detail={"a": hex(a)})
 
 
+def need_parent(S, section, parent, row):
+    """`row` is checked on the result of the `parent` row's call, so a
+    selected `row` runs `parent` too."""
+    if S.wanted(section, row):
+        S.require(section, parent)
+
+
 def point_section(S, D, curve, rng, full):
     c = D.c
     p, n, nb = c["p"], c["n"], c["nb"]
@@ -807,6 +817,9 @@ def point_section(S, D, curve, rng, full):
             ("lift(P,z) + G", lift(P, z, p), G, affine_add(P, G, curve)),
             ("G + G (double via add)", (G[0], G[1], 1), G,
              affine_add(G, G, curve))]:
+        if exp == INFINITY:
+            need_parent(S, sec + "/11-point-add", f"point_add {lab}",
+                        f"point_add {lab}: Z==0 encoding")
         jac = S.timed(sec + "/11-point-add", f"point_add {lab}",
                       lambda p1=p1, p2=p2: D.add(p1, p2), exp, transport=t,
                       post=aff)
@@ -818,6 +831,9 @@ def point_section(S, D, curve, rng, full):
                          ("lift(P,z)", lift(P, z, p), twoP),
                          ("Z=0 garbage -> infinity", (99, 77, 0), INFINITY),
                          ("Z=0 all zero -> infinity", (0, 0, 0), INFINITY)]:
+        if exp == INFINITY:
+            need_parent(S, sec + "/11-point-double", f"point_double {lab}",
+                        f"point_double {lab}: Z==0 encoding")
         jac = S.timed(sec + "/11-point-double", f"point_double {lab}",
                       lambda pt=pt: D.dbl(*pt), exp, transport=t, post=aff)
         if exp == INFINITY and jac is not None:
@@ -833,6 +849,9 @@ def point_section(S, D, curve, rng, full):
              affine_add(P, G, curve)),
             ("P + inf(Z=0 garbage) -> P", (P[0], P[1], 1), (5, 6, 0), P),
             ("inf(Z=0 garbage) + lift(P,z) -> P", (5, 6, 0), lift(P, z, p), P)]:
+        if exp == INFINITY:
+            need_parent(S, sec + "/11-point-add-jj", f"point_add_jj {lab}",
+                        f"point_add_jj {lab}: Z==0 encoding")
         jac = S.timed(sec + "/11-point-add-jj", f"point_add_jj {lab}",
                       lambda p1=p1, p2=p2: D.addjj(p1, p2), exp, transport=t,
                       post=aff)
@@ -874,6 +893,8 @@ def comb_section(S, D, curve, rng, full):
         # C=1 is reserved for "no usable result": a non-zero multiple of n.
         cexp = 1 if (k and k % n == 0) else 0
         exp = kG(curve, k)
+        if exp == INFINITY:
+            need_parent(S, section, label, f"{label}: Z==0 encoding")
         raw = S.timed(section, label, lambda: D.smul(k), (cexp, exp),
                       transport=t, post=lambda r: (r[0], aff(r[1])),
                       detail={"k": hex(k)})
@@ -893,6 +914,7 @@ def comb_section(S, D, curve, rng, full):
     # if a change of formulas moves Z, so the case cannot go quietly inert.
     zk = {"p256": 133, "p384": 368}[curve]
     label = f"scalar_mul(comb) k={zk} (final Z low byte is $00)"
+    need_parent(S, sec + "/13-comb", label, f"{label}: fixture, Z & $FF")
     raw = smul_row(sec + "/13-comb", label, zk)
     if raw is not None:
         S.case(sec + "/13-comb", f"{label}: fixture, Z & $FF", 0,
