@@ -16,8 +16,8 @@ P-256 and P-384 squaring, the P-256 reduction and the no-comb ECDSA verify
 changed, so the test PRGs are no longer byte-identical to v0.17.0's.
 `LIB_NISTCURVES_ABI_VERSION` stays 6: no export was added or removed.
 
-The speed figures below are VICE measurements from the commits that made each
-change.
+The speed figures under "Performance" are VICE measurements from the commits
+that made each change; the hardware figures follow them.
 
 ### Performance
 
@@ -44,6 +44,27 @@ change.
   `ecdsa_verify_384`, mean of the same three signatures, against the
   two-ladder build it replaced: default 98138.3 → 59452.0, onchip 267358.3 →
   159828.0.
+
+### Measured on hardware
+
+Ultimate 64 Elite, firmware 3.15a, at 48 MHz; baseline is master `141aea2`
+(PRGs the size of v0.17.0's), candidate the PRGs of this change set; each run is baseline,
+candidate, baseline in one bench invocation, repeated twice with agreeing
+results (every row below FASTER both times, wall deltas within 1.4 points of
+each other); a calibration run with one PRG (the onchip no-comb candidate) on both sides
+read a spread of at
+most 0.38 % and wall deltas of −1.47 % to +0.21 %. 64 MHz on the C64 Ultimate
+was not measured for this change.
+
+Cells are wall seconds, baseline → candidate (wall delta), from the first
+repeat; baseline is the mean of its two baseline runs, rounded half up.
+
+| Routine | default | onchip | no-comb | onchip no-comb |
+|---|---|---|---|---|
+| `ecdsa_verify_256` | 31.52 → 23.76 (−24.62%) | 15.64 → 10.99 (−29.69%) | 55.88 → 25.40 (−54.54%) | 27.68 → 11.67 (−57.83%) |
+| `ecdsa_verify_384` | 76.33 → 58.88 (−22.85%) | 51.38 → 35.68 (−30.54%) | 129.86 → 59.47 (−54.20%) | 87.12 → 36.46 (−58.15%) |
+| `ec_scalar_mul_var` | 27.69 → 20.74 (−25.10%) | 13.63 → 9.52 (−30.11%) | 27.41 → 20.76 (−24.24%) | 13.60 → 9.55 (−29.75%) |
+| `ec_scalar_mul_var_384` | 65.79 → 50.70 (−22.93%) | 44.09 → 30.65 (−30.49%) | 65.75 → 50.60 (−23.04%) | 44.18 → 30.68 (−30.55%) |
 
 ### Sizes per archive
 
