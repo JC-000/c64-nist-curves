@@ -12,6 +12,8 @@ contract).
 
 ## [Unreleased]
 
+## [0.18.0] — 2026-12-27
+
 P-256 and P-384 squaring, the P-256 reduction and the no-comb ECDSA verify
 changed, so the test PRGs are no longer byte-identical to v0.17.0's.
 `LIB_NISTCURVES_ABI_VERSION` stays 6: no export was added or removed.
@@ -3351,6 +3353,8 @@ downstream projects (planned: c64-https, c64-wireguard once migrated to ca65).
 | P-256 | ~91.9 M cycles | 46.7 M cycles | 1.97× |
 | P-384 | ~270.6 M cycles | 131.4 M cycles | 2.06× |
 
+[0.18.0]: https://github.com/JC-000/c64-nist-curves/releases/tag/v0.18.0
+[0.17.0]: https://github.com/JC-000/c64-nist-curves/releases/tag/v0.17.0
 [0.16.0]: https://github.com/JC-000/c64-nist-curves/releases/tag/v0.16.0
 [0.15.0]: https://github.com/JC-000/c64-nist-curves/releases/tag/v0.15.0
 [0.14.0]: https://github.com/JC-000/c64-nist-curves/releases/tag/v0.14.0
