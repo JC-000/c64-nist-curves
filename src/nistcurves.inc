@@ -101,7 +101,7 @@
 ;   deferral switches leave without sqtab_init, the §8.3 body and the onchip
 ;   row generator), and never about where your sqtab_lo actually is. The
 ;   robust check is your own, in the TU that defines sqtab_lo, against an
-;   archive that exports the base (API.md §8.1):
+;   archive that exports the base (API.md §8.6.1):
 ;       .import LIB_NISTCURVES_SHARED_SQTAB_BASE
 ;       .assert sqtab_lo = LIB_NISTCURVES_SHARED_SQTAB_BASE, lderror, "..."
 ; * The `LIB_SHARED_*` placement knobs (§8.1 / §8.2). Those are consumer
@@ -213,6 +213,7 @@ NISTCURVES_INC_INCLUDED = 1
 
 ; inv256.o (the Fermat-inverse reference path, 41x slower than the binary
 ; GCD) rides only with the whole-library archives.
+; (Ratio measured before v0.18.0, which sped up squaring and P-256 reduction.)
 .if .defined(LIB_P256_VERIFY_ONLY) .or .defined(LIB_P384_VERIFY_ONLY) .or .defined(LIB_P384_CURVE_ONLY) .or .defined(LIB_P256_COMB_ONLY)
   _NC_INVREF = 0
 .else
@@ -522,7 +523,7 @@ NISTCURVES_PIN_OVERRIDE _nc_ovr_settle, LIB_NISTCURVES_REU_SETTLE_ITER, "LIB_NIS
 ; this header is read: pass it with -D, or `.include "nistcurves_sqtab_base.inc"` BEFORE
 ; this header. It compares two assemble-time constants, not your sqtab_lo;
 ; the consumer-side `.assert sqtab_lo = LIB_NISTCURVES_SHARED_SQTAB_BASE,
-; lderror` (the sqtab_lo bullet near the top; API.md §8.1) checks the
+; lderror` (the sqtab_lo bullet near the top; API.md §8.6.1) checks the
 ; table's real address.
 .ifdef LIB_SHARED_SQTAB_BASE
 .assert LIB_SHARED_SQTAB_BASE = LIB_NISTCURVES_SHARED_SQTAB_BASE, lderror, "LIB_SHARED_SQTAB_BASE: consumer sqtab base disagrees with the archive: pass the same -D to CONTRACT_DEFINES and your own build"
@@ -653,11 +654,12 @@ NISTCURVES_PIN_OVERRIDE _nc_ovr_settle, LIB_NISTCURVES_REU_SETTLE_ITER, "LIB_NIS
 .if _NC_COMB_P256
 ; Lim-Lee h=8 fixed-base comb. `ec_precompute_256` must run once at boot
 ; (~1038 Mcyc at 1 MHz — budget for it) before `ec_scalar_mul`.
+; (Measured before v0.18.0; lower now, not re-measured.)
 .import ec_precompute_256, ec_scalar_mul
 .endif
 
 .if _NC_INVREF
-.import fp_mod_inv_fast          ; Fermat addition-chain reference; 41x slower
+.import fp_mod_inv_fast          ; Fermat addition-chain reference; 41x slower (pre-v0.18.0 ratio)
 .endif
 
 .endif ; _NC_P256
@@ -698,6 +700,7 @@ NISTCURVES_PIN_OVERRIDE _nc_ovr_settle, LIB_NISTCURVES_REU_SETTLE_ITER, "LIB_NIS
 
 .if _NC_COMB_P384
 ; ~2108 Mcyc at 1 MHz for the boot precompute.
+; (Measured before v0.18.0; lower now, not re-measured.)
 .import ec_precompute_384, ec_scalar_mul_384
 .endif
 

@@ -32,7 +32,9 @@ multiply rows on-chip — the `*-verify-onchip` archives issue no REU DMA
 at all and run on REU-less machines (and accelerated hosts above the
 ~22 MHz / ~33 MHz crossovers, where they are the faster choice;
 crossovers measured on C64 Ultimate fw 1.1.0 and shift per
-device/firmware generation — see §8.4.2).
+device/firmware generation — see §8.4.2). They were measured before v0.18.0
+made squaring and the P-256 reduction faster, so they may have moved; not
+re-measured.
 Source is ca65/ld65 assembly for the cc65 toolchain; build via `make clean && make`. See README.md for toolchain install notes.
 
 Byte-order conventions:
@@ -60,31 +62,31 @@ the library source, by pre-defining the ZP symbol in the consumer's build
 host-supplied definition wins).
 
 The table below is **anchored to symbols**; the addresses shown are from the
-v0.17.0 build (PRG 37504 B) and drift as code size changes.
+v0.18.0 build (PRG 36480 B) and drift as code size changes.
 `build/labels.txt` is the authoritative address source for any given build —
 regenerate it with `make` and plan your memory map from the symbols there.
 
 | Region | Address range (current build) | Purpose |
 |---|---|---|
-| PRG code + RODATA | `$0801`-`$79FF` (approx.) | BASIC stub, boot code, math routines, curve constants; ends with the RODATA reduction helper tables (`lo_7_tbl` `$7800`, `hi_7_tbl` `$7900`). |
-| `mul_dma_lo` (page-aligned) | `$7A00`-`$7AFF` | REU DMA target: low bytes of the current multiply row. |
-| `mul_dma_hi` (page-aligned) | `$7B00`-`$7BFF` | REU DMA target: high bytes of the current multiply row. |
-| Shared multiply scratch | `$7C00`-`$7C26` | `mul_cached_a`, `mul_src2_buf` (`data_shared.s`), REU spin counter and sticky timeout byte (`data_reu_wait.s`). |
-| P-256 field / point / ECDSA buffers | `$7C27`-`$8148` | `fp_wide` (`$7C27`), `fp_r0`, `fp_inv_*`, `ec_p1/p2/p3` (`ec_p1` `$7D07`), `ec_t1..6`, `ec_jj_tmp`, `ec_affine_x/y`, `ecdsa_*`, `fp_rev_buf` (`data_p256.s`). `fp_tmp2..4` are harness-only staging in `data_test.s`; `fp_r1..3` / `fp_inv_iter` / `fp_red_tmp` were deleted (issue #54). |
-| Fermat-reference scratch | `$8149`-`$8168` | `fp_tmp1` (`data_p256_invref.s`); rides with `inv256.o` — full archive + standalone PRG only. |
-| Lim-Lee anchors + working scalar (P-256) | `$8169`-`$83CA` | `ec_aff2g_256_x/y`, `ec_anchor1..8_x/y` (8 * 64 bytes, `ec_anchor1_x` `$81A9`), `cm_k` (32, `$83A9`), comb walker state (`data_p256_limlee.s`). |
-| P-384 field / point / ECDSA buffers | `$83CB`-`$8D39` | `mul_src2_buf_384`, `fp384_wide` (`$8400`), `fp384_tmp1..4`, `fp384_r0`, `fp384_inv_*`, `ec384_p1/p2/p3`, `ec384_t1..6`, `ec384_jj_tmp`, `ec384_affine_x/y` (`ec384_affine_y` `$89D0`), `ecdsa384_*`, `fp_rev_buf_384` (`fp384.s`, `data_p384.s`). |
-| Lim-Lee anchors + working scalar (P-384) | `$8D3A`-`$9069` | `ec_anchor1..8_384_x/y` (8 * 96 bytes, `ec_anchor1_384_x` `$8D3A`), `cm_k_384` (48, `$903A`) (`data_p384_limlee.s`). |
-| c64-sha2 state | `$906A`-`$948B` | The standalone PRG also links c64-sha2's hash state (1058 B, `LIB_SHA2_SHA512_BSS`) between the P-384 anchors and the test buffers. No archive contains it. |
-| Test-harness staging buffers | `$948C`-`$9A7E` | `ecdsa_inputs_*`, `ecdsa_result_*`, `sha384_msg_buf` (1024), `fp_tmp2..4` (`data_test.s`). Standalone PRG only — excluded from every consumer archive. |
+| PRG code + RODATA | `$0801`-`$75FF` (approx.) | BASIC stub, boot code, math routines, curve constants; ends with the RODATA reduction helper tables (`lo_7_tbl` `$7400`, `hi_7_tbl` `$7500`). |
+| `mul_dma_lo` (page-aligned) | `$7600`-`$76FF` | REU DMA target: low bytes of the current multiply row. |
+| `mul_dma_hi` (page-aligned) | `$7700`-`$77FF` | REU DMA target: high bytes of the current multiply row. |
+| Shared multiply scratch | `$7800`-`$7826` | `mul_cached_a`, `mul_src2_buf` (`data_shared.s`), REU spin counter and sticky timeout byte (`data_reu_wait.s`). |
+| P-256 field / point / ECDSA buffers | `$7827`-`$7D48` | `fp_wide` (`$7827`), `fp_r0`, `fp_inv_*`, `ec_p1/p2/p3` (`ec_p1` `$7907`), `ec_t1..6`, `ec_jj_tmp`, `ec_affine_x/y`, `ecdsa_*`, `fp_rev_buf` (`data_p256.s`). `fp_tmp2..4` are harness-only staging in `data_test.s`; `fp_r1..3` / `fp_inv_iter` / `fp_red_tmp` were deleted (issue #54). |
+| Fermat-reference scratch | `$7D49`-`$7D68` | `fp_tmp1` (`data_p256_invref.s`); rides with `inv256.o` — full archive + standalone PRG only. |
+| Lim-Lee anchors + working scalar (P-256) | `$7D69`-`$7FCA` | `ec_aff2g_256_x/y`, `ec_anchor1..8_x/y` (8 * 64 bytes, `ec_anchor1_x` `$7DA9`), `cm_k` (32, `$7FA9`), comb walker state (`data_p256_limlee.s`). |
+| P-384 field / point / ECDSA buffers | `$7FCB`-`$8939` | `mul_src2_buf_384`, `fp384_wide` (`$8000`), `fp384_tmp1..4`, `fp384_r0`, `fp384_inv_*`, `ec384_p1/p2/p3`, `ec384_t1..6`, `ec384_jj_tmp`, `ec384_affine_x/y` (`ec384_affine_y` `$85D0`), `ecdsa384_*`, `fp_rev_buf_384` (`fp384.s`, `data_p384.s`). |
+| Lim-Lee anchors + working scalar (P-384) | `$893A`-`$8C69` | `ec_anchor1..8_384_x/y` (8 * 96 bytes, `ec_anchor1_384_x` `$893A`), `cm_k_384` (48, `$8C3A`) (`data_p384_limlee.s`). |
+| c64-sha2 state | `$8C6A`-`$908B` | The standalone PRG also links c64-sha2's hash state (1058 B, `LIB_SHA2_SHA512_BSS`) between the P-384 anchors and the test buffers. No archive contains it. |
+| Test-harness staging buffers | `$908C`-`$967E` | `ecdsa_inputs_*`, `ecdsa_result_*`, `sha384_msg_buf` (1024), `fp_tmp2..4` (`data_test.s`). Standalone PRG only — excluded from every consumer archive. |
 | Quarter-square multiply tables | `$9C00`-`$9FFF` (1 KB) | `sqtab_lo` / `sqtab_hi`. Built once by `sqtab_init`. Moved from `$7800` on 2026-05-17 to clear the linker-managed `mul_dma_*` page-aligned slots as code grew (see CLAUDE.md "Known issues"); base overridable via `LIB_SHARED_SQTAB_BASE` (§8.6.1). |
 | Zero-page | 15-19 bytes depending on archive, see `zp_config.s` | `LIB_NISTCURVES_ZP_USAGE_BYTES = 19` for the full archive (15-17 for the minimal archives — §8.4 has the complete per-archive table); every slot is `.ifndef`-guarded so a consumer pre-definition wins. |
 | REU bank 0-1 | `$00_0000`-`$01_FFFF` | 128 KB full 8x8 -> 16 multiply table, built once by `reu_mul_init`. |
 | REU bank 2, offset `$0000`-`$3FFF` | 16 KB | P-256 Lim-Lee comb precompute (256 entries x 64 bytes, X + Y only). Wave 7a h=8. |
-| REU bank 2, offset `$4000`-`$9F9F` | 24 KB | P-384 Lim-Lee comb precompute (256 entries x 96 bytes). Wave 7a h=8. |
+| REU bank 2, offset `$4000`-`$9FFF` | 24 KB | P-384 Lim-Lee comb precompute (256 entries x 96 bytes). Wave 7a h=8. |
 
 Run `build/labels.txt` through your own tooling for exact symbol addresses in
-any given build. The address ranges above are from the v0.17.0 build and will
+any given build. The address ranges above are from the v0.18.0 build and will
 drift slightly as code size changes; the symbol names are stable.
 
 ## 3. Initialization sequence (required)
@@ -127,13 +129,16 @@ archive consumers link this whole sequence with no extra objects.)
    `ec_scalar_mul`. Only needed if you will call P-256 scalar multiply; field
    arithmetic and point double / add do not depend on it. Boot cost at 1 MHz
    is **~17 minutes** (measured ~1038 Mcyc, default profile — issue #121; the
-   "~25 seconds" this step quoted through v0.11.0 was ~40× low). See §8.5 for
-   the per-profile table and turbo scaling.
+   "~25 seconds" this step quoted through v0.11.0 was ~40× low). That was
+   measured before v0.18.0 made squaring and the P-256 reduction faster, so it
+   is lower now; not re-measured. See §8.5 for the per-profile table and turbo
+   scaling.
 
 5. **`jsr ec_precompute_384`** — analogous P-384 precompute at REU bank 2
    offset `$4000` (24 KB, 256 entries * 96 bytes, h=8). Required before
    `ec_scalar_mul_384`. Boot cost at 1 MHz is **~34 minutes** (measured
-   ~2108 Mcyc, default profile — issue #121). See §8.5.
+   ~2108 Mcyc, default profile — issue #121; before v0.18.0 made squaring
+   faster, so lower now; not re-measured). See §8.5.
 
 If your host program only uses one curve, you may omit that curve's
 `ec_precompute_*` call. In the default profile, `sqtab_init` and
@@ -198,6 +203,13 @@ before the first library call and restore them before returning**, or
 relocate `fp_mul_i` / `fp_mul_j`
 (`make lib CONTRACT_ZP_DEFINES='-D fp_mul_i=0x.. -D fp_mul_j=0x..'`, with
 addresses free in your program).
+
+An override is rejected at assemble time if it leaves `$02`-`$FF`
+(`ZP slot outside $02..$FF: fp_src1`, naming the slot) or makes two slots
+claimed by the same archive overlap (`ZP slots overlap: fp_src1 and fp_src2`).
+The scratch slots are overridden as `nistcurves_zp_*`: `-D zp_tmp1=`,
+`zp_tmp2=`, `zp_ptr1=` or `zp_ptr2=` stops with, for example,
+`Symbol 'zp_tmp1' is already defined`.
 
 ### Outputs
 
@@ -395,8 +407,8 @@ in RAM (`cm_k` / `cm_k_384` for the comb, internal scratch for the ladder).
 | `ec_scalar_mul_var` / `ec_scalar_mul_var_384` | points256_core/points384_core | `ec_scalar_ptr` (ZP pointer to 32 / 48-byte BE scalar); `ec_base_x` / `_y` (`ec_base384_x` / `_y`): finite affine base point, LE | `ec_p3` / `ec384_p3` (Jacobian); **C undefined** | Variable-base `k * P` (double-and-add). No precompute needed. k ≡ 0 (mod n) returns the infinity encoding (`Z = 0`); unlike the comb there is no carry to branch on. |
 | `ec_jacobian_to_affine` | points256_core | `ec_p3` | `ec_affine_x`, `ec_affine_y`; **C=0** | Sets `fp_misc` to p256 internally. **C=1 with `ec_affine_x` / `ec_affine_y` := 0 when Z ≡ 0 (mod p)** — the point at infinity (the library's own encoding, emitted by `ec_scalar_mul` for k = 0 (a non-zero multiple of n returns **C=1** instead — issue #148), `ec_scalar_mul_var` for k ≡ 0, and `ec_point_add[_jj]` for P + (−P)); has no affine form. Issue #132 — this input hung the inversion before. |
 | `ec_jacobian_to_affine_384` | points384_core | `ec384_p3` | `ec384_affine_x`, `ec384_affine_y`; **C=0** | P-384 analogue; same **C=1 / zeroed-output** infinity encoding. |
-| `ec_precompute_256` | points256_comb | — | REU bank 2 @ `$0000`..`$3FFF`, `ec_anchor1..8_x/y` | Builds the 16 KB h=8 Lim-Lee comb table. Run once at boot (~17 min at 1 MHz, default profile — §8.5, issue #121). |
-| `ec_precompute_384` | points384_comb | — | REU bank 2 @ `$4000`..`$9F9F`, `ec_anchor1..8_384_x/y` | P-384 analogue, 24 KB table (~34 min at 1 MHz, default profile — §8.5). |
+| `ec_precompute_256` | points256_comb | — | REU bank 2 @ `$0000`..`$3FFF`, `ec_anchor1..8_x/y` | Builds the 16 KB h=8 Lim-Lee comb table. Run once at boot (~17 min at 1 MHz, default profile, measured before v0.18.0's faster squaring and P-256 reduction — §8.5, issue #121). |
+| `ec_precompute_384` | points384_comb | — | REU bank 2 @ `$4000`..`$9FFF`, `ec_anchor1..8_384_x/y` | P-384 analogue, 24 KB table (~34 min at 1 MHz, default profile, measured before v0.18.0's faster squaring — §8.5). |
 
 **Comb-table integrity (issue #148).** `ec_scalar_mul[_384]` reads its anchor
 table straight out of the REU, where nothing the library controls guarantees
@@ -810,20 +822,20 @@ The library owns specific absolute addresses in the C64 memory map and
 in the REU banks. Consumer programs must accommodate these without
 overlap:
 
-Addresses below are from the v0.17.0 standalone PRG; `build/labels.txt`
+Addresses below are from the v0.18.0 standalone PRG; `build/labels.txt`
 is authoritative per §2 — the symbol names are the stable anchors.
 
 | Resource | Library-owned | Consumer restriction |
 |---|---|---|
-| C64 page $7A (`mul_dma_lo`) | $7A00–$7AFF | Do not use; page-aligned DMA target |
-| C64 page $7B (`mul_dma_hi`) | $7B00–$7BFF | Do not use |
-| C64 pages ~$7A–$9A | mul scratch, field / point / ECDSA buffers, Lim-Lee anchors | See §2 for the full map |
+| C64 page $76 (`mul_dma_lo`) | $7600–$76FF | Do not use; page-aligned DMA target |
+| C64 page $77 (`mul_dma_hi`) | $7700–$77FF | Do not use |
+| C64 pages ~$78–$96 | mul scratch, field / point / ECDSA buffers, Lim-Lee anchors | See §2 for the full map |
 | C64 pages $9C–$9F | Quarter-square multiply tables (`sqtab_lo/hi`) | Do not use |
 | C64 zero-page | 15-19 bytes depending on archive (`LIB_NISTCURVES_ZP_USAGE_BYTES`; see §8.4 for the full per-archive table); see `src/zp_config.s` | Defaults overlap BASIC's (§4 "Zero-page use and BASIC"); relocate with `CONTRACT_ZP_DEFINES` |
 | REU bank 0 / bank 1 | Full 128 KB multiply table | Do not write; initialized by `reu_mul_init` (default profile only — the `FP_ONCHIP_MUL` archives, §8.4.2, never populate or read these banks) |
 | REU bank 2, $0000–$3FFF | P-256 Lim-Lee anchors (16 KB, 256 × 64) | Do not write |
-| REU bank 2, $4000–$9F9F | P-384 Lim-Lee anchors (24 KB, 256 × 96) | Do not write |
-| REU bank 2, $9FA0–$FFFF | Unused (~24 KB free) | Safe for consumer use |
+| REU bank 2, $4000–$9FFF | P-384 Lim-Lee anchors (24 KB, 256 × 96) | Do not write |
+| REU bank 2, $A000–$FFFF | Unused (24 KB free) | Safe for consumer use |
 | REU banks 3+ (if present) | Unused by library | Safe for consumer use |
 
 Relocating library-owned C64 data addresses means re-placing the
@@ -864,6 +876,7 @@ reach this library: it scopes to libraries with no released consumers.)
 | Target                       | Archive                              | Use case                                                                                 |
 |------------------------------|--------------------------------------|------------------------------------------------------------------------------------------|
 | `make lib`                   | `nistcurves.a`                       | Whole library minus the standalone test PRG driver. Default for whole-library consumers. |
+| `make lib-app-owned`         | `nistcurves-app-owned.a`             | Whole library with all of its §8 deferral switches defined: the application provides `sqtab`, `reu_mul` and `ct_mul_8x8` (SPEC §6.3). |
 | `make lib-p256-verify`       | `nistcurves-p256-verify.a`           | P-256 ECDSA verify only (no-comb joint ladder). Excludes Lim-Lee fixed-base comb.        |
 | `make lib-p256-comb`         | `nistcurves-p256-comb.a`             | P-256 ECDSA verify with the comb-fast `u1·G` (issue #117): the verify set plus the Lim-Lee fixed-base comb, no P-384. |
 | `make lib-p384-verify`       | `nistcurves-p384-verify.a`           | P-384 ECDSA verify only. Excludes Lim-Lee comb and the message wrapper.                  |
@@ -892,7 +905,8 @@ Exclusion summary (per minimal archive):
   `data_p256_invref`, all P-384, the test-driver staging
   buffers. Boot obligation grows by `ec_precompute_256` (**~17 min at
   1 MHz** default profile / ~34 min onchip; scales with clock only in
-  the onchip profile — §8.5, issue #121) and REU bank 2 gains the 16 KB
+  the onchip profile; measured before v0.18.0 made both faster, not
+  re-measured — §8.5, issue #121) and REU bank 2 gains the 16 KB
   P-256 anchor table —
   in **both** profiles (the onchip arm still DMA-fetches comb anchors;
   it is the multiply table it does without).
@@ -911,6 +925,7 @@ switch:
   | Archive | `-D` switch(es) | `ZP_USAGE_BYTES` | `REU_BANKS_USED` | `SHARED_PRIMITIVES` | `SHARED_CONSUMES` | `RESIDENT_BYTES` | `COLD_BYTES` | precalc rows |
   |---|---|---:|---|---|---|---:|---:|---|
   | `nistcurves.a` | (default) | 19 | `$07` | `$0007` | `$0007` | 17050 | 1850 | sqtab, reu_mul, lim_lee_comb_p256, lim_lee_comb_p384 (4) |
+  | `nistcurves-app-owned.a` | `SHARED_SQTAB_INIT` + `SHARED_REU_MUL_INIT` + `SHARED_REU_MUL_FETCH` + `SHARED_CT_MUL_8X8` | 19 | `$07` | `$0000` | `$0007` | 17050 | 1850 | sqtab, reu_mul, lim_lee_comb_p256, lim_lee_comb_p384 (4) |
   | `nistcurves-onchip.a` | `FP_ONCHIP_MUL` | 19 | `$04` | `$0005` | `$0005` | 17050 | 1650 | sqtab, lim_lee_comb_p256, lim_lee_comb_p384 (3) |
   | `nistcurves-p256-verify.a` | `LIB_P256_VERIFY_ONLY` | 15 | `$03` | `$0007` | `$0007` | 7800 | 440 | sqtab, reu_mul (2) |
   | `nistcurves-p256-verify-onchip.a` | `LIB_P256_VERIFY_ONLY` + `FP_ONCHIP_MUL` | 15 | `$00` | `$0005` | `$0005` | 7800 | 250 | sqtab (1) |
@@ -1088,9 +1103,9 @@ where both scalars have the bit set. It preserves the caller's
 
 - **Verify archives (no-comb).** No comb objects, no
   `ec_precompute_256/384` boot pass (~17 min / ~34 min at 1 MHz in the
-  default profile — §8.5, issue #121), no
+  default profile, measured before v0.18.0 made it faster — §8.5, issue #121), no
   REU bank-2 anchor residency (P-256 16 KB at `$0000..$3FFF`; P-384
-  24 KB at `$4000..$9F9F`). **Trade-off:** without the comb a verify is
+  24 KB at `$4000..$9FFF`). **Trade-off:** without the comb a verify is
   slower per call: each curve costs one joint ladder plus the `G+Q`
   setup, instead of one variable-base ladder plus the comb. Right choice for
   RAM/boot-constrained or occasional-verify consumers.
@@ -1126,6 +1141,7 @@ The REU's DMA transfer rate is anchored to the ~1 MHz C64 bus clock, so
 on accelerated hosts (Ultimate 64 / C64 Ultimate turbo, SuperCPU-class)
 the per-row multiply-table fetch inside `fp_mul` / `fp_sqr` becomes a
 speed-invariant wall-clock floor: measured on a C64 Ultimate (fw 1.1.0),
+before v0.18.0,
 `ecdsa_verify_256` carries a **22.2 s floor (87% of total wall at
 64 MHz)** and `ecdsa_verify_384` a 51.7 s floor. These floor figures
 are specific to that device and firmware: the per-row stall is a
@@ -1133,6 +1149,8 @@ firmware/generation-dependent wall-clock constant (~160 wall-ticks per
 512 B row on C64U fw 1.1.0 vs ~189 on U64E fw 3.14; 532 cy on a real
 1750 and under VICE — see issue #83 and c64-x25519
 `docs/design/issue_72_onchip_mul.md`).
+v0.18.0 removed the two diagonal row-fetch sites and made squaring and the
+P-256 reduction faster, so the current floors are lower; not re-measured.
 
 The **turbo profile** (`-D FP_ONCHIP_MUL`, shipped pre-built as the
 `*-onchip.a` archives) replaces every REU row fetch with sparse on-chip
@@ -1146,7 +1164,10 @@ Inner loops, SMC accumulators, and the sparse zero-byte fast path are
 byte-identical to the default profile.
 
 Measured on C64 Ultimate hardware (oracle-gated; issue #71 inline
-quarter-square row generator, 2026-07-20):
+quarter-square row generator, 2026-07-20). These figures, and the crossovers
+and ratios below them, predate v0.18.0, which made squaring and the P-256
+reduction faster: current verify times are lower, and the crossovers and ratios
+may have moved; not re-measured.
 
 | `ecdsa_verify_256` | 1 MHz (est.) | 16 MHz | 48 MHz | 64 MHz |
 |---|---|---|---|---|
@@ -1197,7 +1218,8 @@ issue #83 and c64-x25519 `docs/design/issue_72_onchip_mul.md`.
   So is the §8.2 row fetch `reu_fetch_mul_row`: `src/mul_8x8.s` does not
   export it under `FP_ONCHIP_MUL`, and `nistcurves.inc` does not declare
   it for these archives (issue #170).
-- **Resident/cold (§5):** the row generator (~250 B) becomes verify-hot
+- **Resident/cold (§5):** the row generator (`og_common`, 123 B, plus the two
+  13 B `gen_mul_row[_384]` stubs) becomes verify-hot
   and the REU row-fetch path drops out — a net 182-184 B (measured by
   `make check-archives`), so `RESIDENT_BYTES` still shares one figure across
   both profiles for a given variant, taken from the larger (17050 for the full archive; see §8.4 for
@@ -1222,7 +1244,7 @@ To exercise the profile end-to-end: `make onchip-prg`, then
 `tools/test_ecdsa_verify.py` with `C64_PRG_NAME=nist-curves-onchip.prg
 C64_LABELS_NAME=labels_onchip.txt C64_SKIP_BUILD=1` (add
 `C64_INIT_TIMEOUT=1800` — the on-chip precompute boots ~3× slower under
-VICE warp).
+VICE warp, a ratio measured before v0.18.0).
 
 ### 8.5 Initialization sequence
 
@@ -1233,7 +1255,9 @@ will produce silent wrong answers or infinite loops.
 Boot cost at 1 MHz (measured via the KERNAL jiffy clock under VICE,
 NTSC, VIC blanked — issue #121; the table this section carried through
 v0.11.0 quoted `ec_precompute_*` figures that were ~40× low, VICE
-warp-mode *wall* seconds having been passed off as real-C64 time):
+warp-mode *wall* seconds having been passed off as real-C64 time). The
+`ec_precompute_*` figures were measured before v0.18.0 made squaring and the
+P-256 reduction faster, so current times are lower; not re-measured:
 
 | Step | default (REU DMA) | `FP_ONCHIP_MUL` |
 |---|---|---|
@@ -1244,7 +1268,7 @@ warp-mode *wall* seconds having been passed off as real-C64 time):
 
 Turbo scaling differs by profile: the **onchip** precompute is pure CPU
 work and scales with the host clock (P-256: ~45 s at 48 MHz / ~34 s at
-64 MHz, consumer-measured on U64E), while the **default-profile**
+64 MHz, consumer-measured on U64E before v0.18.0), while the **default-profile**
 precompute is dominated by wall-clock-anchored REU row fetches at turbo
 (issue #83) and does not divide by the clock multiplier.
 
@@ -1252,7 +1276,9 @@ precompute is dominated by wall-clock-anchored REU row fetches at turbo
 costs on the order of several ECDSA verifies, so the comb archives pay
 off only for sessions doing repeated verifies (or hosts that keep REU
 bank 2 populated across runs); a single-verify session at 1 MHz is
-better served by the `*-verify` archives' no-comb path. This is
+better served by the `*-verify` archives' no-comb path. (Judged on figures
+from before v0.18.0, which made both the fill and the verify faster, so the
+ratio may have moved.) This is
 the number that decides comb-vs-no-comb shippability — it was wrong by
 the amortisation-flipping margin until this correction.
 
@@ -1266,7 +1292,8 @@ call. Programs using neither curve's scalar_mul (e.g. only raw field
 arithmetic or point double/add on caller-supplied points) may omit both
 `ec_precompute_*` calls and save the whole precompute cost — **~3146
 Mcyc ≈ 51 min at 1 MHz** in the default profile, ~6843 Mcyc ≈ 112 min
-onchip (the two rows of the table above summed) — at the price of
+onchip (the two rows of the table above summed, so likewise from before
+v0.18.0) — at the price of
 losing `ec_scalar_mul` and `ec_scalar_mul_384`. (The "~100 s" this
 sentence carried through v0.11.2 was one of the VICE warp-mode
 wall-second figures issue #121 corrected; it was missed in that
@@ -1394,6 +1421,14 @@ negative, and its table ends inside the bank: P-256 (16 KB) at most `0xC000`,
 P-384 (24 KB) at most `0xA000`. A build that carries both combs also rejects overlapping
 tables. (A P-256-comb-only archive has no P-384 table to check against.)
 
+The comb bank must also be clear of the two multiply-table banks. In a
+DMA-profile program that links a comb, an overlap (set by
+`LIB_NISTCURVES_REU_BANK_COMB`, `LIB_NISTCURVES_REU_BANK_MUL` or
+`LIB_SHARED_REU_MUL_BANK`) fails the link with `REU comb bank overlaps the
+multiply-table banks: LIB_NISTCURVES_REU_BANK_COMB must differ from
+LIB_NISTCURVES_REU_BANK_MUL and BANK_MUL+1`. `FP_ONCHIP_MUL` builds and
+programs without a comb are not constrained.
+
 **§5 manifest equates** (consumer imports for cfg-side fit checks):
 
 ```asm
@@ -1491,6 +1526,12 @@ them the same way as the sqtab base:
 ```sh
 make lib CONTRACT_DEFINES='-D LIB_SHARED_REU_MUL_BANK=0x03'
 ```
+
+The two C64 staging pages move with `LIB_SHARED_REU_MUL_STAGE_LO` and `_HI`,
+set together. `_HI` without `_LO` stops at assemble time with
+`Symbol 'LIB_SHARED_REU_MUL_STAGE_HI' is already defined`, and pages that
+overlap the `sqtab` window stop with `reu_mul staging pages overlap the sqtab
+window (SPEC §8.1/§8.2)`.
 
 What this library exports instead is the prefixed *output* counterparts, whose
 values are **the values the REU access paths actually read** — so a consumer
