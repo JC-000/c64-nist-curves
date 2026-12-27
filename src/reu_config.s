@@ -18,7 +18,7 @@
 ;   Bank $00 + $01 : 128 KB multiply-table cache (mul_8x8 row LUT).
 ;                    Indexed by mul_cached_a 0..255 → 512-byte rows;
 ;                    rows 0..127 land in bank $00, rows 128..255 in bank $01.
-;                    Built once at boot by `reu_mul_init` (main.s).
+;                    Built once at boot by `reu_mul_init` (reu_mul_init.s).
 ;
 ;   Bank $02       : Lim-Lee fixed-base comb anchor tables.
 ;                    P-256 at offset $0000 (256 × 64 B = 16 KB).

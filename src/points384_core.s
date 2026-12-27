@@ -763,7 +763,7 @@ ec_point_add_384:
 ;
 ; P-384 analogue of ec_point_add_jj. Both P1 and P2 are 144-byte Jacobian
 ; points (X@0..47, Y@48..95, Z@96..143). Formula: Bernstein-Lange add-2007-bl
-; (11M + 5S + ~10 add/sub) -- see src/points256.s ec_point_add_jj for the
+; (11M + 5S + ~10 add/sub) -- see src/points256_core.s ec_point_add_jj for the
 ; full op-by-op derivation. Edge cases identical to the 32-byte variant.
 ;
 ; Scratch slot map (peak 7 simultaneously live):

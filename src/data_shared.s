@@ -24,7 +24,8 @@
 ; --- fe_mul optimization buffers ---
 ; NOT RE-ENTRANT. The buffers below (mul_cached_a, mul_src2_buf), the DMA
 ; target pages in data_mul_stage.s (mul_dma_lo, mul_dma_hi) plus the fp_src1/fp_src2/fp_dst zero-page slots are SHARED
-; between all P-256 and P-384 field operations. Sequential calls across
+; between all P-256 and P-384 field operations (except mul_src2_buf, which
+; only P-256 uses; P-384 has mul_src2_buf_384). Sequential calls across
 ; curves are fine, but the host program MUST NOT interleave them - e.g.
 ; calling fp_mod_mul_384 from an IRQ handler while fp_mod_mul is running
 ; in mainline will corrupt the cached operand / DMA target state. Serialize

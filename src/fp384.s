@@ -7,9 +7,9 @@
 ; Adapted from fp256.s; loop sizes grown from 32 to 48 and 64 to 96.
 ;
 ; Optimizations ported from c64-x25519/src/fe25519.asm:
-;   - REU DMA multiplication table lookup (reu_fetch_mul_row)
+;   - REU DMA multiplication table lookup (row fetch inlined at each site)
 ;   - Self-modifying code for accumulation base addresses
-;   - 2x unrolled inner loop in fp_mul_384
+;   - 4x unrolled inner loop in fp_mul_384
 ;   - Zero-skip for outer loop bytes
 ;   - Symmetry exploitation in fp_sqr_384 (cross terms doubled)
 ; =============================================================================

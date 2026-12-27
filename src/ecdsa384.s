@@ -32,8 +32,9 @@
 ;   Uses fp_rev_buf_384 as a temporary staging buffer so src and dst may overlap
 ;   arbitrarily.
 ;
-; 144-byte Jacobian copies use the X-counter countdown pattern (ldx #144 /
-; iny / dex / bne), NOT the ldy #143 / dey / bpl pattern. Two reasons:
+; 144-byte Jacobian copies in the comb arm use the X-counter countdown pattern
+; (ldx #144 / iny / dex / bne); the ECDSA_NO_COMB arm (jt_keep, jt_clear_p1)
+; counts Y down from 144 (dey / bne). Neither uses ldy #143 / dey / bpl:
 ;   (1) bit 7 of 143 ($8F) is set so BPL never branches on iteration 0;
 ;   (2) LDA ...,y inside the loop clobbers the Z flag that BNE would read.
 ; Both bug families caught earlier in P-384 development (ec_scalar_mul_var_384

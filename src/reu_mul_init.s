@@ -30,7 +30,7 @@
 ;   256 hi bytes at REU offset a*512+256
 ;
 ; Uses nistcurves_mul_dma_lo/nistcurves_mul_dma_hi as staging buffers.
-; Uses mul_8x8 (requires sqtab to be initialized first).
+; Uses ct_mul_8x8 (requires sqtab to be initialized first).
 ; Clobbers: A, X, Y
 ;
 ; SPEC §8.2 migration gate: when a consumer defines SHARED_REU_MUL_INIT,
@@ -39,7 +39,7 @@
 ;   128 KB init. "Safe to call twice" per SPEC §8.2 -- a second call
 ;   produces the same final REU state, NOT a no-op (the full ~3 s of
 ;   work runs again). The body is purely write-only against REU + a
-;   small bounded scratch (reu_init_a/b), and bottoms out in `mul_8x8`
+;   small bounded scratch (reu_init_a/b), and bottoms out in `ct_mul_8x8`
 ;   which is itself idempotent on the same (a, b) pair; no side effects
 ;   beyond the table bytes.
 ;
