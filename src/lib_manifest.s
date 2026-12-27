@@ -243,7 +243,8 @@
 ; main.s, now at $0984.)
 ; -----------------------------------------------------------------------------
 ; FP_ONCHIP_MUL: the og_common row generator + gen_mul_row[_384] entry
-; stubs (~250 B code) become verify-hot (the generator runs inside every
+; stubs (149 B: og_common 123 B, its 3 scratch bytes included, plus the two
+; 13 B stubs) become verify-hot (the generator runs inside every
 ; fp_mul/fp_sqr) while the four REU row-fetch sites drop out. Both
 ; profiles share one figure, taken from the larger of the pair. NOTE:
 ; the generated 1 KB sqtab RAM table is verify-hot under
@@ -262,7 +263,7 @@
 ;                             + ecdsa256_nocomb + mul_8x8; no comb,
 ;                             no P-384, no inv256
 ;   LIB_P384_VERIFY_ONLY  ->  the P-384 mirror of the above
-;   LIB_P384_CURVE_ONLY   ->  the P-384 verify set + ecdsa384_msg.o (51 B)
+;   LIB_P384_CURVE_ONLY   ->  the P-384 verify set + ecdsa384_msg.o (49 B)
 ;
 ; Each measurement is at its arm below. Keyed on variant ALONE, like
 ; ZP_USAGE_BYTES and unlike REU_BANKS_USED / COLD_BYTES: the onchip member of
@@ -311,7 +312,7 @@
 ;   ec_precompute_384 (boot-only; populates REU bank $02 P-384 half)
 ;     ($4C4E -> ec_scalar_mul_384 $4ED2)                           644
 ;   fp_mod_inv_fast (Fermat addition-chain, reference only --
-;     41× slower than mod256 binary GCD; not called at verify time)
+;     41× slower than mod256 binary GCD before v0.18.0; not called at verify time)
 ;     ($2CC9 -> fp_reverse32 $2D38)                                111
 ;   fp_inv_exp_p2 (addition-chain step table for fp_mod_inv_fast)
 ;     ($6A84 -> ec_a384 $6AA4)                                      32
@@ -339,7 +340,7 @@
 ;
 ; The re-measurement (od65 segment sums cross-validated against
 ; `ld65 -m` links, which is why it lands 3 B off this labels.txt address
-; sweep) gives 1835; declared 1840 below, margin ~0.3%.
+; sweep) gives 1835; declared 1840 then, margin ~0.3% (1850 today).
 ;
 ; (The pre-#81 derivation's first block, "$08AE -> reu_fetch_mul_row
 ; $0B0D = 607", was an address-range sweep that silently included the

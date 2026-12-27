@@ -5,8 +5,9 @@
 ;
 ; Hosts ec_precompute_384 and ec_scalar_mul_384 (fixed-base k*G) plus the
 ; sm384w_* helpers they use to stash/fetch 96-byte affine table entries
-; in REU bank 2 at offset $4000. Excluded from lib-p384-verify (variable-
-; base verify uses ec_scalar_mul_var_384 from points384_core.s instead).
+; in REU bank 2 at offset $4000. Excluded from lib-p384-verify (its no-comb
+; verify is a joint ladder over ec_point_double_384 / ec_point_add_384, in
+; ecdsa384.s).
 ;
 ; Split from src/points384.s as part of #40 (SPEC §6).
 ;
@@ -716,8 +717,8 @@ cm384_anch_idx:  .byte 0         ; precompute helper
 
 ; -----------------------------------------------------------------------------
 ; sm384w_stash_p2: Stash ec384_p2 (96 bytes affine) to REU bank 2
-; Input: ec384_precomp_i = table index (0..15)
-; REU offset = $0400 + index * 96
+; Input: ec384_precomp_i = table index (1..255)
+; REU offset = LIB_NISTCURVES_REU_OFFSET_COMB_P384 (default $4000) + index * 96
 ; -----------------------------------------------------------------------------
 sm384w_stash_p2:
         jsr sm384w_calc_reu_offset
@@ -740,7 +741,7 @@ sm384w_stash_p2:
 
 ; -----------------------------------------------------------------------------
 ; sm384w_fetch_to_p2: Fetch T[A] affine (96 bytes) from REU into ec384_p2
-; Input: A = table index (0..15)
+; Input: A = table index (1..255)
 ; -----------------------------------------------------------------------------
 sm384w_fetch_to_p2:
         sta ec384_precomp_i

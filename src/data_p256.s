@@ -64,7 +64,7 @@ ec_t5:  .res 32, 0
 .export ec_t6
 ec_t6:  .res 32, 0
 
-; --- J+J point-add scratch (used by ec_point_add_jj, src/points256.s).
+; --- J+J point-add scratch (used by ec_point_add_jj, src/points256_core.s).
 ;     One additional 32-byte slot beyond ec_t1..t6 needed for the
 ;     add-2007-bl formula. Not touched by the mixed-add ec_point_add
 ;     or by ec_point_double, so safe to share across nested calls

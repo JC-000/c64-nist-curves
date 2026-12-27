@@ -33,7 +33,7 @@
 # File list: the canonical v0.3.0+ vendoring set. `src/*.s` (the only
 # sources there are; the legacy `.asm` ACME variants were deleted, see
 # the archive/acme-legacy-build branch), the
-# linker config, the exports header, and the top-level docs that
+# linker config, and the top-level docs that
 # consumers reference. The Makefile is included so consumers can
 # `make` from the extracted tarball without re-deriving the build
 # rules. `src/main.s` is included; per API.md §8.2 consumers should
@@ -175,7 +175,7 @@ git archive \
   --prefix="$PREFIX" \
   --format=tar \
   "$TAG" \
-  src/c64.cfg src/exports.inc \
+  src/c64.cfg \
   src/nistcurves.inc cfg/nistcurves-example.cfg \
   src/constants.s src/zp_config.s src/zp_aliases.s \
   src/lib_version.s src/lib_manifest.s src/reu_config.s \

@@ -14,7 +14,7 @@ them blocks adopter PRs per the intake-reviewer rule in
 c64-lib-contract `adopters.md` step 6. To re-audit:
 
 ```sh
-od65 --dump-exports build/precalc_manifest.o | grep LIB_PRECALC
+od65 --dump-exports build/precalc_manifest.o | grep _PRECALC_
 grep -n LIB_PRECALC_TABLE src/precalc_manifest.s
 ```
 

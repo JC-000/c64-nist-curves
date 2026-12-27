@@ -53,8 +53,9 @@ working tree). For every changed hunk, work through these lanes:
 6. **Contract surface.** Does the change alter a name, value, placement, or
    return set two independently-built artifacts must agree on? If an entry
    point's return set gained a value, `LIB_NISTCURVES_ABI_VERSION` must be
-   bumped **in the same commit** (check-archives pins it against source, so
-   a deferred bump validates a stale value against itself and passes).
+   bumped **in the same commit** (check-archives compares it with
+   `tools/abi_baseline.json`, the last tag's surface, which catches a removed
+   name without a bump but not a changed return set; nothing fails there).
    Do §5 manifest figures, §8.4 precalc rows, and `nistcurves.inc` still
    match the archive's real contents?
 7. **The measurement lane.** Any performance claim must cite measured

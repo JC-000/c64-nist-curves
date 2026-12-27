@@ -5,8 +5,8 @@
 ;
 ; Hosts ec_precompute_256 and ec_scalar_mul (fixed-base k*G) plus the
 ; sm256_reu_* helpers they use to stash/fetch 64-byte affine table entries
-; in REU bank 2. Excluded from lib-p256-verify (variable-base verify uses
-; ec_scalar_mul_var from points256_core.s instead).
+; in REU bank 2. Excluded from lib-p256-verify (its no-comb verify is a joint
+; ladder over ec_point_double / ec_point_add, in ecdsa256.s).
 ;
 ; Split from src/points256.s as part of #40 (SPEC §6).
 ;
@@ -63,17 +63,15 @@ NISTCURVES_ASSERT_COMB_BANK
 ; =============================================================================
 ; ec_scalar_mul: ec_p3 = k * G
 ; k is a 32-byte scalar pointed to by (ec_scalar_ptr), BIG-ENDIAN byte order.
-; Uses 4-bit windowed method with precomputed table T[0..15] in REU bank 2.
-; Each T[i] = i*G stored as 64-byte AFFINE point (X,Y).
-; T[0] is never fetched (nibble=0 skips addition).
+; Lim-Lee 8-way fixed-base comb (Wave 7a h=8) over the table T[1..255] in
+; REU bank 2, each entry a 64-byte AFFINE point (X,Y). T[0] is never fetched
+; (index 0 skips the addition). The loop, the table's definition and the cost
+; are described at the ec_scalar_mul label below.
 ; Result in ec_p3 (Jacobian).
-;
-; Cost: 64 nibbles -> 256 doublings (same) but only ~32 additions (vs ~128).
-; Precompute: 14 point_adds + 15 jacobian_to_affine conversions (one-time).
 ; =============================================================================
 
 ; --- REU DMA: stash 64 bytes (affine X,Y) to REU table slot ---
-; Input: A = table index (0..15)
+; Input: A = table index (1..255)
 ; Source: ec_affine_x (64 consecutive bytes: ec_affine_x + ec_affine_y)
 sm256_reu_stash_affine:
         sta sm256_reu_idx
@@ -99,7 +97,7 @@ sm256_reu_stash_affine:
         jmp sm256_reu_restore
 
 ; --- REU DMA: fetch 64 bytes (affine X,Y) from REU table slot to ec_p2 ---
-; Input: A = table index (1..15)
+; Input: A = table index (1..255)
 sm256_reu_fetch_affine:
         sta sm256_reu_idx
         jsr sm256_calc_offset_64
@@ -196,6 +194,7 @@ sm256_nibble_val: .byte 0         ; current nibble value
 ;   FP_ONCHIP_MUL              : ~2061 Mcyc = ~34 min at 1 MHz, but pure
 ;     CPU work, so it scales with clock: ~45 s at 48 MHz / ~34 s at
 ;     64 MHz (consumer-measured on U64E, c64-https boot_check).
+;   All measured before v0.18.0's faster fp_sqr and P-256 reduction.
 ; =============================================================================
 ec_precompute_256:
         jsr ec_set_modp
