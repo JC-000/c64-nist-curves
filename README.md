@@ -350,6 +350,26 @@ tables were measured with the SHA-384 this library carried before it moved
 to c64-sha2; that library's README has the per-block cost of the current
 code.
 
+**Ultimate 64 Elite, firmware 3.15a, 48 MHz, with the optimization changes
+under [Unreleased] in `CHANGELOG.md`** (P-256 and P-384 squaring, the P-256
+reduction, the joint-ladder no-comb verify). This is the only table here that
+measures that code; the other tables in this section are older measurements of
+earlier code, on the devices and dates they name, and their 16 MHz and 64 MHz
+figures have not been re-measured. "wall" is the candidate reading in the first
+of two repeats of `tools/bench_ecdsa_u64.py`'s compare mode; "cyc" is the same
+run's jiffy figure, shown for the default profile.
+
+| Primitive                 | default cyc  | default wall | onchip wall | no-comb wall | onchip no-comb wall |
+|---------------------------|-------------:|-------------:|------------:|-------------:|--------------------:|
+| ec_scalar_mul_var         |   21,101,710 |      20.74 s |      9.52 s |      20.76 s |              9.55 s |
+| ec_scalar_mul_var_384     |   51,680,440 |      50.70 s |     30.65 s |      50.60 s |             30.68 s |
+| ecdsa_verify_256          |   24,237,990 |      23.76 s |     10.99 s |      25.40 s |             11.67 s |
+| ecdsa_verify_384          |   60,185,895 |      58.88 s |     35.68 s |      59.47 s |             36.46 s |
+| ecdsa_verify_with_msg_384 |   60,202,940 |      59.00 s |     35.62 s |      59.65 s |             36.40 s |
+
+The `CHANGELOG.md` entry gives the baseline figures and run conditions. 64 MHz
+on the C64 Ultimate was not measured for this change.
+
 **Measured vs predicted savings — PR #26 + PR #34 retrospective.**
 Both PRs predicted ~800 kcy P-256 / ~1.7 Mcy P-384 ECDSA verify
 savings from eliminating `fp_mod_inv` calls. Three-point bench
@@ -380,7 +400,7 @@ instead.) Treat the
 first-order cost comparison against other primitives measured the same way.
 
 Cycle counts captured on U64E fw 3.14d (NTSC, 1 jiffy = 17045 cy). Issue #17 cites an ~85 s in-tree hand-port baseline for
-`ecdsa_verify_256` at 1 MHz; in the comb builds, which these tables measure,
+`ecdsa_verify_256` at 1 MHz; in the comb builds (default and onchip),
 `ecdsa_verify_256 ≈ ec_scalar_mul + ec_scalar_mul_var + ec_point_add_jj +
 1 inv`. Run `make bench-u64`
 with `U64_HOST=<ip>` set (and optionally `BENCH_DEBUG_STREAM=1` to enable
