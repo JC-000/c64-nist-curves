@@ -27,6 +27,8 @@ Corrections after v0.18.0. No code changed.
   v0.18.0 code.
 - **`src/exports.inc` removed**, from the tree and the release tarball:
   nothing included it and its import/export map was wrong in many places.
+- **REU-less run repeated on v0.18.0:** the onchip no-comb verify suite passes
+  48/48 in VICE with no REU; the docs quoted the older 35/35.
 - **The P-384 comb table ends at bank 2 `$9FFF`, not `$9F9F`** (256 × 96 B
   from `$4000`): `README.md`, and the `[0.18.0]` entry and release notes.
 - **`README.md`:** which `-onchip` archives need no REU; older timings marked

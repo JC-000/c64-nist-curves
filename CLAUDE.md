@@ -750,8 +750,8 @@ gets stale otherwise).
   Ships as five `make lib-*-onchip` archives (incl. `lib-p256-comb-onchip`,
   issue #117) with a profile-aware
   manifest (REU banks $04; verify-onchip archives issue no REU DMA at
-  all and need only sqtab_init at boot — runtime-validated 35/35 in an
-  REU-less VICE via `make onchip-nocomb-prg` + `C64_NO_REU=1`). See
+  all and need only sqtab_init at boot — runtime-validated 48/48 on
+  v0.18.0 in an REU-less VICE via `make onchip-nocomb-prg` + `C64_NO_REU=1`). See
   API.md §8.4.2, issues #69/#71, and
   `.research/issue71_shape2_2026_07_20/report.md`.
 - Unrolled binary GCD shift loops for modular inversion

@@ -258,7 +258,7 @@ crossover. See issue #83 and c64-x25519
 
 The turbo profile also runs correctly with
 **no REU at all** when combined with the no-comb verifiers
-(35/35 oracle suite in an REU-less VICE; the `*-verify-onchip`
+(48/48 oracle suite in an REU-less VICE on v0.18.0; the `*-verify-onchip`
 archives' configuration). Build via `make lib-onchip` /
 `make lib-p256-verify-onchip` / `make lib-p384-verify-onchip` /
 `make lib-p384-curve-onchip` / `make lib-p256-comb-onchip` (comb-fast

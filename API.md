@@ -1215,7 +1215,7 @@ issue #83 and c64-x25519 `docs/design/issue_72_onchip_mul.md`.
   same `$04` from one shared manifest object, over-claiming REU for the
   three that in fact issue **no REU DMA at all** — the same REU-less
   claim this doc's own opening summary makes (§1) and `make
-  onchip-nocomb-prg` + `C64_NO_REU=1` runtime-validates (35/35, CLAUDE.md
+  onchip-nocomb-prg` + `C64_NO_REU=1` runtime-validates (48/48 on v0.18.0, CLAUDE.md
   "Key optimizations"), but which the manifest equate itself previously
   contradicted. The manifest now states it natively rather than
   requiring a consumer override. (Issue-#33 defensive REU register

@@ -366,10 +366,10 @@
 ; but ct_mul_8x8 and its product cells (63 B) are RESIDENT here: og_common
 ; jsr's the body once per generated row, for the diagonal product (only the
 ; off-diagonal products are inlined, issue #71). The onchip ARCHIVES also do
-; not ship reu_mul_init.o at all (issue #81), so its ~186-200 B boot-only
+; not ship reu_mul_init.o at all (issue #81), so its 192 B boot-only
 ; body drops out. Unlike
-; RESIDENT_BYTES that difference does NOT fall inside ±5%: it is 9% on
-; the full archive and 26-35% on the minimal ones, so COLD is keyed on
+; RESIDENT_BYTES the declared difference does NOT fall inside ±5%: it is 11%
+; on the full archive and 18-43% on the minimal ones, so COLD is keyed on
 ; variant AND profile (nested form below, same shape as
 ; REU_BANKS_USED), not on variant alone.
 ;
@@ -427,7 +427,8 @@
     ;            nistcurves_reu_dma_wait is RESIDENT, not cold)
     ;   onchip: mul_8x8_onchip cold 160 + ec_precompute_256 616 = 776
     ;
-    ; The 186 B reu_mul_init delta is 18% -- outside ±5% like every other
+    ; The declared DMA/onchip delta (190 B; 278 B measured, of which
+    ; reu_mul_init is 192) is 18% -- outside ±5% like every other
     ; variant's DMA/onchip cold split, so COLD stays keyed on variant AND
     ; profile. §6.6: the 256-boundary convention (1280 / 1024) would be
     ; +22% / +19%, not safe-direction under SPEC §5 at this size, so these keep fine
