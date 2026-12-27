@@ -16,6 +16,17 @@ contract).
 
 Corrections after v0.18.0. No code changed.
 
+- **`API.md` address tables re-taken from the v0.18.0 build.** The multiply
+  DMA pages are `$7600` / `$7700`; a memory map that followed the old tables
+  reserved `$7A00` / `$7B00` and left the real pages unprotected.
+- **`API.md`:** documented three rejections (zero-page overrides, a comb bank
+  overlapping the multiply banks, the staging-page knobs); added the
+  `nistcurves-app-owned.a` rows; marked older timings; updated the
+  comb-vs-no-comb note; fixed section references and size figures.
+- **`CLAUDE.md`, source and linker-config comments:** corrected against the
+  v0.18.0 code.
+- **`src/exports.inc` removed**, from the tree and the release tarball:
+  nothing included it and its import/export map was wrong in many places.
 - **The P-384 comb table ends at bank 2 `$9FFF`, not `$9F9F`** (256 × 96 B
   from `$4000`): `README.md`, and the `[0.18.0]` entry and release notes.
 - **`README.md`:** which `-onchip` archives need no REU; older timings marked
@@ -27,8 +38,8 @@ Corrections after v0.18.0. No code changed.
   both export forms.
 - **`tools/vectors/README.md`:** the `[KG k=N]` values, the missing vector
   generator, and the other users of the vectors.
-- **This file:** added the `ecdsa_verify_with_msg_384` row to the `[0.18.0]`
-  hardware table.
+- **This file and the v0.18.0 release notes:** added the
+  `ecdsa_verify_with_msg_384` row to the hardware table.
 
 ## [0.18.0] — 2026-12-27
 

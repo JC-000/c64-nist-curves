@@ -13,11 +13,11 @@
 ;   The standalone library build defaults to $9c00 (page-aligned,
 ;   below BASIC ROM at $A000 which the library banks out anyway).
 ;   The .assert guards below catch misconfigurations at assemble
-;   time -- the 2026-05-17 incident where code growth silently
-;   overlapped the previous $7800 base and corrupted sqtab at boot)
-;   is now caught, for this library's own PRG, by the link-time
-;   `__MAIN_LAST__ <= LIB_SHARED_SQTAB_BASE` assert in src/main.s; the
-;   assemble-time asserts cannot see code growth.
+;   time. They cannot see code growth: the 2026-05-17 incident, where
+;   code growth silently overlapped the previous $7800 base and
+;   corrupted sqtab at boot, is now caught, for this library's own PRG,
+;   by the link-time `__MAIN_LAST__ <= LIB_SHARED_SQTAB_BASE` assert in
+;   src/main.s.
 ;
 ; The mul_8x8 body still uses SMC patching on the `lda sqtab_lo,x` /
 ;   `lda sqtab_hi,x` opcode hi bytes (the page-delta `$0200` is folded
@@ -118,7 +118,8 @@ LIB_NISTCURVES_SHARED_SQTAB_BASE = LIB_SHARED_SQTAB_BASE
 ; SPEC §8.1: `mul_tables_init` is the CANONICAL init entry point, and §8.0's
 ; owner row requires an owner to export the primitive's init "per its §8.x
 ; clause". This build owns §8.1 -- lib_manifest.s sets bit $0001 in
-; LIB_NISTCURVES_SHARED_PRIMITIVES in every archive -- but exported
+; LIB_NISTCURVES_SHARED_PRIMITIVES in every archive built without
+; SHARED_SQTAB_INIT (all but nistcurves-app-owned.a) -- but exported
 ; only the historical `sqtab_init` spelling through v0.12.0, so a co-linked
 ; sibling deferring its sqtab to us (`-D SHARED_SQTAB_INIT`, then
 ; `.import mul_tables_init`) got an unresolved external from a library whose
@@ -126,7 +127,7 @@ LIB_NISTCURVES_SHARED_SQTAB_BASE = LIB_SHARED_SQTAB_BASE
 ; imports the canonical name.
 ;
 ; Same shape and same remedy as the `reu_mul_tables_init` alias in src/reu_mul_init.s
-; alias for §8.2; that one was added, this one was missed. Additive, so no ABI
+; for §8.2; that one was added, this one was missed. Additive, so no ABI
 ; event -- `sqtab_init` keeps working for every existing caller.
 .export mul_tables_init
 mul_tables_init = sqtab_init
@@ -241,10 +242,11 @@ sq_i:   .res 2, 0              ; 16-bit index counter (0..511)
 ; In c64-nist-curves `mul_8x8` is called by `reu_mul_init` at boot
 ;   (65 536 calls, once) to build the REU multiply table, and, in the
 ;   FP_ONCHIP_MUL profile only, at run time by og_common (the diagonal product
-;   a*a, once per row). No secret inputs reach it on either path, so it has
-;   zero CT exposure here; the canonical CT-clean body is adopted regardless
-;   to satisfy §8.3 byte-identity. In the default (DMA) profile no post-boot
-;   path calls it. Migrating to the SMC-baked
+;   a*a, once per row). Under the library's public-inputs-only rule no secret
+;   reaches it on either path, so it has zero CT exposure here; the
+;   canonical CT-clean body is adopted regardless to satisfy §8.3
+;   byte-identity. In the default (DMA) profile no post-boot path calls it.
+;   Migrating to the SMC-baked
 ;   convention removes the prior register-entry per-call entry-stash
 ;   (~8 cy/call vs the canonical body), a small net boot-time win amortized
 ;   over the outer-a bake -- lost in the warp-mode init noise either way.

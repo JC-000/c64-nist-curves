@@ -204,9 +204,10 @@ relocate `fp_mul_i` / `fp_mul_j`
 (`make lib CONTRACT_ZP_DEFINES='-D fp_mul_i=0x.. -D fp_mul_j=0x..'`, with
 addresses free in your program).
 
-An override is rejected at assemble time if it leaves `$02`-`$FF`
-(`ZP slot outside $02..$FF: fp_src1`, naming the slot) or makes two slots
-claimed by the same archive overlap (`ZP slots overlap: fp_src1 and fp_src2`).
+An override of a slot the archive claims is rejected at assemble time if it
+leaves `$02`-`$FF` (`ZP slot outside $02..$FF: fp_src1`, naming the slot) or
+makes it overlap another claimed slot (`ZP slots overlap: fp_src1 and
+fp_src2`).
 The scratch slots are overridden as `nistcurves_zp_*`: `-D zp_tmp1=`,
 `zp_tmp2=`, `zp_ptr1=` or `zp_ptr2=` stops with, for example,
 `Symbol 'zp_tmp1' is already defined`.
@@ -822,8 +823,10 @@ The library owns specific absolute addresses in the C64 memory map and
 in the REU banks. Consumer programs must accommodate these without
 overlap:
 
-Addresses below are from the v0.18.0 standalone PRG; `build/labels.txt`
-is authoritative per §2 — the symbol names are the stable anchors.
+Addresses below are from the v0.18.0 default PRG (`build/nist-curves.prg`;
+the onchip no-comb PRG places the DMA pages and the buffers after them one
+page higher); `build/labels.txt` is authoritative per §2 — the symbol names
+are the stable anchors.
 
 | Resource | Library-owned | Consumer restriction |
 |---|---|---|
@@ -935,6 +938,10 @@ switch:
   | `nistcurves-p384-curve-onchip.a` | `LIB_P384_CURVE_ONLY` + `FP_ONCHIP_MUL` | 15 | `$00` | `$0005` | `$0005` | 8550 | 250 | sqtab (1) |
   | `nistcurves-p256-comb.a` | `LIB_P256_COMB_ONLY` | 17 | `$07` | `$0007` | `$0007` | 8300 | 1060 | sqtab, reu_mul, lim_lee_comb_p256 (3) |
   | `nistcurves-p256-comb-onchip.a` | `LIB_P256_COMB_ONLY` + `FP_ONCHIP_MUL` | 17 | `$04` | `$0005` | `$0005` | 8300 | 870 | sqtab, lim_lee_comb_p256 (2) |
+
+  The `nistcurves-app-owned.a` row carries the default archive's byte figures:
+  its `COLD_BYTES` over-declares, since `make check-archives` measures 1406 B
+  cold for that archive.
 
   **What the two byte figures cover.** Per SPEC §5, `RESIDENT_BYTES` and
   `COLD_BYTES` are **code + rodata only**. RW scratch (the `*_BSS`
@@ -1108,7 +1115,11 @@ where both scalars have the bit set. It preserves the caller's
   24 KB at `$4000..$9FFF`). **Trade-off:** without the comb a verify is
   slower per call: each curve costs one joint ladder plus the `G+Q`
   setup, instead of one variable-base ladder plus the comb. Right choice for
-  RAM/boot-constrained or occasional-verify consumers.
+  RAM/boot-constrained or occasional-verify consumers. The joint ladder of
+  v0.18.0 narrowed the gap: on an Ultimate 64 Elite (firmware 3.15a, 48 MHz,
+  default profile, v0.18.0 hardware table) comb vs no-comb verify is 23.76 s
+  vs 25.40 s (P-256) and 58.88 s vs 59.47 s (P-384), where the same run's
+  pre-v0.18.0 baseline measured 31.52 vs 55.88 and 76.33 vs 129.86.
 - **Comb archives.** Comb-accelerated `u1·G`; pay the boot pass
   + REU residency. Right choice for verify-throughput consumers.
   Note: adding the comb objects to a verify archive's link line does
@@ -1224,11 +1235,13 @@ issue #83 and c64-x25519 `docs/design/issue_72_onchip_mul.md`.
   `make check-archives`), so `RESIDENT_BYTES` still shares one figure across
   both profiles for a given variant, taken from the larger (17050 for the full archive; see §8.4 for
   the per-variant figures). `COLD_BYTES` does **not** share across
-  profiles: every default/onchip pair differs by ~186-200 B, the
-  boot-only `reu_mul_init` body present in every DMA-profile archive and
-  absent from every onchip one (issues #78/#81) — 1850 vs. 1650 for the
-  full archive, and a larger relative delta (18-43%) on the minimal
-  archives, and understating either way (issue #90). Note the
+  profiles (issues #78/#81): the declared figures of a default/onchip pair
+  differ by 190 B on the minimal archives and 200 B on the full one (1850
+  vs. 1650), a larger relative delta (18-43%) on the minimal archives, and
+  understating either way (issue #90). The measured cold sets differ by
+  278 B in every pair: the boot-only `reu_mul_init` body (192 B, not
+  shipped onchip), `reu_fetch_mul_row` (23 B, not built onchip) and
+  `ct_mul_8x8` with its product cells (63 B, resident onchip). Note the
   runtime-generated 1 KB `sqtab` RAM table is verify-hot under this
   profile but excluded from the equates (generated RW state, not
   code+rodata) — budget it separately at `LIB_SHARED_SQTAB_BASE`.
@@ -1276,11 +1289,14 @@ precompute is dominated by wall-clock-anchored REU row fetches at turbo
 costs on the order of several ECDSA verifies, so the comb archives pay
 off only for sessions doing repeated verifies (or hosts that keep REU
 bank 2 populated across runs); a single-verify session at 1 MHz is
-better served by the `*-verify` archives' no-comb path. (Judged on figures
-from before v0.18.0, which made both the fill and the verify faster, so the
-ratio may have moved.) This is
+better served by the `*-verify` archives' no-comb path. This is
 the number that decides comb-vs-no-comb shippability — it was wrong by
-the amortisation-flipping margin until this correction.
+the amortisation-flipping margin until this correction. That judgement
+rests on figures from before v0.18.0, whose joint ladder narrowed the gap:
+on an Ultimate 64 Elite (firmware 3.15a, 48 MHz, default profile, v0.18.0
+hardware table) comb vs no-comb verify is 23.76 s vs 25.40 s (P-256) and
+58.88 s vs 59.47 s (P-384), where the same run's pre-v0.18.0 baseline
+measured 31.52 vs 55.88 and 76.33 vs 129.86.
 
 The `reu_mul_init` row applies to the default (DMA-table) profile only:
 `FP_ONCHIP_MUL` turbo-profile consumers (§8.4.2) skip it — their boot

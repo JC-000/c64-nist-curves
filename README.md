@@ -513,7 +513,11 @@ The precompute table grows from 16 entries to 256 entries in REU bank 2:
   clock* (17.6 s h=4 → 106.3 s h=8 on that host), not C64 time.
   Deliberate trade for a one-shot per-process cost in exchange for ~2×
   per-call scalar_mul speedup — but at stock clock the fill only
-  amortises over multiple verifies (see API.md §8.5 sizing note).
+  amortises over multiple verifies (see API.md §8.5 sizing note). That was
+  judged before v0.18.0, whose joint ladder for the no-comb verify narrowed
+  the comb's lead; at 48 MHz on an Ultimate 64 Elite (firmware 3.15a, default
+  profile) comb vs no-comb is now 23.76 s vs 25.40 s (P-256) and 58.88 s vs
+  59.47 s (P-384), against a pre-v0.18.0 31.52 vs 55.88 and 76.33 vs 129.86.
 
 ## Status
 
